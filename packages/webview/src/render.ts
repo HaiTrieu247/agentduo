@@ -20,8 +20,8 @@ import { h, icon, providerMark, type Child } from "./dom.js";
 import { parseInline, parseMarkdown, type Block, type Inline } from "./markdown.js";
 import {
   activityParts, canSubmit, decisionChoices, effortOptions, hasPending, isBusy, modelOptions, permissionChoices, pipelineView, placeholder, readyAttachments, runInProgress,
-  sendStops, teamActive, uploading, type AttachmentChip, type DiscussionCard, type PendingDecision, type PendingPermission, type PickOption, type StageStatus, type StepCard,
-  type TeamCard, type TimelineItem, type TurnCard, type ViewState,
+  researchActive, sendStops, teamActive, uploading, type AttachmentChip, type DiscussionCard, type PendingDecision, type PendingPermission, type PickOption, type StageStatus, type StepCard,
+  type ResearchCard, type TeamCard, type TimelineItem, type TurnCard, type ViewState,
 } from "@agentduo/host/viewState";
 import { foldButton, QuestionFolds, waitingText } from "./questionFold.js";
 import { FileQueue } from "./uploads.js";
@@ -402,10 +402,30 @@ function teamCard(team: TeamCard, now: number): HTMLElement {
       : null);
 }
 
+const RESEARCH_JOBS: Record<string, string> = {
+  advisor: "talking", topics: "splitting the survey", survey: "surveying", fix: "fixing statements", support: "checking statements", gaps: "mapping the gaps",
+  gap_check: "trying to close gaps", ideas: "proposing ideas", novelty: "checking novelty", ranking: "ranking ideas", duel: "judging a pair", plan: "planning",
+  critique: "criticising a plan",
+};
+
+/** A research run: its phase, who works on what, and what the ledgers hold so far. */
+function researchCard(r: ResearchCard, now: number): HTMLElement {
+  const c = r.counts;
+  return h("section", { class: "card team-card", label: `Research run ${r.runId}` },
+    h("div", { class: "team-head" }, icon("search", "card-icon"), h("strong", {}, "Research"), h("span", { class: "team-phase" }, r.phase.toLowerCase()),
+      c ? h("span", { class: "muted small" }, `${c.sources.verified} source(s) verified · ${c.claims.supported} statement(s) supported`) : null,
+      r.outcome ? h("span", { class: "muted small" }, r.outcome) : null),
+    r.working.length
+      ? h("ul", { class: "team-working" }, ...r.working.map((w) => h("li", {}, h("strong", {}, w.member), " ",
+        `${RESEARCH_JOBS[w.job] ?? w.job}${w.unit ? ` ${w.unit}` : ""}`, h("span", { class: "muted small" }, ` · ${formatClock((now - w.since) / 1000)}${w.last ? ` · ${w.last}` : ""}`))))
+      : h("p", { class: "muted small" }, r.outcome ? "Stopped: /resume continues the research." : "Waiting for you."));
+}
+
 function timelineItem(item: TimelineItem, actions: Actions): HTMLElement {
   switch (item.kind) {
     case "user": {
-      const to = item.pipeline ? "Pipeline" : item.discuss ? "Discuss" : item.team ? "Team" : item.pm ? "PM" : item.to ? AGENT_NAMES[item.to] : null;
+      const to = item.pipeline ? "Pipeline" : item.discuss ? "Discuss" : item.team ? "Team" : item.research ? "Research" : item.pm ? "PM" : item.advisor ? "Advisor"
+        : item.to ? AGENT_NAMES[item.to] : null;
       return h("div", { class: "user-msg" },
         h("div", { class: "user-to" }, h("span", { class: "sr-only" }, "You"), to ? ` → ${to}` : ""),
         item.text ? h("div", { class: "user-text" }, item.text) : null,
@@ -432,10 +452,10 @@ function timelineItem(item: TimelineItem, actions: Actions): HTMLElement {
     case "question":
       return questionHistory(item);
     case "pm":
-      return h("div", { class: "pm-msg" }, h("div", { class: "pm-head" }, icon("person", "note-icon"), "PM"), markdownBody(item.text, actions, { itemId: item.id, part: "text" }));
+      return h("div", { class: "pm-msg" }, h("div", { class: "pm-head" }, icon("person", "note-icon"), item.who ?? "PM"), markdownBody(item.text, actions, { itemId: item.id, part: "text" }));
     case "document":
       return h("details", { class: "team-doc", attrs: { open: "" } },
-        h("summary", {}, icon(item.docKind === "plan" ? "checklist" : item.docKind === "acceptance" ? "pass" : "note", "note-icon"), item.title),
+        h("summary", {}, icon(item.docKind === "plan" ? "checklist" : item.docKind === "acceptance" || item.docKind === "dossier" ? "pass" : "note", "note-icon"), item.title),
         h("pre", { class: "text" }, item.text));
     case "finish": {
       const f = FINISH[item.phase] ?? { icon: "circle-outline", tone: "warn", text: item.phase };
@@ -858,11 +878,12 @@ const PROBLEM_ACTIONS: Record<string, Array<{ command: WebviewCommand; label: st
 };
 
 /** Where the composer's next message goes: an agent, or the pipeline for this one message. */
-type Target = Backend | "pipeline" | "discuss" | "team";
+type Target = Backend | "pipeline" | "discuss" | "team" | "research";
 /** A route the recipient menu sets for the next message only. */
-type Once = "pipeline" | "discuss" | "team";
+type Once = "pipeline" | "discuss" | "team" | "research";
 const ONCE: Record<Once, { icon: string; label: string }> = {
   pipeline: { icon: "run-all", label: "Pipeline" }, discuss: { icon: "comment-discussion", label: "Discuss" }, team: { icon: "organization", label: "Team" },
+  research: { icon: "search", label: "Research" },
 };
 const otherAgent = (b: Backend): Backend => (b === "codex" ? "claude" : "codex");
 type Panel = "settings" | "usage" | "commands" | "target" | "mode";
@@ -1193,6 +1214,7 @@ export function createUi(root: HTMLElement, actions: Actions, initialDraft = "")
       oneOff("discuss", `a question: ${answerer} answers, ${AGENT_NAMES[otherAgent(s.recipient)]} reviews, until they agree`),
       oneOff("pipeline", "a task: Codex plans and reviews, Claude critiques and implements"),
       oneOff("team", "a request for a team: you talk to its PM; the techlead plans, the devs build, the testers check"),
+      oneOff("research", "a research question: you talk to its advisor; scouts survey, critics check, you choose the ideas to plan"),
       h("li", { class: "menu-sep", role: "separator" }),
       menuItem({ mark: icon("settings-gear"), label: "Models, effort and permissions…", detail: "both agents' settings", pick: () => setPanel("settings", false) }));
   }
@@ -1481,7 +1503,8 @@ export function createUi(root: HTMLElement, actions: Actions, initialDraft = "")
     const step = s.current && (s.current.activities.length || s.status === "running" || s.current.message) ? [stepCard(s.current, actions, now)] : [];
     const answering = s.discussion ? [discussionCard(s.discussion, actions, { ...now, turn: s.turn })] : s.turn ? [answerCard(s.turn, actions, now)] : [];
     const team = s.team ? [teamCard(s.team, now.now)] : [];
-    live.replaceChildren(...team, ...step, ...answering);
+    const research = s.research ? [researchCard(s.research, now.now)] : [];
+    live.replaceChildren(...team, ...research, ...step, ...answering);
   }
 
   function renderPending(s: ViewState): void {
@@ -1517,7 +1540,8 @@ export function createUi(root: HTMLElement, actions: Actions, initialDraft = "")
     sendBtn.classList.toggle("stop", stopping);
     const label = stopping ? "Stop (Esc): /resume continues a stopped run" : once === "pipeline" ? "Hand the task to the pipeline (Enter)"
       : once === "discuss" ? "Start the discussion (Enter)" : once === "team" ? "Hand the request to the team (Enter)"
-      : teamActive(s) ? "Send to the PM (Enter)" : s.status === "running" ? "Send the note (Enter)" : "Send (Enter)";
+      : once === "research" ? "Hand the question to the research team (Enter)"
+      : teamActive(s) ? "Send to the PM (Enter)" : researchActive(s) ? "Send to the advisor (Enter)" : s.status === "running" ? "Send the note (Enter)" : "Send (Enter)";
     sendBtn.title = (uploading(s) || reads.size) && !stopping ? "Files are still being attached…" : label;
     sendBtn.setAttribute("aria-label", label);
     sendBtn.disabled = !canSubmit(s);
@@ -1529,9 +1553,9 @@ export function createUi(root: HTMLElement, actions: Actions, initialDraft = "")
     input.placeholder = placeholder(s, once);
     input.disabled = !canSubmit(s);
     const t = target();
-    const agentTarget = t === "pipeline" || t === "discuss" || t === "team" ? null : t;
+    const agentTarget = t === "pipeline" || t === "discuss" || t === "team" || t === "research" ? null : t;
     targetIcon.replaceChildren(agentTarget ? providerMark(agentTarget) : icon(ONCE[t as Once].icon));
-    targetName.textContent = teamActive(s) ? "PM" : agentTarget ? AGENT_NAMES[agentTarget] : ONCE[t as Once].label;
+    targetName.textContent = teamActive(s) ? "PM" : researchActive(s) ? "Advisor" : agentTarget ? AGENT_NAMES[agentTarget] : ONCE[t as Once].label;
     targetDetail.textContent = agentTarget ? shortModel(s.models?.[agentTarget]) : t === "discuss" ? `${AGENT_NAMES[s.recipient]} answers` : "";
     targetDetail.hidden = !targetDetail.textContent;
     const m = agentTarget ? s.models?.[agentTarget] : null;
@@ -1539,7 +1563,9 @@ export function createUi(root: HTMLElement, actions: Actions, initialDraft = "")
     const says = t === "pipeline" ? "The next message is a task for the pipeline"
       : t === "discuss" ? `The next message is a question to discuss: ${AGENT_NAMES[s.recipient]} answers, ${AGENT_NAMES[otherAgent(s.recipient)]} reviews (/discuss)`
         : t === "team" ? "The next message is a request for a team: you then talk to its PM (/team)"
-          : teamActive(s) ? "Plain messages go to the team's PM while the team works" : `Plain messages go to ${AGENT_NAMES[t]} (/${t})`;
+          : t === "research" ? "The next message is a research question: you then talk to its advisor (/research)"
+          : teamActive(s) ? "Plain messages go to the team's PM while the team works"
+          : researchActive(s) ? "Plain messages go to the research run's advisor while it works" : `Plain messages go to ${AGENT_NAMES[t]} (/${t})`;
     targetBtn.title = [says,
       m ? modelTitle(m) : "", session ? `this session: ${session}` : ""].filter(Boolean).join("\n");
     targetBtn.setAttribute("aria-label", `Send to: ${targetName.textContent}${m ? `, ${modelText(m, { short: true })}` : ""}`);

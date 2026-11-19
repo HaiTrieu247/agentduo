@@ -15,6 +15,9 @@ import type {
 import { answerActivities, resumeHint, resumeLabel, withObserved } from "@agentduo/engine/format";
 import type { ArtifactName, DecisionChoice, PipelineStep, Problem, UiUpdate } from "./protocol.js";
 import type { TeamMemberView, TeamPhase, TeamTaskView } from "@agentduo/engine/team/model";
+import type { CheckTable } from "@agentduo/engine/research/dossier";
+import type { ResearchPhase } from "@agentduo/engine/research/model";
+import type { ResearchMemberView } from "@agentduo/engine/events";
 
 /** A team run of this tab (packages/engine/src/team): its phase, members and tasks, and what each member does now. */
 export interface TeamCard {
@@ -24,6 +27,18 @@ export interface TeamCard {
   members: TeamMemberView[];
   tasks: TeamTaskView[];
   working: Array<{ member: string; job: string; task: string | null; since: number; last: string | null }>;
+  /** How it last ended in this tab (stopped, waiting…); null while it runs. */
+  outcome: string | null;
+}
+
+/** A research run of this tab (packages/engine/src/research): its phase, members, who works now, and the ledgers' counts. */
+export interface ResearchCard {
+  runId: string;
+  request: string;
+  phase: ResearchPhase;
+  members: ResearchMemberView[];
+  working: Array<{ member: string; job: string; unit: string | null; since: number; last: string | null }>;
+  counts: CheckTable | null;
   /** How it last ended in this tab (stopped, waiting…); null while it runs. */
   outcome: string | null;
 }
@@ -100,7 +115,7 @@ export interface DiscussionCard {
 
 export type TimelineItem = { id: string } & (
   /** `to`: the agent the message went to as a question; `pipeline`: sent as a task with the Pipeline button; `discuss`: a question to discuss. */
-  | { kind: "user"; text: string; to?: Backend; pipeline?: boolean; discuss?: boolean; attachments?: Attachment[]; pm?: boolean; team?: boolean }
+  | { kind: "user"; text: string; to?: Backend; pipeline?: boolean; discuss?: boolean; attachments?: Attachment[]; pm?: boolean; team?: boolean; research?: boolean; advisor?: boolean }
   | { kind: "info"; text: string; tone: "info" | "error" }
   | { kind: "run"; runId: string; task: string }
   | { kind: "step"; step: StepCard }
@@ -114,9 +129,9 @@ export type TimelineItem = { id: string } & (
     kind: "question"; requestId: string; agent: Party; role?: Role; member?: string; questions: ClarificationQuestion[]; answers?: ClarificationAnswer[];
     status: ClarificationStatus | "deferred";
   }
-  /** What a team's PM says to the user, and what it shows beside it (the brief, the plan, the acceptance report). */
-  | { kind: "pm"; text: string }
-  | { kind: "document"; docKind: "brief" | "plan" | "acceptance"; title: string; text: string }
+  /** What a team's PM (or a research run's advisor: `who`) says to the user, and what it shows beside it. */
+  | { kind: "pm"; text: string; who?: string }
+  | { kind: "document"; docKind: "brief" | "plan" | "acceptance" | "ideas" | "dossier"; title: string; text: string }
   | { kind: "finish"; phase: string; runId: string; summary?: string }
 );
 
@@ -199,12 +214,14 @@ export interface ViewState {
   seq: number;
   /** The tab's team run; absent in a view saved before teams. */
   team?: TeamCard | null;
+  /** The tab's research run; absent in a view saved before research runs. */
+  research?: ResearchCard | null;
 }
 
 export type ViewAction =
   | { type: "event"; event: DuoEvent; now: number }
   | { type: "ui"; update: UiUpdate }
-  | { type: "user"; text: string; pipeline?: boolean; discuss?: boolean; team?: boolean }
+  | { type: "user"; text: string; pipeline?: boolean; discuss?: boolean; team?: boolean; research?: boolean }
   | { type: "note"; text: string; tone: "info" | "error" }
   | { type: "workspace"; session: SessionState; workspace: string | null; generation: number }
   | {
@@ -225,8 +242,44 @@ export function initialState(session: SessionState = "starting", workspace: stri
     generation, session, workspace, version: null, pipeline: [], status: "idle", mode: "manual", recipient: "codex", models: null, settings: null, catalog: null, usage: null, problem: null,
     run: null, ended: null, current: null, turn: null, discussion: null, logs: null, reached: [], stopped: null,
     planning: { round: 1, limit: 0 }, impl: { round: 0, limit: 0 }, totals: { costUsd: 0, tokens: 0 }, live: { costUsd: 0, tokens: 0 },
-    decision: null, permissions: [], questions: [], attachments: [], timeline: [], dropped: 0, seq: 0, team: null,
+    decision: null, permissions: [], questions: [], attachments: [], timeline: [], dropped: 0, seq: 0, team: null, research: null,
   };
+}
+
+function onResearch(s: ViewState, e: Extract<DuoEvent, { type: `research.${string}` }>, now: number): ViewState {
+  const r = s.research ?? null;
+  switch (e.type) {
+    case "research.started":
+      return { ...s, research: { runId: e.runId, request: e.request, phase: "BRIEF", members: e.members, working: [], counts: null, outcome: null } };
+    case "research.phase":
+      return r && r.runId === e.runId ? { ...s, research: { ...r, phase: e.phase } } : s;
+    case "research.member": {
+      if (!r) return s;
+      const working = r.working.filter((w) => w.member !== e.member);
+      if (e.state === "busy") working.push({ member: e.member, job: e.job ?? "", unit: e.unit, since: now, last: null });
+      return { ...s, research: { ...r, working } };
+    }
+    case "research.activity": {
+      if (!r || e.activity.kind === "think") return s;
+      return { ...s, research: { ...r, working: r.working.map((w) => (w.member === e.member ? { ...w, last: e.activity.label } : w)) } };
+    }
+    case "research.ledger":
+      return r && r.runId === e.runId ? { ...s, research: { ...r, counts: e.counts } } : s;
+    case "research.retry":
+      return push(s, { kind: "warning", text: `${e.member} retries (${e.attempt}/${e.max}): ${e.reason.split("\n")[0]}` });
+    case "research.message":
+      // Your own words are in the timeline already (the composer put them there).
+      return e.from === "advisor" ? push(s, { kind: "pm", text: e.text, who: "Advisor" }) : s;
+    case "research.document":
+      return push(s, { kind: "document", docKind: e.kind, title: e.title, text: e.text });
+    case "research.finished": {
+      const over = e.outcome === "done" || e.outcome === "aborted";
+      const next = e.outcome === "done" && e.dossier ? push(s, { kind: "info", text: `The dossier is in ${e.dossier}${e.summary ? `: ${e.summary}` : ""}`, tone: "info" }) : s;
+      return { ...next, research: over ? null : r ? { ...r, working: [], outcome: e.outcome } : null };
+    }
+    default:
+      return s;
+  }
 }
 
 function onTeam(s: ViewState, e: Extract<DuoEvent, { type: `team.${string}` }>, now: number): ViewState {
@@ -423,6 +476,9 @@ function onEvent(s: ViewState, e: DuoEvent, now: number): ViewState {
     case "team.started": case "team.phase": case "team.task": case "team.member": case "team.activity": case "team.retry": case "team.message":
     case "team.document": case "team.finished":
       return onTeam(s, e, now);
+    case "research.started": case "research.phase": case "research.member": case "research.activity": case "research.ledger": case "research.retry":
+    case "research.message": case "research.document": case "research.finished":
+      return onResearch(s, e, now);
     case "phase.started":
       return {
         ...s, current: newStep(e.phase, e.round, now, e.role, e.agent), stopped: null, planning: e.planning, impl: e.impl, budget: e.budget ?? null,
@@ -672,9 +728,13 @@ export function reduce(s: ViewState, a: ViewAction): ViewState {
       return onUi(s, a.update);
     case "user": {
       // While a team runs, a plain message is for its PM.
-      const pm = !!s.team && !s.team.outcome && !a.pipeline && !a.discuss && !a.team && !a.text.trim().startsWith("/");
+      const plain = !a.pipeline && !a.discuss && !a.team && !a.research && !a.text.trim().startsWith("/");
+      const pm = plain && !!s.team && !s.team.outcome;
+      // While a research run runs, a plain message is for its advisor.
+      const advisor = plain && !pm && !!s.research && !s.research.outcome;
       return push(s, {
         kind: "user", text: a.text, ...(a.pipeline ? { pipeline: true } : {}), ...(a.discuss ? { discuss: true } : {}), ...(a.team ? { team: true } : {}), ...(pm ? { pm: true } : {}),
+        ...(a.research ? { research: true } : {}), ...(advisor ? { advisor: true } : {}),
       });
     }
     case "note":
@@ -723,16 +783,20 @@ export const readyAttachments = (s: ViewState): string[] => s.attachments.flatMa
 /** `next`: the composer's next message is a task for the pipeline, or a question to discuss (picked in its recipient menu). */
 /** A team runs in this tab now: plain messages go to its PM. */
 export const teamActive = (s: ViewState): boolean => !!s.team && !s.team.outcome && s.status === "running";
+/** A research run runs in this tab now: plain messages go to its advisor. */
+export const researchActive = (s: ViewState): boolean => !!s.research && !s.research.outcome && s.status === "running";
 
-export function placeholder(s: ViewState, next: "pipeline" | "discuss" | "team" | null = null): string {
+export function placeholder(s: ViewState, next: "pipeline" | "discuss" | "team" | "research" | null = null): string {
   if (s.session === "choose-folder") return "Choose a workspace folder first";
   const name = AGENT_NAMES[s.recipient];
   if (next === "pipeline" && s.status !== "running") return "A task for the pipeline: Codex plans and reviews, Claude critiques and implements";
   if (next === "team" && s.status !== "running") return "A request for the team: its PM asks what it needs, then the team plans, builds and tests it";
+  if (next === "research" && s.status !== "running") return "A research question: its advisor asks what it needs, then the team surveys, maps the gaps, ranks ideas and plans them";
   if (next === "discuss" && s.status !== "running") {
     return `A question to discuss: ${name} answers, ${AGENT_NAMES[s.recipient === "codex" ? "claude" : "codex"]} reviews, until they agree`;
   }
   if (teamActive(s)) return "A message for the PM… (/team status shows the board; Esc stops the team)";
+  if (researchActive(s)) return "A message for the advisor… (/research status shows where it stands; Esc stops it)";
   switch (s.status) {
     case "idle":
       return `Ask ${name}… (/ for commands, @ to tag files)`;

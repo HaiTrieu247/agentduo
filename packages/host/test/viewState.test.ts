@@ -5,6 +5,7 @@ import type { ClarificationEntry, ClarificationRequest } from "@agentduo/engine/
 import {
   activityParts, canSubmit, decisionChoices, effortOptions, initialState, MAX_ACTIVITIES, MAX_ANSWER_CHARS, MAX_TIMELINE, modelOptions, permissionChoices, pipelineView,
   placeholder, reduce, runInProgress, sendStops, withLedger, hasPending, teamActive, type TimelineItem, type ViewAction, type ViewState, showsAllOf, withRecord,
+  researchActive,
 } from "../src/viewState.js";
 import type { Activity, DuoEvent, HistoryEntry, HumanReview, ModelIdentity, PermissionRequest } from "@agentduo/engine/events";
 import { CLAUDE_MODELS } from "@agentduo/engine/chat/commands";
@@ -490,5 +491,41 @@ describe("a team run in the view", () => {
     expect(s.team).toBeNull();
     const stopped = run(initialState("active", "/repo"), started, ev({ type: "team.finished", runId: "t1", phase: "EXECUTION", outcome: "stopped", summary: null }));
     expect(stopped.team?.outcome).toBe("stopped");
+  });
+});
+
+describe("a research run in the view", () => {
+  const members = [{ name: "advisor", role: "advisor", backend: "codex" }, { name: "scout-1", role: "scout", backend: "claude" }] as const;
+  const started = ev({ type: "research.started", runId: "r1", request: "How do judges fail?", runDir: "/d", members: members.map((m) => ({ ...m })) });
+  const counts = { sources: { verified: 2, mismatch: 0, not_found: 1, unchecked: 0 }, claims: { supported: 3, partly: 0, unsupported: 1, unchecked: 0 },
+    basis: { full_text: 1, abstract: 3, none: 0 }, mechanical: 1, sameCli: 0, withdrawn: 0 };
+
+  it("keeps the run's phase, who is at work and the ledger's counts, shows the advisor's words, and the next message is for the advisor", () => {
+    const s = run({ ...initialState("active", "/repo"), status: "running" }, started,
+      ev({ type: "research.phase", runId: "r1", phase: "SURVEY" }),
+      ev({ type: "research.member", member: "scout-1", state: "busy", job: "survey", unit: "T1" }),
+      ev({ type: "research.activity", member: "scout-1", unit: "T1", agent: "claude", activity: { id: "a", kind: "search", label: "WebSearch  judges", status: "ok", web: true } }),
+      ev({ type: "research.ledger", runId: "r1", counts }),
+      ev({ type: "research.message", runId: "r1", from: "advisor", text: "The survey has started.", seq: 3 }),
+      ev({ type: "research.document", runId: "r1", kind: "brief", title: "Brief v1: Judges", text: "## Brief" }));
+    expect(s.research).toMatchObject({ runId: "r1", phase: "SURVEY", counts, working: [{ member: "scout-1", job: "survey", unit: "T1", last: "WebSearch  judges" }] });
+    expect(s.timeline.filter((i) => i.kind === "pm" || i.kind === "document").map((i) => (i.kind === "pm" ? `${i.who}:${i.text}` : i.kind === "document" ? i.title : ""))).toEqual([
+      "Advisor:The survey has started.", "Brief v1: Judges",
+    ]);
+    expect(researchActive(s)).toBe(true);
+    expect(placeholder(s)).toContain("A message for the advisor");
+    const next = run(s, { type: "user", text: "Only 2025 on" }, { type: "user", text: "/research status" });
+    expect(next.timeline.filter((i) => i.kind === "user").map((i) => (i.kind === "user" ? i.advisor ?? false : null))).toEqual([true, false]);
+  });
+
+  it("a finished run leaves the card; the dossier's place is said", () => {
+    const s = run({ ...initialState("active", "/repo"), status: "running" }, started,
+      ev({ type: "research.finished", runId: "r1", phase: "DONE", outcome: "done", summary: "One idea.", dossier: "research/judges" }));
+    expect(s.research).toBeNull();
+    expect(s.timeline.at(-1)).toMatchObject({ kind: "info", text: "The dossier is in research/judges: One idea." });
+  });
+
+  it("says what the Research route's next message is", () => {
+    expect(placeholder(initialState("active", "/repo"), "research")).toContain("A research question");
   });
 });

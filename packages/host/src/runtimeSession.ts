@@ -1,4 +1,5 @@
 import { teamConfigErrors, teamMembers } from "@agentduo/engine/team/config";
+import { researchConfigErrors, researchMembers } from "@agentduo/engine/research/config";
 import { join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { killAllActive } from "@agentduo/engine/agents/process";
@@ -114,6 +115,9 @@ function agentsFor(text: string, route: Route, cfg: ConfigData, recipient: Backe
   if (input.kind === "discuss" || (route === "discuss" && input.kind === "message")) return ["codex", "claude"];
   if ((input.kind === "team" && input.action === "start") || (route === "team" && input.kind === "message")) {
     return teamConfigErrors(cfg.team).length ? [] : [...new Set(teamMembers(cfg.team).map((m) => m.backend))];
+  }
+  if ((input.kind === "research" && input.action === "start") || (route === "research" && input.kind === "message")) {
+    return researchConfigErrors(cfg.research, cfg.team.levels).length ? [] : [...new Set(researchMembers(cfg.research, cfg.team.levels).map((m) => m.backend))];
   }
   if (input.kind === "ask") return [input.backend];
   return input.kind === "message" ? [recipient] : [];
@@ -351,7 +355,7 @@ export class RuntimeSession {
       // The files the tab showed as ready, by id: the chat sends only those, and only its own.
       const o = { attachments };
       await (route === "pipeline" ? chat.submitPipeline(text, o) : route === "discuss" ? chat.submitDiscuss(text, o) : route === "team" ? chat.submitTeam(text, o)
-        : chat.submit(text, o));
+        : route === "research" ? chat.submitResearch(text, o) : chat.submit(text, o));
     });
   }
 

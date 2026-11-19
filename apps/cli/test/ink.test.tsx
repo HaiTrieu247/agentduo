@@ -802,3 +802,30 @@ describe("questions from the agents", () => {
     expect(s.questions).toEqual([]);
   });
 });
+
+describe("a research run in the view", () => {
+  const started: DuoEvent = { type: "research.started", runId: "r1", request: "How do judges fail?", runDir: "/d", members: [{ name: "advisor", role: "advisor", backend: "codex" }] };
+
+  it("prints the advisor's words as the advisor's, the documents it shows, and the phases", () => {
+    const s = play([
+      started,
+      { type: "research.phase", runId: "r1", phase: "SURVEY" },
+      { type: "research.message", runId: "r1", from: "user", text: "How do judges fail?", seq: 1 },
+      { type: "research.message", runId: "r1", from: "advisor", text: "The survey has started.", seq: 2 },
+      { type: "research.document", runId: "r1", kind: "brief", title: "Brief v1: Judges", text: "## Brief" },
+    ]);
+    expect(s.items.map((i) => i.kind)).toEqual(["info", "info", "pm", "artifact"]);
+    const frame = render(<StaticItemView item={s.items[2]!} />).lastFrame()!;
+    expect(frame).toContain("Advisor");
+    expect(frame).toContain("The survey has started.");
+  });
+
+  it("says where the dossier went, and forgets the run's questions once it is done", () => {
+    const request = { id: "q1", source: "research", callId: "c", agent: "codex", researchRunId: "r1", member: "advisor", at: "x",
+      questions: [{ id: "decision", header: "Brief", question: "Approve?", multiSelect: false, options: [{ id: "approve", label: "Approve", description: "" }, { id: "change", label: "Change", description: "" }] }] } as const;
+    const s = play([started, { type: "clarification.requested", request: structuredClone(request) as never },
+      { type: "research.finished", runId: "r1", phase: "DONE", outcome: "done", summary: "One idea.", dossier: "research/judges" }]);
+    expect(s.items.at(-1)).toMatchObject({ kind: "info", text: "── research run r1: done; the dossier is in research/judges ──" });
+    expect(s.questions).toEqual([]);
+  });
+});

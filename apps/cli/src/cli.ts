@@ -725,6 +725,11 @@ export async function main(argv: string[], io: CliIO = processIO()): Promise<num
     .action(async (words: string[], _opts: ChatCommandOptions, cmd: Command) => {
       exitCode = await chatCommand(io, withGlobals<ChatCommandOptions>(cmd), undefined, `/team ${words.join(" ")}`);
     });
+  common(program.command("research").description("open the chat and hand a research question to a research team (advisor, PI, scouts, critics): you talk to the advisor only")
+    .argument("<question...>", "what you want to find out").option("--accept-edits", acceptEdits))
+    .action(async (words: string[], _opts: ChatCommandOptions, cmd: Command) => {
+      exitCode = await chatCommand(io, withGlobals<ChatCommandOptions>(cmd), undefined, `/research ${words.join(" ")}`);
+    });
   common(program.command("status").description("show a run's state").argument("[runId]"))
     .action(async (runId: string | undefined, _opts: CommonOptions, cmd: Command) => {
       exitCode = await statusCommand(io, runId, withGlobals(cmd));

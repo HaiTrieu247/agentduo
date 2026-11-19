@@ -1,12 +1,19 @@
 # agentduo: Research mode (a team that finds what is worth studying)
 
-Status: designed, not implemented. Builds on `2026-10-27-agentduo-channel-design.md` (agentduo enforces nothing),
+Status: implemented (phase 1). Builds on `2026-10-27-agentduo-channel-design.md` (agentduo enforces nothing),
 `2026-11-03-agentduo-run-budget-design.md`, `2026-11-07-agentduo-window-handoff-design.md` and
 `2026-11-12-agentduo-team-design.md`, whose orchestration it shares. The pipeline and team mode are unchanged in
 behaviour.
 
 The design was agreed in chat on 2026-11-20, one question at a time and in three sections, after a literature study
-(`reports/Tác tử AI tự nghiên cứu.md`, not committed). This document is phase 1 of three.
+(`reports/Tác tử AI tự nghiên cứu.md`, not committed). This document is phase 1 of three. The spec and plan review gates
+were skipped at the user's request (implementation started right after the spec was written).
+
+**Changed while building it.** The PI names 1 to `max_topics` topics (a narrow question may need one). Ideas come from the
+scouts, one turn per scout and round; the PI writes the gaps and the plans. The novelty check of each author's ideas is
+shown every idea of the round, so a critic can name a duplicate across scouts. A statement of a plan is checked by
+agentduo's own pointers only, not by a critic (the critique judges the plan). The PI's statements in the gap map are
+checked like a scout's, without a fix turn.
 
 ## Problem
 

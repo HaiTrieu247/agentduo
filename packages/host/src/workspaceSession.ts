@@ -662,7 +662,7 @@ export class WorkspaceSession {
     if (typed || attachments.length) {
       this.dispatch({
         type: "user", text: typed, ...(route === "pipeline" && !command ? { pipeline: true } : {}), ...(route === "discuss" && !command ? { discuss: true } : {}),
-        ...(route === "team" && !command ? { team: true } : {}),
+        ...(route === "team" && !command ? { team: true } : {}), ...(route === "research" && !command ? { research: true } : {}),
       }, conversation);
     }
     await this.send({ type: "submit", conversation, text, route, attachments }, conversation);

@@ -1157,3 +1157,25 @@ export function undoResearch(runsDir: string, id: string, workspace: string): st
   store.save(state);
   return `removed ${w.dir} (${w.files.length} files)`;
 }
+
+/** The latest research run conversation `conversationId` started that is not over, or null. */
+export function conversationResearch(runsDir: string, conversationId: string): ResearchState | null {
+  return ResearchStore.list(runsDir).filter((s) => s.conversationId === conversationId && s.phase !== "DONE" && s.phase !== "ABORTED").at(-1) ?? null;
+}
+
+/** Where a research run stands, for /research status. */
+export function researchStatusText(s: ResearchState): string {
+  const t = checkTable(s);
+  const b = s.briefs.find((x) => x.version === s.approvedBrief) ?? s.briefs.at(-1);
+  return [
+    `Research run ${s.id}: ${s.phase}${s.waiting ? ` (waiting for your ${s.waiting.kind === "questions" ? "answers" : s.waiting.kind === "dossier" ? "signature" : s.waiting.kind === "ideas" ? "choice of ideas" : "approval of the brief"})` : ""}.`,
+    b ? `Question: ${b.question}` : `Request: ${s.request}`,
+    s.topics.length ? `Topics: ${s.topics.map((x) => `${x.id} ${x.status} (${x.scout})`).join(", ")}.` : "",
+    s.sources.length ? `Sources: ${t.sources.verified} verified, ${t.sources.mismatch} another work, ${t.sources.not_found} not found, ${t.sources.unchecked} unchecked.` : "",
+    s.claims.length ? `Statements: ${t.claims.supported} supported, ${t.claims.partly} partly, ${t.claims.unsupported} unsupported, ${t.claims.unchecked} not checked.` : "",
+    s.gaps.length ? `Gaps: ${s.gaps.map((g) => `${g.id} ${g.check?.verdict ?? "not checked"}`).join(", ")}.` : "",
+    s.ideas.length ? `Ideas: ${s.ideas.length} (${s.ideas.filter(liveIdea).length} in the running)${s.chosen?.length ? `; chosen ${s.chosen.join(", ")}` : ""}.` : "",
+    s.plans.length ? `Plans: ${s.plans.map((p) => `${p.idea} ${p.status}`).join(", ")}.` : "",
+    s.written ? `The dossier is in ${s.written.dir}.` : "",
+  ].filter(Boolean).join("\n");
+}

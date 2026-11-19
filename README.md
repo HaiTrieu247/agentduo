@@ -404,6 +404,46 @@ files into the project. Team runs live in
 `<runs>/teams/<id>/`; they need git 2.38 or later (`duo doctor` checks). The design is in
 [docs/superpowers/specs/2026-11-12-agentduo-team-design.md](docs/superpowers/specs/2026-11-12-agentduo-team-design.md).
 
+## Research mode
+
+`/research <question>` in the chat (or `duo research "<question>"`, or **Research** in the composer's menu in VS Code and
+the desktop app) hands a research question to a team of agents, and from then on you talk to its advisor only. It ends
+with a dossier in your folder; it runs no experiment and writes no paper.
+
+- **The advisor** asks until the question, the scope, what counts as evidence and how to choose between ideas are
+  clear, writes a brief, and asks you to approve it.
+- **The survey.** The PI splits the question into topics, and each scout surveys one. A scout must search (Claude's
+  WebSearch and WebFetch, Codex's web search, or a literature MCP server): a survey written without a search is not
+  used, its topic goes to a scout that can search, and when none can, the advisor tells you what was seen and the run
+  waits (`/resume` tries again). A brief that names its seeds and says to survey only them needs no search.
+- **Every source is looked up by agentduo itself** in arXiv (many ids per request, three seconds apart) and Crossref
+  (then doi.org for a DOI Crossref lacks), by its identifier, or by its title for a URL: *verified*, *another work*
+  (a wrong id), *not found*, or *unchecked*. Only the identifier or the title is sent, with `agentduo/<version>` as the
+  User-Agent. OpenAlex is asked only with your key (`research.sources.openalex_key_env`). This is the one place
+  agentduo itself goes on the network; `research.sources.resolvers: []` turns it off.
+- **Every statement is checked** by a critic on the other CLI than its author's, against the source's full text when it
+  can open it, else the abstract agentduo found; a statement citing a work that does not exist is unsupported without a
+  critic. An unsupported statement goes back to its scout once, to correct or withdraw it.
+- **Gaps and ideas.** The PI maps the gaps, and a critic tries to close each one (an unclear gap is surveyed again).
+  Scouts propose ideas from the open gaps, each with a hypothesis an experiment could refute; a critic checks their
+  novelty with a search and drops known ideas and duplicates (another round when too few are left). Two critics rank
+  the rest in opposite orders; you choose the ideas to plan (your own words are an idea of yours, checked and planned
+  too), or none.
+- **Plans.** The PI plans each chosen idea, with what result would support and what would refute it fixed before any
+  result exists; a critic criticises every version, the PI answers every issue, and the plan the critic passes is
+  frozen (with a digest). One whose blocking issues come back unchanged is *contested*.
+- **The dossier.** The advisor sums it up, you sign it, and it is written into `research/<slug>/` in your folder:
+  `README.md` (the outcome, the table of what was checked and how far, who did what), `brief.md`, `survey.md`,
+  `gaps.md`, `ideas.md`, `plans/<idea>.md`, `sources.md`, and the two ledgers as JSON. `/research undo` takes it back out
+  while no file of it changed.
+
+While it works the advisor answers you, `/research status` shows where it stands, and Esc stops it (`/resume` goes on).
+The team is `research:` in config.yaml (members on `team.levels`; `max_parallel`; `limits`: `max_topics`, `max_ideas`,
+`shortlist`, `max_idea_rounds`, `max_plan_rounds`, `max_duels`; `sources`), and each role's identity is
+`.agentduo/research/roles/<role>/IDENTITY.md` (else the user config's `research/roles/…`, else agentduo's). Research runs
+live in `<runs>/research/<id>/` and need no git repository. The design is in
+[docs/superpowers/specs/2026-11-20-agentduo-research-design.md](docs/superpowers/specs/2026-11-20-agentduo-research-design.md).
+
 ## VS Code extension
 
 `apps/vscode` holds the same chat as a VS Code sidebar. It has a timeline of both agents, the HUMAN_REVIEW and
@@ -600,6 +640,7 @@ duo resume --answers answers.json   # structured: the file names the request and
 | `duo chat --archive\|--restore\|--delete <id>`, `duo chat --list --archived` | Archive a conversation (it leaves the list, whole), bring one back, or delete one with its files (asks first, or `--yes`); list the archived ones |
 | `duo "<task>"`, `duo run "<task>"` | Start a run (`--task-file F`; `--profile lightweight\|standard\|thorough`; use `duo -- "-x …"` for a task that starts with `-`) |
 | `duo team "<request>"` | Open the chat and hand the request to a [team](#team-mode): you talk to its PM |
+| `duo research "<question>"` | Open the chat and hand the question to a [research team](#research-mode): you talk to its advisor |
 | `duo resume [id]` | Continue the latest (or given) run with the config it started with (`--reload-config` to use today's); `--decision resume\|revise\|abort [--note "..."]` answers a pending decision; `--answers F` answers the agents' [questions](#questions-from-the-agents) |
 | `duo status [id]`, `duo list` | Progress, history, what the gates and `DONE` were verified on, and where the files are |
 | `duo doctor` | Check the CLIs and config without calling models |

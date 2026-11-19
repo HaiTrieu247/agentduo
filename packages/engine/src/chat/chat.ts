@@ -28,6 +28,9 @@ import { formatCost, formatTokens, modelText, usageReportText } from "../format.
 import { teamConfigErrors, teamMembers } from "../team/config.js";
 import { TeamStore } from "../team/state.js";
 import { conversationTeam, resumableTeam, TeamRun, teamRosterText, teamStatusText, undoTeam, type TeamOutcome } from "../team/team.js";
+import { researchConfigErrors, researchMembers } from "../research/config.js";
+import { conversationResearch, ResearchRun, researchStatusText, undoResearch, type ResearchOutcome } from "../research/research.js";
+import { ResearchStore } from "../research/state.js";
 
 /** idle: ready; running: a pipeline run is going; answering: an agent answers a question; paused: a run was stopped with Esc. */
 export type ChatStatus = "idle" | "running" | "answering" | "paused";
@@ -104,6 +107,8 @@ export interface ChatOptions {
    * run); absent when nobody can. Codex's turns keep asking in words: the user answers in the next message.
    */
   clarifier?: ClarificationDecider;
+  /** How a research run reaches arXiv and Crossref (tests give recorded answers); default: the network. */
+  researchFetch?: typeof fetch;
   ui: ChatUi;
   /** The environment the agents get (and their binaries are looked up in); default: this process's. */
   env?: NodeJS.ProcessEnv;
@@ -219,7 +224,9 @@ type Execution =
   | { kind: "conversation"; turnId: string; backend: Backend; abort: AbortController; done: Promise<void>; release: () => void }
   | { kind: "discussion"; id: string; answerer: Backend; critic: Backend; abort: AbortController; done: Promise<void>; release: () => void }
   /** A team run (packages/engine/src/team): plain messages go to its PM while it works or waits for you. */
-  | { kind: "team"; run: TeamRun; done: Promise<void>; release: () => void };
+  | { kind: "team"; run: TeamRun; done: Promise<void>; release: () => void }
+  /** A research run (packages/engine/src/research): plain messages go to its advisor while it works or waits for you. */
+  | { kind: "research"; run: ResearchRun; done: Promise<void>; release: () => void };
 
 /** How one agent call of the conversation ended; a review's answer comes without its VERDICT line. */
 interface TurnOutcome {
@@ -258,6 +265,8 @@ export class Chat {
   private paused: RunStore | null = null;
   /** A team run stopped with Esc (or waiting where nobody could answer): /resume continues it. */
   private pausedTeam: string | null = null;
+  /** A research run of this conversation that stopped or waits, for /resume. */
+  private pausedResearch: string | null = null;
   private last: RunStore | null = null;
   private escaped = false;
   private conversation: Conversation;
@@ -362,6 +371,8 @@ export class Chat {
     if (hint) this.o.ui.info(hint);
     const team = hint ? null : conversationTeam(this.o.runsDir, this.conversation.id);
     if (team) this.o.ui.info(`Team run ${team.id} (${firstLine(team.request, 60)}) is ${team.waiting ? "waiting for you" : "stopped"} in ${team.phase}. Type /resume to continue it.`);
+    const research = hint || team ? null : conversationResearch(this.o.runsDir, this.conversation.id);
+    if (research) this.o.ui.info(`Research run ${research.id} (${firstLine(research.request, 60)}) is ${research.waiting ? "waiting for you" : "stopped"} in ${research.phase}. Type /resume to continue it.`);
   }
 
   /**
@@ -394,6 +405,8 @@ export class Chat {
         return this.withFiles(o, (files) => this.discuss(input.question, files));
       case "team":
         return this.teamCommand(input, o);
+      case "research":
+        return this.researchCommand(input, o);
       case "attach":
         return this.attachTyped(input.home ? join(homedir(), input.path) : resolve(this.o.workspace, input.path));
       case "detach":
@@ -438,6 +451,19 @@ export class Chat {
     this.withFiles(o, (files) => this.startTeam(text, files));
   }
 
+  /** The Research route of the composer: the text is the question for a new research run (or a message to the running one's advisor). */
+  async submitResearch(raw: string, o: SubmitOptions = {}): Promise<void> {
+    const text = raw.trim();
+    if (text.startsWith("/")) return this.submit(text, o);
+    if (this.active?.kind === "research") return this.submit(text, o);
+    this.line = `/research ${text}`;
+    if (!text) {
+      this.o.ui.info("usage: a research question, e.g. How can LLM judges be made robust to position bias? (you then talk to its advisor)");
+      return;
+    }
+    this.withFiles(o, (files) => this.startResearch(text, files));
+  }
+
   /** The Discuss route of the sidebar: the text is the question, unless it is a slash command, which goes as typed. */
   async submitDiscuss(raw: string, o: SubmitOptions = {}): Promise<void> {
     const text = raw.trim();
@@ -469,11 +495,12 @@ export class Chat {
   private message(text: string, files: Attachment[]): void {
     if (this.active?.kind === "pipeline") return this.note(this.active, text, files);
     if (this.active?.kind === "team") return this.teamMessage(this.active.run, text, files);
+    if (this.active?.kind === "research") return this.teamMessage(this.active.run, text, files);
     this.ask(this.recipient, text || FILES_QUESTION, null, files);
   }
 
   /** A message for the running team's PM, with its files (the run copies them; every member is given them). */
-  private teamMessage(run: TeamRun, text: string, files: Attachment[]): void {
+  private teamMessage(run: TeamRun | ResearchRun, text: string, files: Attachment[]): void {
     try {
       run.message(text, files);
     } catch (e) {
@@ -684,7 +711,7 @@ export class Chat {
   escape(): void {
     const a = this.active;
     if (!a) return;
-    if (a.kind === "team") {
+    if (a.kind === "team" || a.kind === "research") {
       this.escaped = true;
       a.run.stop();
       return;
@@ -740,7 +767,7 @@ export class Chat {
   async stop(): Promise<void> {
     this.usageAbort?.abort();
     const a = this.active;
-    if (a?.kind === "team") a.run.stop();
+    if (a?.kind === "team" || a?.kind === "research") a.run.stop();
     else if (a && a.kind !== "pipeline") a.abort.abort();
     else a?.workflow.interrupt();
     await this.idle();
@@ -754,6 +781,8 @@ export class Chat {
     const a = this.active!;
     this.o.ui.info(a.kind === "team"
       ? "The team is working: your messages go to its PM. Esc stops the team (/resume continues it); /team status shows the board."
+      : a.kind === "research"
+      ? "The research team is working: your messages go to its advisor. Esc stops it (/resume continues it); /research status shows where it stands."
       : a.kind === "pipeline"
       ? "A pipeline run is going: wait for it, or press Esc to stop its current step first. (A plain message is a note for its next step.)"
       : a.kind === "discussion"
@@ -831,7 +860,7 @@ export class Chat {
   private settled(exec: Execution): void {
     exec.release();
     if (this.active === exec) this.active = null;
-    if (!this.active) this.o.ui.setStatus(this.paused || this.pausedTeam ? "paused" : "idle");
+    if (!this.active) this.o.ui.setStatus(this.paused || this.pausedTeam || this.pausedResearch ? "paused" : "idle");
   }
 
   /**
@@ -1177,6 +1206,181 @@ export class Chat {
     })().finally(() => this.settled(exec));
   }
 
+  // ------------------------------------------------------------------ research
+  /** /research <question>, status, abort, undo. */
+  private async researchCommand(input: Extract<ReturnType<typeof parseInput>, { kind: "research" }>, o: SubmitOptions = {}): Promise<void> {
+    const ui = this.o.ui;
+    const active = this.active?.kind === "research" ? this.active.run : null;
+    switch (input.action) {
+      case "start":
+        return this.withFiles(o, (files) => this.startResearch(input.question, files));
+      case "status": {
+        const state = active?.state ?? this.pausedResearchState() ?? ResearchStore.list(this.o.runsDir).at(-1) ?? null;
+        ui.info(state ? researchStatusText(state) : "No research run yet. /research <question> starts one.");
+        return;
+      }
+      case "abort": {
+        if (active) {
+          active.abortRun();
+          return;
+        }
+        const id = this.pausedResearch ?? conversationResearch(this.o.runsDir, this.conversation.id)?.id;
+        if (!id) {
+          ui.info("No research run to abort.");
+          return;
+        }
+        const store = ResearchStore.open(this.o.runsDir, id);
+        const state = store.load();
+        state.phase = "ABORTED";
+        store.save(state);
+        this.pausedResearch = null;
+        ui.info(`Research run ${id} is aborted; nothing of it went into your folder.`);
+        return;
+      }
+      case "undo": {
+        if (this.active) return this.busy();
+        const id = input.runId ?? ResearchStore.list(this.o.runsDir).filter((s) => s.written).at(-1)?.id;
+        if (!id) {
+          ui.info("No research run has written a dossier into this folder.");
+          return;
+        }
+        const release = this.takeWorkspace();
+        if (!release) return;
+        try {
+          ui.info(`Research run ${id}: ${undoResearch(this.o.runsDir, id, this.o.workspace)}.`);
+        } catch (e) {
+          ui.info(`Cannot undo research run ${id}: ${(e as Error).message}`, "error");
+        } finally {
+          release();
+        }
+        return;
+      }
+    }
+  }
+
+  private pausedResearchState() {
+    if (!this.pausedResearch) return null;
+    try {
+      return ResearchStore.open(this.o.runsDir, this.pausedResearch).load();
+    } catch {
+      return null;
+    }
+  }
+
+  private startResearch(question: string, files: Attachment[] = []): void {
+    if (this.active) return this.busy();
+    if (this.elsewhere()) return;
+    const release = this.takeWorkspace();
+    if (!release) return;
+    try {
+      const errors = researchConfigErrors(this.cfg.research, this.cfg.team.levels);
+      if (errors.length) {
+        release();
+        this.o.ui.info(`The research team's configuration has problems:\n  - ${errors.join("\n  - ")}`, "error");
+        return;
+      }
+      const problem = missingCli(this.cfg, [...new Set(researchMembers(this.cfg.research, this.cfg.team.levels).map((m) => m.backend))], this.env);
+      if (problem) {
+        release();
+        this.o.ui.info(problem.message, "error");
+        return;
+      }
+      let run: ResearchRun;
+      try {
+        run = ResearchRun.create({
+          runsDir: this.o.runsDir, request: question, cfg: structuredClone(this.cfg), workspace: this.o.workspace, bus: this.o.bus,
+          decider: this.o.clarifier, permissions: this.o.permissions, env: this.env, attachments: files, conversationId: this.conversation.id,
+          ...(this.o.researchFetch ? { fetch: this.o.researchFetch } : {}),
+        });
+      } catch (e) {
+        if (!(e instanceof AttachmentError)) throw e;
+        release();
+        this.o.ui.info(e.message, "error");
+        return;
+      }
+      this.sentFiles(files);
+      this.entitle(question);
+      this.pausedResearch = null;
+      const with_ = files.length ? `, with ${files.length} file${files.length === 1 ? "" : "s"} every member is given` : "";
+      this.o.ui.info(`The research team takes it from here (run ${run.id}${with_}). Your messages now go to the advisor; Esc stops it, /research status shows where it stands.`);
+      this.runResearch(run, release, question);
+    } catch (e) {
+      if (!this.runsWith(release)) release();
+      throw e;
+    }
+  }
+
+  /** The research run /resume continues: one named by id, else the stopped one, else this conversation's latest that is not over. */
+  private researchToResume(arg: string): string | null {
+    if (arg && RUN_ID.test(arg) && !arg.includes("..")) {
+      try {
+        const state = ResearchStore.open(this.o.runsDir, arg).load();
+        return state.phase !== "DONE" && state.phase !== "ABORTED" ? state.id : null;
+      } catch {
+        return null;
+      }
+    }
+    if (this.pausedResearch) return this.pausedResearch;
+    if (this.paused || conversationRun(this.o.runsDir, this.o.workspace, this.conversation.id)) return null;
+    return conversationResearch(this.o.runsDir, this.conversation.id)?.id ?? null;
+  }
+
+  private resumeResearch(id: string, note: string): void {
+    if (this.elsewhere()) return;
+    const release = this.takeWorkspace();
+    if (!release) return;
+    try {
+      const run = ResearchRun.resume({
+        runsDir: this.o.runsDir, id, workspace: this.o.workspace, bus: this.o.bus, decider: this.o.clarifier, permissions: this.o.permissions, env: this.env,
+        ...(this.o.researchFetch ? { fetch: this.o.researchFetch } : {}),
+      });
+      const problem = missingCli(this.cfg, [...new Set(run.members.map((m) => m.backend))], this.env);
+      if (problem) {
+        release();
+        this.o.ui.info(problem.message, "error");
+        return;
+      }
+      const raised = run.raiseBudget();
+      if (raised.length) this.o.ui.info(`Budget: ${raised.join("; ")}.`);
+      if (note) run.message(note);
+      this.pausedResearch = null;
+      this.o.ui.info(`Research run ${id} goes on. Your messages go to the advisor.`);
+      this.runResearch(run, release, run.state.request);
+    } catch (e) {
+      if (!this.runsWith(release)) release();
+      throw e;
+    }
+  }
+
+  private runResearch(run: ResearchRun, release: () => void, question: string): void {
+    const exec: Extract<Execution, { kind: "research" }> = { kind: "research", run, done: Promise.resolve(), release };
+    const conversation = this.conversation;
+    this.active = exec;
+    this.escaped = false;
+    this.o.ui.setStatus("running");
+    exec.done = (async () => {
+      await Promise.resolve();
+      let outcome: ResearchOutcome = "error";
+      try {
+        outcome = await run.run();
+      } catch (e) {
+        this.o.ui.info(`error: ${(e as Error).message}`, "error");
+      }
+      const st = run.state;
+      if (outcome === "done") {
+        this.o.ui.info(`The dossier is in ${st.written?.dir ?? "the run's folder"}${st.outcome === "no_idea" ? " (no idea to plan)" : ""}. /research undo takes it back out.`);
+        conversation.addEarlier({ task: firstLine(question, 200), outcome: `researched; dossier in ${st.written?.dir ?? "the run"}`, runId: run.id });
+      } else if (outcome === "aborted") {
+        this.o.ui.info(`Research run ${run.id} is aborted; nothing of it went into your folder.`);
+      } else {
+        this.pausedResearch = run.id;
+        this.o.ui.info(outcome === "stopped"
+          ? "The research team stopped. /resume continues it (/resume <message> also tells the advisor something); /research abort ends it."
+          : `The research team waits (${st.waiting ? `for your ${st.waiting.kind === "questions" ? "answers" : st.waiting.kind === "dossier" ? "signature on the dossier" : st.waiting.kind === "ideas" ? "choice of ideas" : "approval of the brief"}` : "for you"}). /resume continues it.`);
+      }
+    })().finally(() => this.settled(exec));
+  }
+
   // ------------------------------------------------------------------ pipeline
   /**
    * A run snapshots and diffs the workspace with git, in its repository or, in a folder with none, in one of agentduo's
@@ -1331,6 +1535,8 @@ export class Chat {
     if (this.active) return this.busy();
     const teamId = this.teamToResume(arg.trim());
     if (teamId) return this.resumeTeam(teamId, arg.trim() === teamId ? "" : arg.trim());
+    const researchId = this.researchToResume(arg.trim());
+    if (researchId) return this.resumeResearch(researchId, arg.trim() === researchId ? "" : arg.trim());
     if (this.elsewhere()) return;
     const release = this.takeWorkspace();
     if (!release) return;

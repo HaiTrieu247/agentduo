@@ -88,7 +88,7 @@ export function StaticItemView({ item }: { item: StaticItem }) {
     case "pm":
       return (
         <Box marginTop={1} flexDirection="column">
-          <Text color="magenta" bold>PM</Text>
+          <Text color="magenta" bold>{item.who ?? "PM"}</Text>
           <Text wrap="wrap">{item.text}</Text>
         </Box>
       );

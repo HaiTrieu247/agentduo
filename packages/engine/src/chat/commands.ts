@@ -98,6 +98,13 @@ export type ParsedInput =
   | { kind: "team"; action: "start"; request: string }
   | { kind: "team"; action: "status" | "members" | "abort" }
   | { kind: "team"; action: "undo"; runId: string | null }
+  /**
+   * /research <question>: a research run (packages/engine/src/research) whose advisor you talk to; /research status|abort,
+   * and /research undo [run] (the dossier written into the folder taken back out).
+   */
+  | { kind: "research"; action: "start"; question: string }
+  | { kind: "research"; action: "status" | "abort" }
+  | { kind: "research"; action: "undo"; runId: string | null }
   /** `save`: --save, into the workspace's config file; `global`: --global, into the user config file. */
   | { kind: "setting"; setting: SettingCommand; save: boolean; global: boolean; yes: boolean }
   /** /attach <path>: `path` as the shell would read the word; `home`: it started with ~ (relative to the home directory). */
@@ -123,6 +130,7 @@ export const COMMANDS: CommandInfo[] = [
   { name: "/pipeline", usage: "/pipeline [--profile lightweight|standard|thorough] <task>", description: "run the full workflow: plan → critique → finalize → implement → verify → review", args: true },
   { name: "/discuss", usage: "/discuss <question>", description: "the recipient answers, the other agent reviews, they revise until they agree, then Codex sums it up", args: true },
   { name: "/team", usage: "/team <request> | status | members | abort | undo [run]", description: "hand the request to a team (PM, techlead, devs, testers): you talk to the PM only", args: true },
+  { name: "/research", usage: "/research <question> | status | abort | undo [run]", description: "hand a research question to a research team (advisor, PI, scouts, critics): you talk to the advisor only", args: true },
   { name: "/plan", usage: "/plan", description: "show the final plan of the current run", args: false },
   { name: "/diff", usage: "/diff", description: "show what the current run changed", args: false },
   { name: "/status", usage: "/status", description: "show where the current run is, and what it has cost", args: false },
@@ -324,6 +332,18 @@ function teamCommand(rest: string): ParsedInput {
   return { kind: "team", action: "start", request: rest };
 }
 
+const RESEARCH_USAGE = "usage: /research <question> (e.g. /research How can LLM judges be made robust to position bias?), or /research status|abort|undo [run]";
+
+/** /research <question>, or one of its words alone (so a question may start with one). */
+function researchCommand(rest: string): ParsedInput {
+  if (!rest) return usage(RESEARCH_USAGE);
+  const words = rest.split(/\s+/);
+  const word = words[0]!.toLowerCase();
+  if (words.length === 1 && (word === "status" || word === "abort")) return { kind: "research", action: word };
+  if (word === "undo" && words.length <= 2) return { kind: "research", action: "undo", runId: words[1] ?? null };
+  return { kind: "research", action: "start", question: rest };
+}
+
 const PIPELINE_USAGE = `usage: /pipeline [--profile ${PIPELINE_PROFILES.join("|")}] <task>, e.g. /pipeline --profile lightweight Fix the typo in README`;
 
 /** /pipeline [--profile <name>] <task>: the profile only as the first words, so a task may mention one. */
@@ -353,6 +373,8 @@ export function parseInput(raw: string, platform?: NodeJS.Platform): ParsedInput
       return rest ? { kind: "discuss", question: rest } : usage("usage: /discuss <question>, e.g. /discuss Redis or Postgres for the job queue?");
     case "team":
       return teamCommand(rest);
+    case "research":
+      return researchCommand(rest);
     case "settings":
       return settingsCommand(rest);
     case "mode":

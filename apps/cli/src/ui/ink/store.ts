@@ -83,8 +83,8 @@ type StaticContent =
   | { kind: "permission"; agent: Party; role?: Role; label: string; rules: string[]; answer: PermissionAnswer }
   /** A question an agent asked the user, once it is over: what was answered, or how it ended. `member`: a team's (its PM). */
   | { kind: "question"; agent: Party; role?: Role; member?: string; header: string; text: string; status: ClarificationStatus | "deferred" }
-  /** What a team's PM says to the user. */
-  | { kind: "pm"; text: string };
+  /** What a team's PM (or a research run's advisor: `who`) says to the user. */
+  | { kind: "pm"; text: string; who?: string };
 export type StaticItem = { id: string } & StaticContent;
 
 export interface ViewState {
@@ -327,6 +327,22 @@ function onEvent(s: ViewState, e: DuoEvent, now: number): ViewState {
         ...push(s, { kind: "info", text: e.outcome === "done" ? `── team run ${e.runId}: done ──` : `── team run ${e.runId}: ${e.outcome} ──` }),
         team: e.outcome === "done" || e.outcome === "aborted" ? null : s.team ? { ...s.team, working: {} } : null,
         questions: s.questions.filter((r) => r.teamRunId !== e.runId || e.outcome === "waiting"),
+      };
+    case "research.started":
+      return push(s, { kind: "info", text: `── research run ${e.runId}: ${e.members.map((m) => m.name).join(", ")} ──` });
+    case "research.phase":
+      return push(s, { kind: "info", text: `── research: ${e.phase.toLowerCase()} ──` });
+    case "research.retry":
+      return push(s, { kind: "note", text: `${e.member} retries (${e.attempt}/${e.max}): ${e.reason.split("\n")[0]}` });
+    case "research.message":
+      // Your own words are on the screen already; a decision's words come with its answer.
+      return e.from === "advisor" ? push(s, { kind: "pm", text: e.text, who: "Advisor" }) : s;
+    case "research.document":
+      return push(s, { kind: "artifact", title: e.title, body: e.text });
+    case "research.finished":
+      return {
+        ...push(s, { kind: "info", text: `── research run ${e.runId}: ${e.outcome}${e.outcome === "done" && e.dossier ? `; the dossier is in ${e.dossier}` : ""} ──` }),
+        questions: s.questions.filter((r) => r.researchRunId !== e.runId || e.outcome === "waiting"),
       };
     case "run.finished": {
       // A deferred decision (non-interactive, or "Decide later") keeps the reason in scrollback.
