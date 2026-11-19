@@ -107,3 +107,10 @@ describe("dossierProblems", () => {
     expect(dossierProblems(done({ summary: "See [C9] and [s1]." }))).toEqual(["README.md: [C9] is not in the ledger", "README.md: [s1] is not in the ledger"]);
   });
 });
+
+describe("a plan not written yet", () => {
+  it("is in the dossier as such", () => {
+    const f = renderDossier(emptyResearch({ briefs: [researchBrief()], approvedBrief: 1, ideas: [idea("I1")], chosen: ["I1"], plans: [plan("I1", { versions: [], critiques: [], status: "drafting", frozen: null })] }));
+    expect(f["plans/I1.md"]).toBe("# Plan for I1 · Idea I1\n\n**Status:** not written yet\n");
+  });
+});

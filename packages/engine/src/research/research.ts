@@ -21,19 +21,22 @@ import { AttachmentStore, attachmentFile } from "../inputs/attachments.js";
 import { packageVersion } from "../paths.js";
 import { configLimits, describeLimit, reachedLimits, type BudgetUsage } from "../workflow/budget.js";
 import { attachmentLines } from "../workflow/prompts.js";
-import { researchJobKey, researchJobs, surveyDone, toCheck, toFix, type ResearchJob } from "./board.js";
+import { gapsDone, ideasChecked, liveIdea, rankable, researchJobKey, researchJobs, surveyDone, toCheck, toFix, type ResearchJob } from "./board.js";
 import { addClaims, recheckClaims, rewriteMarkers } from "./claims.js";
 import { researchMembers, researchProfile, type ResearchMember } from "./config.js";
 import { checkTable, renderDossier } from "./dossier.js";
 import { researchIdentities, researchIdentityDirs, type ResearchIdentities } from "./identity.js";
-import type { Cli, ResearchBrief, ResearchPhase, ResearchState, ResearchWaiting, Topic } from "./model.js";
+import type { Cli, Gap, Idea, ResearchBrief, ResearchPhase, ResearchState, ResearchWaiting, Topic } from "./model.js";
+import { aggregate } from "./ranking.js";
 import {
-  advisorActions, advisorPrompt, briefSection, searchSection, supportPrompt, surveyPrompt, topicsPrompt, type AdvisorOccasion, type ResearchParts,
+  advisorActions, advisorPrompt, briefSection, gapCheckPrompt, gapsPrompt, ideasPrompt, noveltyPrompt, rankedSection, rankingPrompt, searchSection, supportPrompt,
+  surveyPrompt, topicsPrompt, type AdvisorOccasion, type ResearchParts,
 } from "./prompts.js";
 import { addSources, resolveSources } from "./sources.js";
 import { approvedBrief, latestBrief, nextSeq, nowIso, ResearchStore } from "./state.js";
 import {
-  advisorProblems, supportProblems, surveyProblems, topicsProblems, toQuestions, type AdvisorOut, type BriefOut, type RawQuestion, type SupportOut, type SurveyOut, type TopicsOut,
+  advisorProblems, gapCheckProblems, gapsProblems, ideasProblems, noveltyProblems, PITCH_MAX, rankingProblems, supportProblems, surveyProblems, topicsProblems, toQuestions,
+  type AdvisorOut, type BriefOut, type GapCheckOut, type GapsOut, type IdeasOut, type NoveltyOut, type RankingOut, type RawQuestion, type SupportOut, type SurveyOut, type TopicsOut,
 } from "./turns.js";
 
 export type ResearchOutcome = "done" | "waiting" | "stopped" | "aborted" | "error";
@@ -59,6 +62,8 @@ type Job = { kind: "advisor"; occasion: AdvisorOccasion } | ResearchJob;
 
 const APPROVE = "approve";
 const CHANGE = "change";
+/** The option of the ideas' question that chooses none of them. */
+const NONE = "none";
 /** What a message of files alone says. */
 const FILES_ALONE = "Look at the attached file(s).";
 
@@ -313,7 +318,99 @@ export class ResearchRun {
       this.save();
       return true;
     }
+    if (s.phase === "GAPS") return this.advanceGaps();
+    if (s.phase === "IDEAS") return this.advanceIdeas();
     return false;
+  }
+
+  /** An unclear gap is surveyed again, then checked again; a finished gap map opens the ideas. */
+  private advanceGaps(): boolean {
+    const s = this.state;
+    for (const g of s.gaps) {
+      if (g.check?.verdict !== "unclear") continue;
+      if (!g.resurveyed) {
+        const scout = this.otherScout("") ?? this.members.find((m) => m.role === "scout")!.name;
+        s.topics.push({
+          id: `T${s.topics.length + 1}`, title: `Again, for ${g.id}: ${g.statement}`, scout, gap: g.id, status: "open", summary: null, queries: [],
+          questions: [`Has any work already done this: ${g.statement}?`, `What do the nearest works (${g.nearest.join(", ")}) leave open?`],
+        });
+        g.resurveyed = true;
+        this.save();
+        return true;
+      }
+      const t = s.topics.find((x) => x.gap === g.id);
+      if (!g.rechecked && t && t.status === "surveyed" && !toCheck(s, t).length && !toFix(s, t).length && !this.loop.running.size) {
+        g.check = null;
+        g.rechecked = true;
+        this.save();
+        return true;
+      }
+    }
+    if (gapsDone(s) && !this.loop.running.size) {
+      this.refreshDossier();
+      s.ideaRounds = 1;
+      this.setPhase("IDEAS");
+      this.save();
+      return true;
+    }
+    return false;
+  }
+
+  /** Too few ideas left: another round; then the ranking, the advisor's introduction and your choice; then the plans, or the dossier. */
+  private advanceIdeas(): boolean {
+    const s = this.state;
+    const scouts = this.members.filter((m) => m.role === "scout").map((m) => m.name);
+    const limits = this.o.cfg.research.limits;
+    if (s.chosen === null) {
+      if (!ideasChecked(s, scouts) || this.loop.running.size) return false;
+      const ranked = rankable(s);
+      if (ranked.length < 3 && s.ideaRounds < limits.max_idea_rounds) {
+        s.ideaRounds++;
+        this.save();
+        return true;
+      }
+      if (!ranked.length) {
+        s.chosen = [];
+        s.outcome = "no_idea";
+        s.decisions.push({ kind: "ideas", at: nowIso(), text: "no idea to choose from: none was new enough" });
+        this.refreshDossier();
+        this.setPhase("DOSSIER");
+        this.save();
+        return true;
+      }
+      if (ranked.length >= 2 && !this.rankingSettled()) return false;
+      if (!s.ideasIntroduced || s.waiting || this.loop.busy.has(this.advisor.name)) return false;
+      return this.ask("ideas");
+    }
+    // Your own idea is checked for novelty before the plans start.
+    if (s.ideas.some((i) => s.chosen!.includes(i.id) && i.novelty === null) || this.loop.running.size) return false;
+    if (!s.chosen.length) {
+      s.outcome = "no_idea";
+      this.refreshDossier();
+      this.setPhase("DOSSIER");
+    } else {
+      for (const id of s.chosen) if (!s.plans.some((p) => p.idea === id)) s.plans.push({ idea: id, versions: [], critiques: [], status: "drafting", frozen: null });
+      this.refreshDossier();
+      this.setPhase("PLAN");
+    }
+    this.save();
+    return true;
+  }
+
+  /** Both rankings are in, and every contested pair the critics could judge again was judged. */
+  private rankingSettled(): boolean {
+    const s = this.state;
+    if (!s.rankings.some((r) => !r.reversed) || !s.rankings.some((r) => r.reversed)) return false;
+    const jobs = researchJobs(s, this.boardContext(new Set(), new Set()));
+    return !jobs.some((j) => j.kind === "duel" || j.kind === "ranking");
+  }
+
+  /** The ideas in the order the critics put them, with what is still contested. */
+  private ranked(): { rows: Array<{ idea: Idea; meanRank: number; contested: boolean }>; contested: Array<[string, string]> } {
+    const s = this.state;
+    const ideas = rankable(s);
+    const { order, contested } = aggregate(ideas.map((i) => i.id), s.rankings, s.duels, this.o.cfg.research.limits.shortlist);
+    return { rows: order.map((r) => ({ idea: ideas.find((i) => i.id === r.idea)!, meanRank: r.meanRank, contested: r.contested })), contested };
   }
 
   /** The dossier as it stands, in the run's folder. */
@@ -331,7 +428,20 @@ export class ResearchRun {
     };
   }
 
-  private approvalQuestion(kind: "brief"): ClarificationQuestion {
+  private approvalQuestion(kind: "brief" | "ideas"): ClarificationQuestion {
+    if (kind === "ideas") {
+      const { rows } = this.ranked();
+      const shown = rows.slice(0, this.o.cfg.research.limits.shortlist);
+      const flag = (r: (typeof rows)[number]) => [r.idea.novelty?.verdict === "incremental" ? "incremental" : "", r.contested ? "contested" : ""].filter(Boolean);
+      return {
+        id: "decision", header: "Ideas", multiSelect: true,
+        question: "Which ideas should the team plan? Choose any (by the critics' ranking), or none; your own words are an idea of yours, checked and planned too.",
+        options: [
+          ...shown.map((r) => ({ id: r.idea.id, label: `${r.idea.id} · ${r.idea.title}`.slice(0, 200), description: `${r.idea.pitch}${flag(r).length ? ` (${flag(r).join(", ")})` : ""}`.slice(0, 1000) })),
+          { id: NONE, label: "None of these", description: "Nothing is planned: the dossier holds the survey, the gaps and the ideas" },
+        ],
+      };
+    }
     const b = latestBrief(this.state)!;
     return {
       id: "decision", header: "Brief", multiSelect: false,
@@ -341,7 +451,7 @@ export class ResearchRun {
   }
 
   /** Opens an approval with the decider; its answer comes back through `decided`. */
-  private ask(kind: "brief"): boolean {
+  private ask(kind: "brief" | "ideas"): boolean {
     const request = this.request(kind, [this.approvalQuestion(kind)]);
     ledgerOpen(this.state.clarifications, request);
     this.state.waiting = { kind, requestId: request.id };
@@ -357,10 +467,10 @@ export class ResearchRun {
     const request = Approvals.pending(this.state.clarifications, w.requestId);
     if (!request) return;
     if (w.kind === "questions") this.approvals.listen(request, (response) => this.answered(request, response));
-    else if (w.kind === "brief") this.approvals.listen(request, (response) => this.decided("brief", request, response));
+    else if (w.kind === "brief" || w.kind === "ideas") this.approvals.listen(request, (response) => this.decided(w.kind as "brief" | "ideas", request, response));
   }
 
-  private decided(kind: "brief", request: ClarificationRequest, response: ClarificationResponse): void {
+  private decided(kind: "brief" | "ideas", request: ClarificationRequest, response: ClarificationResponse): void {
     const s = this.state;
     if (response.kind !== "answered") {
       ledgerClose(s.clarifications, request.id, "cancelled", nowIso(), request.callId);
@@ -378,7 +488,12 @@ export class ResearchRun {
     const approve = a.optionIds.includes(APPROVE);
     const words = a.otherText?.trim() || null;
     s.waiting = null;
-    if (kind === "brief") {
+    if (kind === "ideas") {
+      const chosen = a.optionIds.filter((id) => id !== NONE && s.ideas.some((i) => i.id === id));
+      if (words) chosen.push(this.userIdea(words).id);
+      s.chosen = chosen;
+      s.decisions.push({ kind: "ideas", at: nowIso(), text: chosen.length ? `chose ${chosen.join(", ")}${words ? ` (your own: ${chosen.at(-1)})` : ""}` : "chose none of the ideas" });
+    } else if (kind === "brief") {
       const b = latestBrief(s)!;
       if (approve) {
         const again = s.approvedBrief !== null;
@@ -488,6 +603,10 @@ export class ResearchRun {
     if (s.phase === "ABORTED" || s.phase === "DONE") return null;
     if (s.messages.length > s.advisorSeen && s.messages.at(-1)!.from === "user") return { kind: "conversation" };
     if (s.blocked?.reason === "search" && !s.blocked.told) return { kind: "search" };
+    if (s.phase === "IDEAS" && s.chosen === null && !s.ideasIntroduced && rankable(s).length && ideasChecked(s, this.members.filter((m) => m.role === "scout").map((m) => m.name)) &&
+      (rankable(s).length < 2 || this.rankingSettled()) && !(rankable(s).length < 3 && s.ideaRounds < this.o.cfg.research.limits.max_idea_rounds)) {
+      return { kind: "ideas" };
+    }
     return null;
   }
 
@@ -501,13 +620,18 @@ export class ResearchRun {
     if (this.state.blocked) return;
     // The advisor's turns and agentduo's own lookups do not count against max_parallel.
     const agents = () => [...this.loop.running.keys()].filter((k) => !/^(advisor|resolve):/.test(k)).length;
-    const jobs = researchJobs(this.state, { members: this.members, busy: this.loop.busy, running: new Set(this.loop.running.keys()) });
+    const jobs = researchJobs(this.state, this.boardContext(this.loop.busy, new Set(this.loop.running.keys())));
     for (const job of jobs) {
       if (this.loop.failuresOf(jobKey(job)) >= 2) continue;
       if (job.kind !== "resolve" && agents() >= this.o.cfg.research.max_parallel) continue;
       if ("member" in job && this.loop.busy.has(job.member)) continue;
       this.loop.start(job, () => this.execute(job));
     }
+  }
+
+  private boardContext(busy: ReadonlySet<string>, running: ReadonlySet<string>) {
+    const limits = this.o.cfg.research.limits;
+    return { members: this.members, busy, running, shortlist: limits.shortlist, maxDuels: limits.max_duels };
   }
 
   private execute(job: ResearchJob): Promise<void> {
@@ -517,6 +641,12 @@ export class ResearchRun {
       case "fix": return this.surveyTurn(job.member, job.unit, true);
       case "support": return this.supportTurn(job.member, job.unit);
       case "resolve": return this.resolveRun();
+      case "gaps": return this.gapsTurn();
+      case "gap_check": return this.gapCheckTurn(job.member);
+      case "ideas": return this.ideasTurn(job.member);
+      case "novelty": return this.noveltyTurn(job.member, job.unit);
+      case "ranking": return this.rankingTurn(job.member, job.unit);
+      case "duel": return this.duelTurn(job.member, job.unit);
     }
   }
 
@@ -581,11 +711,13 @@ export class ResearchRun {
     const seen = s.advisorSeen;
     const now = s.messages.length;
     const actions = advisorActions(s, occasion);
-    const extra = occasion.kind === "search" ? searchSection(s, this.members.filter((m) => m.role === "scout")) : "";
+    const ranked = occasion.kind === "ideas" ? this.ranked() : null;
+    const extra = occasion.kind === "search" ? searchSection(s, this.members.filter((m) => m.role === "scout")) : ranked ? rankedSection(ranked.rows, ranked.contested) : "";
     const out = await this.call<AdvisorOut>(a, "advisor", "research_advisor", (session) => advisorPrompt({
       ...this.parts(a), ...session, occasion, seenMessages: session.identity ? 0 : seen, status: this.status(), extra,
     }), { unit: null, check: (d) => advisorProblems(d, actions, s) });
     if (occasion.kind === "search" && s.blocked) s.blocked.told = true;
+    if (occasion.kind === "ideas") s.ideasIntroduced = true;
     s.advisorSeen = Math.max(s.advisorSeen, now);
     if (out.message?.trim()) {
       const seq = nextSeq(s);
@@ -700,13 +832,12 @@ export class ResearchRun {
   private async supportTurn(name: string, unit: string): Promise<void> {
     const s = this.state;
     const m = this.member(name);
-    const t = this.topic(unit);
     const brief = approvedBrief(s)!;
-    const claims = toCheck(s, t);
+    const claims = toCheck(s, unit === "gaps" ? unit : this.topic(unit));
     if (!claims.length) return;
     const ids = claims.map((c) => c.id);
     const out = await this.call<SupportOut>(m, "support", "research_support", (session) => supportPrompt({ ...this.parts(m), ...session, brief, claims }), {
-      unit: t.id, purpose: "check", check: (d) => supportProblems(d, ids),
+      unit, purpose: "check", check: (d) => supportProblems(d, ids),
     });
     for (const v of out.verdicts) {
       const c = s.claims.find((x) => x.id === v.claim);
@@ -732,5 +863,152 @@ export class ResearchRun {
     for (const w of r.warnings) this.o.bus.emit({ type: "warning", text: `Looking sources up: ${w}` });
     this.save();
     this.ledger();
+  }
+
+  // ------------------------------------------------------------------ gaps and ideas
+
+  private async gapsTurn(): Promise<void> {
+    const s = this.state;
+    const pi = this.members.find((m) => m.role === "pi")!;
+    const brief = approvedBrief(s)!;
+    const out = await this.call<GapsOut>(pi, "gaps", "research_gaps", (session) => gapsPrompt({ ...this.parts(pi), ...session, brief }), {
+      unit: null, check: (d) => gapsProblems(d, s),
+    });
+    if (s.gaps.length || s.approvedBrief !== brief.version) return;
+    const { map: sourceMap } = addSources(s.sources, out.sources, pi.name);
+    const ids = new Map(out.gaps.map((g, i) => [g.key, `G${i + 1}`]));
+    // A statement of the map belongs to the first gap that rests on it.
+    const owner = (key: string) => ids.get(out.gaps.find((g) => g.rests_on.includes(key))?.key ?? out.gaps[0]!.key)!;
+    const { map: claimMap } = addClaims(s.claims, out.claims.map(({ replaces: _r, ...c }) => c), { by: pi.name, in: "gap:", sourceMap, sources: s.sources });
+    for (const c of out.claims) s.claims.find((x) => x.id === claimMap[c.key])!.in = `gap:${owner(c.key)}`;
+    const all = { ...sourceMap, ...claimMap };
+    s.gaps = out.gaps.map((g) => ({
+      id: ids.get(g.key)!, statement: g.statement.trim(), kind: g.kind, nearest: g.nearest.map((r) => sourceMap[r] ?? r), whyOpen: rewriteMarkers(g.why_open.trim(), all),
+      restsOn: g.rests_on.map((r) => claimMap[r] ?? r), by: pi.name, check: null, resurveyed: false,
+    }));
+    this.save();
+    this.ledger();
+  }
+
+  private async gapCheckTurn(name: string): Promise<void> {
+    const s = this.state;
+    const m = this.member(name);
+    const brief = approvedBrief(s)!;
+    const gaps = s.gaps.filter((g) => g.check === null);
+    if (!gaps.length) return;
+    const ids = gaps.map((g) => g.id);
+    const out = await this.call<GapCheckOut>(m, "gap-check", "research_gap_check", (session) => gapCheckPrompt({ ...this.parts(m), ...session, brief, gaps }), {
+      unit: "gaps", purpose: "gap-check", check: (d) => gapCheckProblems(d, ids, s),
+    });
+    const { map } = addSources(s.sources, out.sources, m.name);
+    const pi = this.members.find((x) => x.role === "pi")!;
+    for (const v of out.verdicts) {
+      const g = s.gaps.find((x) => x.id === v.gap);
+      if (!g || g.check !== null) continue;
+      g.check = { verdict: v.verdict, counter: v.counter.map((r) => map[r] ?? r), by: m.name, sameCli: m.backend === pi.backend, note: v.note?.trim() || null };
+    }
+    this.save();
+    this.ledger();
+  }
+
+  /** The gaps an idea may come from: open ones, and unclear ones surveyed again (their ideas are flagged). */
+  private ideaGaps(): Gap[] {
+    return this.state.gaps.filter((g) => g.check?.verdict === "open" || (g.check?.verdict === "unclear" && g.rechecked));
+  }
+
+  private async ideasTurn(name: string): Promise<void> {
+    const s = this.state;
+    const m = this.member(name);
+    const brief = approvedBrief(s)!;
+    const round = s.ideaRounds;
+    const gaps = this.ideaGaps();
+    const scouts = this.members.filter((x) => x.role === "scout").length;
+    const count = Math.max(1, Math.ceil(this.o.cfg.research.limits.max_ideas / scouts));
+    const out = await this.call<IdeasOut>(m, "ideas", "research_ideas", (session) => ideasPrompt({ ...this.parts(m), ...session, brief, gaps, round, count }), {
+      unit: `r${round}`, check: (d) => ideasProblems(d, s, gaps.map((g) => g.id), count),
+    });
+    if (s.ideaRounds !== round || s.proposals.includes(`${round}:${m.name}`)) return;
+    const { map } = addSources(s.sources, out.sources, m.name);
+    for (const x of out.ideas) {
+      s.ideas.push({
+        id: `I${s.ideas.length + 1}`, gap: x.gap, title: x.title.trim(), hypothesis: x.hypothesis.trim(), prediction: x.prediction.trim(), approach: x.approach.trim(),
+        nearest: x.nearest.map((n) => ({ source: map[n.source] ?? n.source, difference: n.difference.trim() })), pitch: x.pitch.trim(), by: m.name, round, origin: "team",
+        novelty: null, duplicateOf: null,
+      });
+    }
+    s.proposals.push(`${round}:${m.name}`);
+    this.save();
+    this.ledger();
+  }
+
+  private async noveltyTurn(name: string, unit: string): Promise<void> {
+    const s = this.state;
+    const m = this.member(name);
+    const brief = approvedBrief(s)!;
+    const ideas = s.ideas.filter((i) => i.novelty === null && (unit === "user" ? i.origin === "user" : `r${i.round}-${i.by}` === unit));
+    if (!ideas.length) return;
+    const all = s.ideas.filter((i) => i.round === ideas[0]!.round || i.origin === "user");
+    const ids = ideas.map((i) => i.id);
+    const out = await this.call<NoveltyOut>(m, "novelty", "research_novelty", (session) => noveltyPrompt({ ...this.parts(m), ...session, brief, ideas, all }), {
+      unit, purpose: "novelty", check: (d) => noveltyProblems(d, ids, all.map((i) => i.id), s),
+    });
+    const { map } = addSources(s.sources, out.sources, m.name);
+    const pi = this.members.find((x) => x.role === "pi")!;
+    for (const v of out.verdicts) {
+      const i = s.ideas.find((x) => x.id === v.idea);
+      if (!i || i.novelty !== null) continue;
+      const author = i.origin === "user" ? pi.backend : this.cliOf(i.by);
+      i.novelty = { verdict: v.verdict, closest: v.closest.map((r) => map[r] ?? r), note: v.note?.trim() || null, by: m.name, sameCli: m.backend === author };
+      // The user's own idea is never dropped: the user decided.
+      if (i.origin === "team" && v.duplicate_of && s.ideas.some((x) => x.id === v.duplicate_of && liveIdea(x))) i.duplicateOf = v.duplicate_of;
+    }
+    this.save();
+    this.ledger();
+  }
+
+  private async rankingTurn(name: string, unit: "forward" | "reverse"): Promise<void> {
+    const s = this.state;
+    const m = this.member(name);
+    const brief = approvedBrief(s)!;
+    const sorted = [...rankable(s)].sort((a, b) => Number(a.id.slice(1)) - Number(b.id.slice(1)));
+    const ideas = unit === "reverse" ? sorted.reverse() : sorted;
+    const ids = ideas.map((i) => i.id);
+    const criteria = brief.criteria.map((c) => c.id);
+    const out = await this.call<RankingOut>(m, "ranking", "research_ranking", (session) => rankingPrompt({ ...this.parts(m), ...session, brief, ideas, duel: null }), {
+      unit: `ranking-${unit}`, purpose: "rank", check: (d) => rankingProblems(d, ids, criteria, null),
+    });
+    if (s.rankings.some((r) => r.reversed === (unit === "reverse"))) return;
+    const scores: Record<string, Record<string, number>> = {};
+    for (const x of out.scores) (scores[x.idea] ??= {})[x.criterion] = x.score;
+    s.rankings.push({ by: m.name, cli: m.backend, reversed: unit === "reverse", order: out.order, scores, notes: Object.fromEntries(out.notes.map((n) => [n.idea, n.note])) });
+    this.save();
+  }
+
+  private async duelTurn(name: string, unit: string): Promise<void> {
+    const s = this.state;
+    const m = this.member(name);
+    const brief = approvedBrief(s)!;
+    const pair = unit.split("|") as [string, string];
+    const ideas = rankable(s).filter((i) => pair.includes(i.id));
+    const notes = s.rankings.flatMap((r) => [`- ${r.by} put ${r.order.indexOf(pair[0]) < r.order.indexOf(pair[1]) ? `${pair[0]} before ${pair[1]}` : `${pair[1]} before ${pair[0]}`}` +
+      pair.map((id) => (r.notes[id] ? `; on ${id}: ${r.notes[id]}` : "")).join("")]);
+    const criteria = brief.criteria.map((c) => c.id);
+    const out = await this.call<RankingOut>(m, "duel", "research_ranking", (session) => rankingPrompt({ ...this.parts(m), ...session, brief, ideas, duel: { pair, notes } }), {
+      unit: `duel-${unit}`, purpose: "rank", check: (d) => rankingProblems(d, ideas.map((i) => i.id), criteria, pair),
+    });
+    if (s.duels.some((d) => d.by === m.name && d.pair.join("|") === unit)) return;
+    s.duels.push({ pair, by: m.name, winner: out.duel!.winner, reason: out.duel!.reason.trim() });
+    this.save();
+  }
+
+  /** The user's own idea, from their words when choosing: checked for novelty like the team's, and planned whatever the check finds. */
+  private userIdea(words: string): Idea {
+    const s = this.state;
+    const idea: Idea = {
+      id: `I${s.ideas.length + 1}`, gap: null, title: words.split("\n")[0]!.slice(0, 80), hypothesis: words, prediction: "", approach: "", nearest: [],
+      pitch: words.slice(0, PITCH_MAX), by: "user", round: s.ideaRounds, origin: "user", novelty: null, duplicateOf: null,
+    };
+    s.ideas.push(idea);
+    return idea;
   }
 }

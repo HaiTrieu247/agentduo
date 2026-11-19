@@ -1,13 +1,20 @@
 // What a research run can do next (pure): the jobs that can start now, given the state, who is busy and what runs, and
 // the gates that end each phase. A critic is always chosen on another CLI than the author's when the team has one.
 import type { ResearchMember } from "./config.js";
-import type { Claim, Cli, ResearchState, Topic } from "./model.js";
+import type { Claim, Cli, Idea, ResearchState, Topic } from "./model.js";
+import { duelsNeeded } from "./ranking.js";
 
 export type ResearchJob =
   | { kind: "topics"; member: string }
   | { kind: "survey"; member: string; unit: string }
   | { kind: "fix"; member: string; unit: string }
   | { kind: "support"; member: string; unit: string }
+  | { kind: "gaps"; member: string }
+  | { kind: "gap_check"; member: string; unit: string }
+  | { kind: "ideas"; member: string; unit: string }
+  | { kind: "novelty"; member: string; unit: string }
+  | { kind: "ranking"; member: string; unit: "forward" | "reverse" }
+  | { kind: "duel"; member: string; unit: string }
   | { kind: "resolve" };
 
 export interface BoardContext {
@@ -16,6 +23,9 @@ export interface BoardContext {
   busy: ReadonlySet<string>;
   /** Keys of the running jobs (`researchJobKey`). */
   running: ReadonlySet<string>;
+  /** Ideas the user chooses from (`research.limits.shortlist`), and the contested pairs judged again (`max_duels`). */
+  shortlist: number;
+  maxDuels: number;
 }
 
 export const researchJobKey = (job: { kind: string; member?: string; unit?: string }): string => `${job.kind}:${job.member ?? ""}:${job.unit ?? ""}`;
@@ -41,11 +51,23 @@ export function chooseCritic(members: readonly ResearchMember[], authorCli: Cli,
 
 const inForce = (c: Claim): boolean => !c.withdrawn;
 const resolved = (s: ResearchState, c: Claim): boolean => c.sources.every((r) => s.sources.find((x) => x.id === r.source)?.check.at != null);
-export const topicClaims = (s: ResearchState, t: Topic): Claim[] => s.claims.filter((c) => inForce(c) && c.in === `survey:${t.id}`);
-/** Statements of a topic a critic has yet to judge (their sources looked up). */
-export const toCheck = (s: ResearchState, t: Topic): Claim[] => topicClaims(s, t).filter((c) => c.check.status === "unchecked" && resolved(s, c));
+/** A unit of statements a critic checks together: a topic's (its id), or the gap map's ("gaps"). */
+export const unitClaims = (s: ResearchState, unit: string): Claim[] =>
+  s.claims.filter((c) => inForce(c) && (unit === "gaps" ? c.in.startsWith("gap:") : c.in === `survey:${unit}`));
+export const topicClaims = (s: ResearchState, t: Topic): Claim[] => unitClaims(s, t.id);
+/** Statements of a unit a critic has yet to judge (their sources looked up). */
+export const toCheck = (s: ResearchState, t: Topic | string): Claim[] =>
+  unitClaims(s, typeof t === "string" ? t : t.id).filter((c) => c.check.status === "unchecked" && resolved(s, c));
 /** Statements of a topic found unsupported whose author has not had its turn to fix them. */
 export const toFix = (s: ResearchState, t: Topic): Claim[] => topicClaims(s, t).filter((c) => c.check.status === "unsupported" && !c.fixTurn);
+
+/** An idea still in the running: not a duplicate, and not known (unless it is the user's own: the user decided). */
+export const liveIdea = (i: Idea): boolean => !i.duplicateOf && !(i.origin === "team" && i.novelty?.verdict === "known");
+/** The team's ideas still in the running, every one checked for novelty: what the critics rank. */
+export const rankable = (s: ResearchState): Idea[] => s.ideas.filter((i) => i.origin === "team" && i.novelty !== null && liveIdea(i));
+/** Every scout proposed in the current round, and a critic checked every team idea's novelty. */
+export const ideasChecked = (s: ResearchState, scouts: readonly string[]): boolean =>
+  s.ideaRounds > 0 && scouts.every((m) => s.proposals.includes(`${s.ideaRounds}:${m}`)) && s.ideas.filter((i) => i.origin === "team").every((i) => i.novelty !== null);
 
 export function researchJobs(s: ResearchState, ctx: BoardContext): ResearchJob[] {
   if (s.approvedBrief === null || s.phase === "DONE" || s.phase === "ABORTED") return [];
@@ -69,14 +91,74 @@ export function researchJobs(s: ResearchState, ctx: BoardContext): ResearchJob[]
     jobs.push({ kind: "fix", member: t.scout, unit: t.id });
     taken.add(t.scout);
   }
-  for (const t of s.topics) {
-    if (!toCheck(s, t).length || runningOn(ctx.running, "support", t.id)) continue;
-    const chosen = chooseCritic(ctx.members, cliOf(t.scout), taken);
-    if (!chosen) continue;
-    jobs.push({ kind: "support", member: chosen.critic.name, unit: t.id });
+  const pi = ctx.members.find((m) => m.role === "pi")!;
+  const critic = (unit: string, kind: "support" | "gap_check" | "novelty" | "duel", author: Cli): void => {
+    if (runningOn(ctx.running, kind, unit)) return;
+    const chosen = chooseCritic(ctx.members, author, taken);
+    if (!chosen) return;
+    jobs.push({ kind, member: chosen.critic.name, unit });
     taken.add(chosen.critic.name);
+  };
+  for (const t of s.topics) if (toCheck(s, t).length) critic(t.id, "support", cliOf(t.scout));
+  if (s.phase === "GAPS") {
+    if (!s.gaps.length) {
+      if (!taken.has(pi.name) && !runningOn(ctx.running, "gaps", "")) jobs.push({ kind: "gaps", member: pi.name });
+    } else {
+      if (toCheck(s, "gaps").length) critic("gaps", "support", pi.backend);
+      if (s.gaps.some((g) => g.check === null)) critic("gaps", "gap_check", pi.backend);
+    }
+  }
+  if (s.phase === "IDEAS") {
+    const scouts = ctx.members.filter((m) => m.role === "scout");
+    for (const m of scouts) {
+      if (s.ideaRounds < 1 || s.proposals.includes(`${s.ideaRounds}:${m.name}`) || taken.has(m.name)) continue;
+      jobs.push({ kind: "ideas", member: m.name, unit: `r${s.ideaRounds}` });
+      taken.add(m.name);
+    }
+    // Each author's ideas of a round, checked by a critic on the other CLI; the user's own, apart.
+    const unchecked = new Map<string, Idea[]>();
+    for (const i of s.ideas.filter((x) => x.novelty === null)) {
+      const unit = i.origin === "user" ? "user" : `r${i.round}-${i.by}`;
+      unchecked.set(unit, [...(unchecked.get(unit) ?? []), i]);
+    }
+    for (const [unit, list] of unchecked) critic(unit, "novelty", list[0]!.origin === "user" ? pi.backend : cliOf(list[0]!.by));
+    const ranked = rankable(s);
+    if (ideasChecked(s, scouts.map((m) => m.name)) && ranked.length >= 2 && s.chosen === null) {
+      const critics = ctx.members.filter((m) => m.role === "critic");
+      const forward = s.rankings.find((r) => !r.reversed);
+      const reverse = s.rankings.find((r) => r.reversed);
+      const first = forward ? critics.find((c) => c.name === forward.by)! : critics[0]!;
+      if (!forward && !taken.has(first.name) && !runningOn(ctx.running, "ranking", "forward")) {
+        jobs.push({ kind: "ranking", member: first.name, unit: "forward" });
+        taken.add(first.name);
+      }
+      const second = critics.find((c) => c.backend !== first.backend) ?? first;
+      if (!reverse && !taken.has(second.name) && !runningOn(ctx.running, "ranking", "reverse")) {
+        jobs.push({ kind: "ranking", member: second.name, unit: "reverse" });
+        taken.add(second.name);
+      }
+      if (forward && reverse) {
+        const pending = duelsNeeded(ranked.map((i) => i.id), s.rankings, s.duels, ctx.shortlist, ctx.maxDuels);
+        for (const [a, b] of pending) {
+          const unit = `${a}|${b}`;
+          for (const by of [...new Set(s.rankings.map((r) => r.by))]) {
+            if (s.duels.some((d) => d.by === by && d.pair.join("|") === unit) || taken.has(by) || ctx.running.has(researchJobKey({ kind: "duel", member: by, unit }))) continue;
+            jobs.push({ kind: "duel", member: by, unit });
+            taken.add(by);
+          }
+        }
+      }
+    }
   }
   return jobs;
+}
+
+/** The gap map is done: every gap checked, every unclear one surveyed again and checked again, the PI's statements judged. */
+export function gapsDone(s: ResearchState): boolean {
+  if (!s.gaps.length || s.gaps.some((g) => g.check === null)) return false;
+  if (s.gaps.some((g) => g.check!.verdict === "unclear" && !(g.resurveyed && g.rechecked))) return false;
+  if (s.topics.some((t) => t.status !== "surveyed")) return false;
+  return unitClaims(s, "gaps").every((c) => c.check.status !== "unchecked");
 }
 
 /** The survey is done: every topic surveyed, every source looked up, every statement judged, no fix owed. */

@@ -190,6 +190,7 @@ function ideas(s: ResearchState, shortlist: number): string {
 
 function planFile(s: ResearchState, p: IdeaPlan): string {
   const i = s.ideas.find((x) => x.id === p.idea);
+  if (!p.versions.length) return `# Plan for ${p.idea}${i ? ` · ${i.title}` : ""}\n\n**Status:** not written yet\n`;
   const version = p.frozen?.version ?? p.versions.length;
   const body = p.versions[version - 1] ?? p.versions.at(-1)!;
   const last = p.critiques.at(-1);

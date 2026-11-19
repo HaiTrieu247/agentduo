@@ -4,7 +4,8 @@
 // a source (a title, an abstract, a quote) is quoted material: the prompts say so.
 import { goesOn, render, type Part, type SessionPrompt } from "../crew/parts.js";
 import type { ResearchMember } from "./config.js";
-import type { Claim, ResearchBrief, ResearchMessage, ResearchState, Source, Topic } from "./model.js";
+import type { Claim, Gap, Idea, ResearchBrief, ResearchMessage, ResearchState, Source, Topic } from "./model.js";
+import { PITCH_MAX } from "./turns.js";
 
 export interface ResearchParts extends SessionPrompt {
   member: ResearchMember;
@@ -209,4 +210,108 @@ export function supportPrompt(p: ResearchParts & { brief: ResearchBrief; claims:
 /** What was seen of each scout's search, for the advisor to tell the user. */
 export function searchSection(s: ResearchState, scouts: readonly ResearchMember[]): string {
   return ["## What the scouts could do", ...scouts.map((m) => `- ${m.name}: ${s.searchNotes[m.name] ?? (s.searchable[m.name] === "yes" ? "searched" : "not tried")} (on ${m.backend === "codex" ? "Codex" : "Claude"})`)].join("\n");
+}
+
+// ------------------------------------------------------------------ gaps and ideas
+
+const verdictWord = (c: Claim) => (c.check.status === "unchecked" ? "not checked" : c.check.status);
+
+/** What the survey established: each topic's summary and its statements in force, with the critics' verdicts. */
+export function surveySection(s: ResearchState): string {
+  const out = ["## What the survey established", QUOTED];
+  for (const t of s.topics) {
+    out.push(`### ${t.id} · ${t.title}${t.gap ? ` (again, for ${t.gap})` : ""}`, t.summary ?? "(no summary)");
+    for (const c of s.claims.filter((x) => !x.withdrawn && x.in === `survey:${t.id}`)) out.push(`- ${c.id} [${verdictWord(c)}]: ${c.text}`);
+  }
+  return out.join("\n");
+}
+
+const gapLine = (g: Gap) => `- ${g.id} (${g.kind}): ${g.statement}\n  nearest: ${g.nearest.join(", ")}; why open: ${g.whyOpen}; rests on ${g.restsOn.join(", ")}` +
+  `${g.check ? `\n  critic: ${g.check.verdict}${g.check.counter.length ? ` (closed by ${g.check.counter.join(", ")})` : ""}${g.check.note ? `: ${g.check.note}` : ""}` : ""}`;
+
+export function gapsPrompt(p: ResearchParts & { brief: ResearchBrief }): string {
+  return render([
+    ...frame("gaps", p, p.brief), sourcesPart(p.state.sources), { key: "survey", text: surveySection(p.state) }, EVIDENCE_RULES,
+    "## What to do now\nMap the gaps the survey leaves open for the brief's question: a limitation of the best methods, something nobody tried, a " +
+      "contradiction between works, or a missing evaluation. Each gap names its nearest works and why they leave it open, and rests on statements " +
+      "(those above by id, or new ones of yours in `claims`). Rest on supported statements; an unsupported one is no ground. A critic will try to show each gap is already closed.",
+    json,
+  ], p);
+}
+
+export function gapCheckPrompt(p: ResearchParts & { brief: ResearchBrief; gaps: Gap[] }): string {
+  const s = p.state;
+  const again = p.gaps.filter((g) => g.resurveyed).map((g) => {
+    const t = s.topics.find((x) => x.gap === g.id);
+    return t ? `- ${g.id} was unclear, so ${t.id} surveyed it again: ${t.summary ?? "(no summary)"}` : "";
+  }).filter(Boolean);
+  return render([
+    ...frame("gap_check", p, p.brief), sourcesPart(s.sources), { key: "survey", text: surveySection(s) },
+    `## Gaps to check\n${p.gaps.map(gapLine).join("\n")}${again.length ? `\n${again.join("\n")}` : ""}`,
+    "## What to do now\nFor every gap above, search for the work that already did it, with the words its authors would have used. closed: a " +
+      "work does it (name it in counter, citing new works in `sources` with keys s1…); unclear: you found something close but cannot tell; open: you " +
+      "searched and found nothing that closes it. Say what you searched for in note.",
+    json,
+  ], p);
+}
+
+const ideaLine = (i: Idea, author: boolean) => [
+  `### ${i.id} · ${i.title}${author ? ` (by ${i.by}, round ${i.round})` : ""}`,
+  `From gap: ${i.gap ?? "none"}. Hypothesis: ${i.hypothesis}`, `Prediction: ${i.prediction}`, `Approach: ${i.approach}`,
+  `Nearest works: ${i.nearest.map((n) => `${n.source} (${n.difference})`).join("; ") || "none"}`,
+  ...(i.novelty ? [`Novelty: ${i.novelty.verdict}${i.novelty.note ? ` (${i.novelty.note})` : ""}${i.novelty.closest.length ? `; closest ${i.novelty.closest.join(", ")}` : ""}`] : []),
+].join("\n");
+
+export function ideasPrompt(p: ResearchParts & { brief: ResearchBrief; gaps: Gap[]; round: number; count: number }): string {
+  const s = p.state;
+  const earlier = s.ideas.filter((i) => i.origin === "team");
+  const dropped = earlier.filter((i) => i.duplicateOf || i.novelty?.verdict === "known");
+  return render([
+    ...frame("ideas", p, p.brief), sourcesPart(s.sources),
+    `## The open gaps\n${p.gaps.map(gapLine).join("\n") || "(none)"}`,
+    earlier.length ? `## Ideas proposed so far\n${earlier.map((i) => ideaLine(i, false)).join("\n")}` : "",
+    dropped.length ? `## Why ideas were dropped\n${dropped.map((i) => `- ${i.id}: ${i.duplicateOf ? `a duplicate of ${i.duplicateOf}` : `known${i.novelty?.note ? `: ${i.novelty.note}` : ""} (closest: ${i.novelty?.closest.join(", ")})`}`).join("\n")}` : "",
+    `## What to do now\nPropose up to ${p.count} ideas (round ${p.round}), each from one of the open gaps above. Each states a hypothesis an experiment ` +
+      "could refute, the prediction, how one would test it, and how it differs from each of the nearest works (cite them by id, or new ones in `sources`). " +
+      `Do not repeat an idea proposed so far, nor one a known work already covers. The pitch (at most ${PITCH_MAX} characters) is what the user reads when choosing.`,
+    json,
+  ], p);
+}
+
+export function noveltyPrompt(p: ResearchParts & { brief: ResearchBrief; ideas: Idea[]; all: Idea[] }): string {
+  const s = p.state;
+  const others = p.all.filter((i) => !p.ideas.includes(i));
+  return render([
+    ...frame("novelty", p, p.brief), sourcesPart(s.sources),
+    `## Ideas to check\n${p.ideas.map((i) => ideaLine(i, false)).join("\n")}`,
+    others.length ? `## The other ideas (for duplicates only)\n${others.map((i) => `- ${i.id} · ${i.title}: ${i.hypothesis}`).join("\n")}` : "",
+    "## What to do now\nFor every idea to check, search for the work that already did it, with the words its authors would have used, and read what " +
+      "you find. known: a work already did it (name it in closest); incremental: a small step past the closest work; novel: you searched and found " +
+      "nothing that does it. duplicate_of: another idea of the lists above that is the same idea, else null. Cite new works in `sources` (keys s1…).",
+    json,
+  ], p);
+}
+
+export function rankingPrompt(p: ResearchParts & { brief: ResearchBrief; ideas: Idea[]; duel: { pair: [string, string]; notes: string[] } | null }): string {
+  const shown = p.duel ? p.ideas.filter((i) => p.duel!.pair.includes(i.id)) : p.ideas;
+  return render([
+    ...frame(p.duel ? "duel" : "ranking", p, p.brief),
+    `## Ideas\n${shown.map((i) => ideaLine(i, false)).join("\n")}`,
+    p.duel ? `## Why the two rankings disagree\n${p.duel.notes.join("\n") || "(no reasons given)"}` : "",
+    p.duel
+      ? `## What to do now\nThe two critics' rankings order ${p.duel.pair.join(" and ")} differently. Read the reasons above, judge the two again on the ` +
+        "brief's criteria, and say which you prefer (duel) and why. order lists the two, better first; score both on every criterion."
+      : "## What to do now\nRank every idea above, best first, on the brief's criteria, and score each idea on each criterion from 1 (poor) to 5 " +
+        "(strong). Judge the ideas, not how they are written; the order they are shown in means nothing. Say why in notes where it is not plain. duel: null.",
+    json,
+  ], p);
+}
+
+/** The ranked ideas as the advisor shows them before the user chooses. */
+export function rankedSection(rows: Array<{ idea: Idea; meanRank: number; contested: boolean }>, contested: Array<[string, string]>): string {
+  return [
+    "## The ranked ideas", ...rows.map((r, n) => `${n + 1}. ${r.idea.id} · ${r.idea.title} (mean rank ${Number(r.meanRank.toFixed(2))}; novelty ${r.idea.novelty?.verdict ?? "not checked"}` +
+      `${r.contested ? "; contested" : ""})\n   ${r.idea.pitch}`),
+    contested.length ? `Contested: ${contested.map(([a, b]) => `${a} and ${b}`).join("; ")} (the critics still order them differently).` : "",
+  ].filter(Boolean).join("\n");
 }

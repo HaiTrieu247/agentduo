@@ -139,3 +139,121 @@ export function supportProblems(d: SupportOut, ids: readonly string[]): string[]
   for (const id of ids) if (!seen.has(id)) problems.push(`${id} has no verdict: give one for every statement`);
   return problems;
 }
+
+// ------------------------------------------------------------------ gaps and ideas
+
+export type GapsOut = {
+  gaps: Array<{ key: string; statement: string; kind: "limitation" | "unexplored" | "contradiction" | "evaluation"; nearest: string[]; why_open: string; rests_on: string[] }>;
+  sources: IncomingSource[];
+  claims: ClaimOut[];
+};
+export type GapCheckOut = { verdicts: Array<{ gap: string; verdict: "open" | "closed" | "unclear"; counter: string[]; note: string | null }>; sources: IncomingSource[] };
+export type IdeaOut = { key: string; gap: string | null; title: string; hypothesis: string; prediction: string; approach: string; nearest: Array<{ source: string; difference: string }>; pitch: string };
+export type IdeasOut = { ideas: IdeaOut[]; sources: IncomingSource[] };
+export type NoveltyOut = { verdicts: Array<{ idea: string; verdict: "novel" | "incremental" | "known"; closest: string[]; duplicate_of: string | null; note: string | null }>; sources: IncomingSource[] };
+export type RankingOut = { order: string[]; scores: Array<{ idea: string; criterion: string; score: number }>; notes: Array<{ idea: string; note: string }>; duel: { winner: string; reason: string } | null };
+
+/** A source a result names: its own key (from its `sources`) or the ledger's id. */
+const sourceRef = (ref: string, keys: ReadonlySet<string>, s: Pick<ResearchState, "sources">): boolean => (/^s\d+$/.test(ref) ? keys.has(ref) : s.sources.some((x) => x.id === ref));
+
+const keysOf = (items: ReadonlyArray<{ key: string }>, pattern: RegExp, form: string, where: string): string[] => {
+  const problems: string[] = [];
+  const seen = new Set<string>();
+  items.forEach((x, i) => {
+    if (!pattern.test(x.key)) problems.push(`${where}[${i}]: the key '${x.key}' is not of the form ${form}`);
+    else if (seen.has(x.key)) problems.push(`${where}[${i}]: the key '${x.key}' is used twice`);
+    seen.add(x.key);
+  });
+  return problems;
+};
+
+const verdictsCover = (got: readonly string[], ids: readonly string[], what: string): string[] => {
+  const problems: string[] = [];
+  const seen = new Set<string>();
+  got.forEach((id, i) => {
+    if (!ids.includes(id)) problems.push(`verdicts[${i}]: '${id}' is not one of the ${what}s you were given (${ids.join(", ")})`);
+    else if (seen.has(id)) problems.push(`verdicts[${i}]: ${id} has two verdicts`);
+    seen.add(id);
+  });
+  for (const id of ids) if (!seen.has(id)) problems.push(`${id} has no verdict: give one for every ${what}`);
+  return problems;
+};
+
+export function gapsProblems(d: GapsOut, s: Pick<ResearchState, "sources" | "claims">): string[] {
+  const problems = evidenceProblems(d, d.gaps.map((g, i) => [`gaps[${i}].why_open`, g.why_open] as [string, string]), s);
+  if (!d.gaps.length) problems.push("gaps: name at least one gap the survey leaves open");
+  problems.push(...keysOf(d.gaps, /^g\d+$/, "g1, g2…", "gaps"));
+  const keys = new Set(d.sources.map((x) => x.key));
+  const claimKeys = new Set(d.claims.map((c) => c.key));
+  d.claims.forEach((c, i) => c.replaces && problems.push(`claims[${i}].replaces: use null`));
+  d.gaps.forEach((g, i) => {
+    if (!g.statement.trim()) problems.push(`gaps[${i}].statement is empty`);
+    if (!g.nearest.length) problems.push(`gaps[${i}].nearest: name the nearest works`);
+    for (const ref of g.nearest) if (!sourceRef(ref, keys, s)) problems.push(`gaps[${i}].nearest: '${ref}' is not among your sources nor in the ledger`);
+    if (!g.rests_on.length) problems.push(`gaps[${i}].rests_on: a gap rests on statements (C… or your c keys)`);
+    for (const ref of g.rests_on) {
+      const ok = /^c\d+$/.test(ref) ? claimKeys.has(ref) : s.claims.some((c) => c.id === ref);
+      if (!ok) problems.push(`gaps[${i}].rests_on: '${ref}' is not among your statements nor in the ledger`);
+    }
+  });
+  return problems;
+}
+
+export function gapCheckProblems(d: GapCheckOut, ids: readonly string[], s: Pick<ResearchState, "sources">): string[] {
+  const problems = [...sourceProblems(d.sources), ...verdictsCover(d.verdicts.map((v) => v.gap), ids, "gap")];
+  const keys = new Set(d.sources.map((x) => x.key));
+  d.verdicts.forEach((v, i) => {
+    if (v.verdict === "closed" && !v.counter.length) problems.push(`verdicts[${i}]: a closed gap names the work that closes it (counter)`);
+    for (const ref of v.counter) if (!sourceRef(ref, keys, s)) problems.push(`verdicts[${i}].counter: '${ref}' is not among your sources nor in the ledger`);
+  });
+  return problems;
+}
+
+export const PITCH_MAX = 600;
+
+export function ideasProblems(d: IdeasOut, s: Pick<ResearchState, "sources">, gaps: readonly string[], max: number): string[] {
+  const problems = [...sourceProblems(d.sources), ...keysOf(d.ideas, /^i\d+$/, "i1, i2…", "ideas")];
+  if (!d.ideas.length || d.ideas.length > max) problems.push(`ideas: propose 1 to ${max} ideas (got ${d.ideas.length})`);
+  const keys = new Set(d.sources.map((x) => x.key));
+  d.ideas.forEach((x, i) => {
+    if (x.gap !== null && !gaps.includes(x.gap)) problems.push(`ideas[${i}].gap '${x.gap}' is not an open gap (${gaps.join(", ") || "none"})`);
+    if (!x.title.trim()) problems.push(`ideas[${i}].title is empty`);
+    if (!x.hypothesis.trim()) problems.push(`ideas[${i}].hypothesis is empty`);
+    if (!x.pitch.trim()) problems.push(`ideas[${i}].pitch is empty`);
+    if (x.pitch.length > PITCH_MAX) problems.push(`ideas[${i}].pitch is ${x.pitch.length} characters; at most ${PITCH_MAX}`);
+    if (!x.nearest.length) problems.push(`ideas[${i}].nearest: name the nearest works and how the idea differs from each`);
+    for (const n of x.nearest) if (!sourceRef(n.source, keys, s)) problems.push(`ideas[${i}].nearest: '${n.source}' is not among your sources nor in the ledger`);
+  });
+  return problems;
+}
+
+export function noveltyProblems(d: NoveltyOut, ids: readonly string[], round: readonly string[], s: Pick<ResearchState, "sources">): string[] {
+  const problems = [...sourceProblems(d.sources), ...verdictsCover(d.verdicts.map((v) => v.idea), ids, "idea")];
+  const keys = new Set(d.sources.map((x) => x.key));
+  d.verdicts.forEach((v, i) => {
+    if (v.verdict === "known" && !v.closest.length) problems.push(`verdicts[${i}]: a known idea names the work that did it (closest)`);
+    for (const ref of v.closest) if (!sourceRef(ref, keys, s)) problems.push(`verdicts[${i}].closest: '${ref}' is not among your sources nor in the ledger`);
+    if (v.duplicate_of !== null && (v.duplicate_of === v.idea || !round.includes(v.duplicate_of))) {
+      problems.push(`verdicts[${i}].duplicate_of '${v.duplicate_of}' is not another idea of the list (${round.filter((x) => x !== v.idea).join(", ")})`);
+    }
+  });
+  return problems;
+}
+
+export function rankingProblems(d: RankingOut, ids: readonly string[], criteria: readonly string[], duel: readonly [string, string] | null): string[] {
+  const problems: string[] = [];
+  const want = duel ? [...duel] : ids;
+  if ([...d.order].sort().join(",") !== [...want].sort().join(",")) problems.push(`order must list every idea you were given once: ${want.join(", ")}`);
+  const seen = new Set<string>();
+  d.scores.forEach((x, i) => {
+    const key = `${x.idea}|${x.criterion}`;
+    if (!want.includes(x.idea) || !criteria.includes(x.criterion)) problems.push(`scores[${i}]: ${x.idea} on ${x.criterion} is not an idea and criterion you were given`);
+    else if (seen.has(key)) problems.push(`scores[${i}]: ${x.idea} on ${x.criterion} is scored twice`);
+    if (!Number.isInteger(x.score) || x.score < 1 || x.score > 5) problems.push(`scores[${i}].score must be a whole number from 1 to 5`);
+    seen.add(key);
+  });
+  for (const idea of want) for (const c of criteria) if (!seen.has(`${idea}|${c}`)) problems.push(`score ${idea} on ${c}`);
+  if (duel && (!d.duel || !duel.includes(d.duel.winner))) problems.push(`duel: say which of ${duel.join(" and ")} you prefer, and why`);
+  if (!duel && d.duel) problems.push("duel: use null (you were asked for a ranking, not a duel)");
+  return problems;
+}

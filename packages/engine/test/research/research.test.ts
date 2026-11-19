@@ -279,3 +279,121 @@ describe("a research run: the survey", () => {
     expect(run.state.searchable).toEqual({});
   });
 });
+
+/** After the survey: the PI's gap map (G1 open, G2 closed by S1), its statement checked, and the critics' answers. */
+const gapsStart = (over: Record<string, unknown[]> = {}) => surveyStart({
+  research_gaps: [{ output: {
+    gaps: [
+      { key: "g1", statement: "No judge is debiased by swapping twice", kind: "unexplored", nearest: ["S1"], why_open: "Only one swap is measured [c1].", rests_on: ["c1"] },
+      { key: "g2", statement: "Agents do not write papers", kind: "limitation", nearest: ["S2"], why_open: "So it seems [c1].", rests_on: ["c1"] },
+    ],
+    sources: [], claims: [outClaim("c1", "Only one swap is measured.", "S1", { kind: "reported" })],
+  } }],
+  "research_support:critic-1": [{ output: researchOut.support(["C1"]) }, { output: researchOut.support(["C3"]) }],
+  research_gap_check: [{ output: { verdicts: [{ gap: "G1", verdict: "open", counter: [], note: null }, { gap: "G2", verdict: "closed", counter: ["S2"], note: "S2 writes papers" }], sources: [] } }],
+  ...over,
+});
+
+const ideaOut = (key: string, title: string, gap = "G1") => ({
+  key, gap, title, hypothesis: `${title} works`, prediction: "Bias halves", approach: "Swap and average", nearest: [{ source: "S1", difference: "S1 swaps once" }], pitch: `Pitch: ${title}`,
+});
+const verdict = (idea: string, v: "novel" | "incremental" | "known", duplicate: string | null = null) => ({ idea, verdict: v, closest: ["S1"], duplicate_of: duplicate, note: null });
+
+/** Two rounds of ideas: in the first, I2 is known and I4 duplicates I1 (two left); the second adds I5 and I6. */
+const ideasStart = (over: Record<string, unknown[]> = {}) => gapsStart({
+  "research_ideas:scout-1": [{ output: { ideas: [ideaOut("i1", "Double swap"), ideaOut("i2", "Single swap")], sources: [] } }, { output: { ideas: [ideaOut("i1", "Swap and vote")], sources: [] } }],
+  "research_ideas:scout-2": [{ output: { ideas: [ideaOut("i1", "Calibrated swap"), ideaOut("i2", "Double swapping")], sources: [] } }, { output: { ideas: [ideaOut("i1", "Debate judge")], sources: [] } }],
+  "research_novelty:critic-1": [{ output: { verdicts: [verdict("I1", "novel"), verdict("I2", "known")], sources: [] } }, { output: { verdicts: [verdict("I5", "novel")], sources: [] } }],
+  "research_novelty:critic-2": [{ output: { verdicts: [verdict("I3", "novel"), verdict("I4", "novel", "I1")], sources: [] } }, { output: { verdicts: [verdict("I6", "incremental")], sources: [] } }],
+  "research_ranking:critic-1": [{ output: researchOut.ranking(["I1", "I3", "I5", "I6"]) }],
+  "research_ranking:critic-2": [{ output: researchOut.ranking(["I1", "I3", "I5", "I6"]) }],
+  research_advisor_ideas: [{ output: researchOut.advisor.none("Four ideas are worth a look; the critics agree on the order.") }],
+  ...over,
+});
+
+describe("a research run: gaps and ideas", () => {
+  it("maps the gaps, has a critic try to close each, proposes and checks ideas in rounds, ranks them, and asks you to choose", async () => {
+    fake.setScenario(ideasStart());
+    const d = decider({ Ideas: [{ option: [0, 2] }] });
+    const run = researchRun({ decider: d });
+    stopAt(run, "PLAN");
+    const outcome = await run.run();
+    expect(events.filter((e) => e.type === "warning")).toEqual([]);
+    expect(outcome).toBe("stopped");
+    const s = run.state;
+    expect(s.gaps.map((g) => [g.id, g.check?.verdict, g.check?.counter, g.check?.by])).toEqual([["G1", "open", [], "critic-1"], ["G2", "closed", ["S2"], "critic-1"]]);
+    expect(s.claims.find((c) => c.id === "C3")).toMatchObject({ in: "gap:G1", by: "pi", check: { status: "supported", by: "critic-1" } });
+    expect(s.ideas.map((i) => [i.id, i.by, i.round, i.novelty?.verdict, i.duplicateOf])).toEqual([
+      ["I1", "scout-1", 1, "novel", null], ["I2", "scout-1", 1, "known", null], ["I3", "scout-2", 1, "novel", null], ["I4", "scout-2", 1, "novel", "I1"],
+      ["I5", "scout-1", 2, "novel", null], ["I6", "scout-2", 2, "incremental", null],
+    ]);
+    expect(s.rankings.map((r) => [r.by, r.reversed])).toEqual([["critic-1", false], ["critic-2", true]]);
+    // The reverse ranking is shown the ideas in the opposite order, and no ranking names their authors.
+    const [forward, reverse] = [fake.calls("research_ranking").find((c) => c.member === "critic-1")!, fake.calls("research_ranking").find((c) => c.member === "critic-2")!];
+    expect(forward.prompt.indexOf("I1 ·")).toBeLessThan(forward.prompt.indexOf("I6 ·"));
+    expect(reverse.prompt.indexOf("I6 ·")).toBeLessThan(reverse.prompt.indexOf("I1 ·"));
+    expect(forward.prompt).not.toMatch(/I1 ·[^\n]*scout-1/);
+    // The ideas the critics found known, or duplicates, are not offered; the question lists the rest by rank, and "none".
+    const ask = d.asked.find((r) => r.questions[0]!.header === "Ideas")!;
+    expect(ask.questions[0]).toMatchObject({ multiSelect: true });
+    expect(ask.questions[0]!.options.map((o) => o.id)).toEqual(["I1", "I3", "I5", "I6", "none"]);
+    expect(ask.questions[0]!.options[0]).toMatchObject({ label: "I1 · Double swap", description: "Pitch: Double swap" });
+    expect(s.chosen).toEqual(["I1", "I5"]);
+    expect(s.ideasIntroduced).toBe(true);
+    expect(s.messages.some((m) => m.from === "advisor" && m.text.startsWith("Four ideas"))).toBe(true);
+    expect(fake.calls("research_ideas").find((c) => c.member === "scout-1" && c.prompt.includes("Single swap"))!.prompt).toContain("known");
+    expect(s.plans.map((p) => [p.idea, p.status])).toEqual([["I1", "drafting"], ["I5", "drafting"]]);
+  });
+
+  it("an unclear gap is surveyed again, then checked again", async () => {
+    fake.setScenario(ideasStart({
+      research_gap_check: [
+        { output: { verdicts: [{ gap: "G1", verdict: "unclear", counter: [], note: "maybe done" }, { gap: "G2", verdict: "closed", counter: ["S2"], note: null }], sources: [] } },
+        { output: { verdicts: [{ gap: "G1", verdict: "open", counter: [], note: "no work does it" }], sources: [] } },
+      ],
+      "research_survey:scout-1": [
+        { activities: [webSearch()], output: researchOut.survey({ sources: [CO_SCIENTIST], claims: [outClaim("c1", "Debates remove position bias [s1].", "s1")] }) },
+        { activities: [webSearch("double swap judge")], output: researchOut.survey({ sources: [], claims: [outClaim("c1", "Nobody swaps twice [S1].", "S1")], summary: "Nothing found [c1]." }) },
+      ],
+      "research_support:critic-1": [{ output: researchOut.support(["C1"]) }, { output: researchOut.support(["C3"]) }, { output: researchOut.support(["C4"]) }],
+    }));
+    const run = researchRun({ decider: decider() });
+    stopAt(run, "IDEAS");
+    await run.run();
+    const s = run.state;
+    expect(s.topics.map((t) => [t.id, t.gap, t.scout, t.status])).toEqual([["T1", null, "scout-1", "surveyed"], ["T2", null, "scout-2", "surveyed"], ["T3", "G1", "scout-1", "surveyed"]]);
+    expect(s.gaps[0]).toMatchObject({ resurveyed: true, rechecked: true, check: { verdict: "open", note: "no work does it" } });
+    expect(fake.calls("research_gap_check")[1]!.prompt).toContain("T3");
+  });
+
+  it("your own idea is checked for novelty, and planned even when a critic finds it known", async () => {
+    fake.setScenario(ideasStart({
+      "research_novelty:critic-1": [
+        { output: { verdicts: [verdict("I1", "novel"), verdict("I2", "known")], sources: [] } }, { output: { verdicts: [verdict("I5", "novel")], sources: [] } },
+        { output: { verdicts: [verdict("I7", "known")], sources: [] } },
+      ],
+    }));
+    const run = researchRun({ decider: decider({ Ideas: [{ option: [], text: "Judge each pair three times and take the majority" }] }) });
+    stopAt(run, "PLAN");
+    await run.run();
+    const mine = run.state.ideas.find((i) => i.origin === "user")!;
+    expect(mine).toMatchObject({ id: "I7", by: "user", pitch: "Judge each pair three times and take the majority", novelty: { verdict: "known", by: "critic-1" } });
+    expect(run.state.chosen).toEqual(["I7"]);
+    expect(run.state.decisions.at(-1)!.text).toContain("I7");
+  });
+
+  it("when no idea is new enough after the last round, the run goes to the dossier with nothing to plan", async () => {
+    const allKnown = (ids: string[]) => ({ output: { verdicts: ids.map((id) => verdict(id, "known")), sources: [] } });
+    fake.setScenario(ideasStart({
+      "research_novelty:critic-1": [allKnown(["I1", "I2"]), allKnown(["I5"])],
+      "research_novelty:critic-2": [allKnown(["I3", "I4"]), allKnown(["I6"])],
+    }));
+    const d = decider();
+    const run = researchRun({ decider: d });
+    stopAt(run, "DOSSIER");
+    await run.run();
+    expect(run.state).toMatchObject({ outcome: "no_idea", chosen: [], ideaRounds: 2 });
+    expect(d.asked.some((r) => r.questions[0]!.header === "Ideas")).toBe(false);
+    expect(fake.calls("research_ranking")).toHaveLength(0);
+  });
+});

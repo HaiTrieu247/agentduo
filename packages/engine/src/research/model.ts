@@ -150,6 +150,8 @@ export interface Gap {
   check: { verdict: "open" | "closed" | "unclear"; counter: string[]; by: string; sameCli: boolean; note: string | null } | null;
   /** It was surveyed again because it was unclear. */
   resurveyed: boolean;
+  /** After that survey, a critic checked it again. */
+  rechecked?: boolean;
 }
 
 export interface Idea {
@@ -298,6 +300,10 @@ export interface ResearchState {
   ideas: Idea[];
   /** Rounds of ideas so far. */
   ideaRounds: number;
+  /** Who proposed in which round (`<round>:<member>`): a scout proposes once per round. */
+  proposals: string[];
+  /** The advisor introduced the ranked ideas to the user. */
+  ideasIntroduced: boolean;
   rankings: Ranking[];
   duels: Duel[];
   /** The ideas the user chose (null: not yet; empty: none). */
