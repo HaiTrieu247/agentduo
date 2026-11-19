@@ -1,0 +1,214 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<feed xmlns:opensearch="http://a9.com/-/spec/opensearch/1.1/" xmlns:arxiv="http://arxiv.org/schemas/atom" xmlns="http://www.w3.org/2005/Atom">
+  <id>https://arxiv.org/api/G9o9woX5eJT5EQ5uM2ADONpUoys</id>
+  <title>arXiv Query: search_query=&amp;id_list=2502.18864,2609.19644,2699.99999&amp;start=0&amp;max_results=3</title>
+  <updated>2026-11-19T19:02:24Z</updated>
+  <link href="https://arxiv.org/api/query?search_query=&amp;start=0&amp;max_results=3&amp;id_list=2502.18864,2609.19644,2699.99999" type="application/atom+xml"/>
+  <opensearch:itemsPerPage>3</opensearch:itemsPerPage>
+  <opensearch:totalResults>2</opensearch:totalResults>
+  <opensearch:startIndex>0</opensearch:startIndex>
+  <entry>
+    <id>http://arxiv.org/abs/2609.19644v1</id>
+    <title>ScientistTwo: Pioneering the Human Knowledge Frontier with Autonomous AI</title>
+    <updated>2026-09-17T03:37:42Z</updated>
+    <link href="https://arxiv.org/abs/2609.19644v1" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/2609.19644v1" rel="related" type="application/pdf" title="pdf"/>
+    <summary>Scientific discovery is defined by the ability to identify the boundaries of existing knowledge and venture into unexplored territory. The ultimate vision for AI in science is problem-driven autonomous research: given a fundamental challenge by a human expert, the AI independently navigates the scientific landscape, uncovers theoretical and empirical bottlenecks, and systematically expands the frontier of knowledge. In this paper, we introduce ScientistTwo, a fully autonomous multi-agent framework designed to realize this vision. Specifically, ScientistTwo takes an initial problem as input, establishes state-of-the-art baselines, formulates novel hypotheses, and coordinates specialized agents to orchestrate an end-to-end discovery cycle without human intervention. Moreover, the framework rigorously conducts experiments using diverse datasets and metrics, refines methodologies through automated ablation studies, and validates research findings via a closed-loop simulated peer-review rebuttal engine. To evaluate ScientistTwo's capabilities against the highest standards of human scientific achievement, we benchmark it across papers accepted at top-tier conferences such as ICLR, ICML, and NeurIPS. As a result, ScientistTwo autonomously generates expert-level, publishable papers and fully verified, executable codebases. Its solutions consistently outperform human state-of-the-art models, and achieve higher average review ratings than human-authored papers under automated AI review agents. These results show that ScientistTwo is not merely an assistive tool but an autonomous scientific pioneer capable of pushing the frontiers of human discovery. Project website: https://scientist-two.github.io/</summary>
+    <category term="cs.AI" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2026-09-17T03:37:42Z</published>
+    <arxiv:primary_category term="cs.AI"/>
+    <author>
+      <name>Jaehyun Nam</name>
+    </author>
+    <author>
+      <name>Jinsung Yoon</name>
+    </author>
+    <author>
+      <name>Yanzhou Pan</name>
+    </author>
+    <author>
+      <name>Yubo Wang</name>
+    </author>
+    <author>
+      <name>Rui Meng</name>
+    </author>
+    <author>
+      <name>Parthasarathy Ranganathan</name>
+    </author>
+    <author>
+      <name>Tomas Pfister</name>
+    </author>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/2502.18864v2</id>
+    <title>Accelerating scientific discovery with Co-Scientist</title>
+    <updated>2026-06-29T16:12:47Z</updated>
+    <link href="https://arxiv.org/abs/2502.18864v2" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/2502.18864v2" rel="related" type="application/pdf" title="pdf"/>
+    <summary>Scientific discovery is driven by scientists generating novel hypotheses for complex problems that undergo rigorous experimental validation. To augment this process, we introduce Co-Scientist, a multi-agent AI system built on Gemini for structured scientific thinking and hypothesis generation. Co-Scientist aims to help scientists discover new original knowledge. Conditioned on their research objectives and prior scientific evidence, it formulates demonstrably novel research hypotheses for experimental verification. The system's design involves agents continuously generating, critiquing and refining hypotheses accelerated by scaling test-time compute. Key contributions include: (1) a multi-agent architecture with an asynchronous task execution framework for flexible compute scaling; (2) a tournament evolution process for self-improving hypotheses generation. Automated evaluations show continued benefits of test-time compute scaling, improving hypothesis quality over time. While general purpose, we focus the validation in three biomedical applications: drug repurposing, novel target discovery, and explaining mechanisms of anti-microbial resistance. Specifically, Co-Scientist helped identify new drug repurposing candidates and synergistic combination therapies for acute myeloid leukemia, which were validated through in vitro experiments. These real-world validations demonstrate the potential of Co-Scientist to accelerate scientific discovery and usher in an era of AI empowered scientists.</summary>
+    <category term="cs.AI" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="cs.CL" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="cs.HC" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="cs.LG" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="physics.soc-ph" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="q-bio.OT" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2025-02-26T06:17:13Z</published>
+    <arxiv:comment>157 pages in total (main 42 pages, supplementary information 115 pages), 4 main figures, 1 main table, 6 extended data figures, 2 extended data tables, 9 supplementary figures, 4 supplementary tables, 37 main references, 117 supplementary references. Nature (2026)</arxiv:comment>
+    <arxiv:primary_category term="cs.AI"/>
+    <author>
+      <name>Juraj Gottweis</name>
+    </author>
+    <author>
+      <name>Wei-Hung Weng</name>
+    </author>
+    <author>
+      <name>Alexander Daryin</name>
+    </author>
+    <author>
+      <name>Tao Tu</name>
+    </author>
+    <author>
+      <name>Petar Sirkovic</name>
+    </author>
+    <author>
+      <name>Artiom Myaskovsky</name>
+    </author>
+    <author>
+      <name>Grzegorz Glowaty</name>
+    </author>
+    <author>
+      <name>Felix Weissenberger</name>
+    </author>
+    <author>
+      <name>Alessio Orlandi</name>
+    </author>
+    <author>
+      <name>Dan Popovici</name>
+    </author>
+    <author>
+      <name>Anil Palepu</name>
+    </author>
+    <author>
+      <name>Keran Rong</name>
+    </author>
+    <author>
+      <name>Ryutaro Tanno</name>
+    </author>
+    <author>
+      <name>Khaled Saab</name>
+    </author>
+    <author>
+      <name>Fan Zhang</name>
+    </author>
+    <author>
+      <name>Jacob Blum</name>
+    </author>
+    <author>
+      <name>Andrew Carroll</name>
+    </author>
+    <author>
+      <name>Kavita Kulkarni</name>
+    </author>
+    <author>
+      <name>Nenad Tomasev</name>
+    </author>
+    <author>
+      <name>Dina Zverinski</name>
+    </author>
+    <author>
+      <name>Ivor Rendulic</name>
+    </author>
+    <author>
+      <name>Elahe Vedadi</name>
+    </author>
+    <author>
+      <name>Florian Hasler</name>
+    </author>
+    <author>
+      <name>Luka Rimanic</name>
+    </author>
+    <author>
+      <name>Marina Boia</name>
+    </author>
+    <author>
+      <name>Ivan Budiselic</name>
+    </author>
+    <author>
+      <name>Ben Feinstein</name>
+    </author>
+    <author>
+      <name>Mathias Bellaiche</name>
+    </author>
+    <author>
+      <name>Tom Sheffer</name>
+    </author>
+    <author>
+      <name>Jan Freyberg</name>
+    </author>
+    <author>
+      <name>Jeremy Ratcliff</name>
+    </author>
+    <author>
+      <name>Ottavia Bertolli</name>
+    </author>
+    <author>
+      <name>Katherine Chou</name>
+    </author>
+    <author>
+      <name>Avinatan Hassidim</name>
+    </author>
+    <author>
+      <name>Burak Gokturk</name>
+    </author>
+    <author>
+      <name>Amin Vahdat</name>
+    </author>
+    <author>
+      <name>Yuan Guan</name>
+    </author>
+    <author>
+      <name>Vikram Dhillon</name>
+    </author>
+    <author>
+      <name>Eeshit Dhaval Vaishnav</name>
+    </author>
+    <author>
+      <name>Byron Lee</name>
+    </author>
+    <author>
+      <name>Tiago R D Costa</name>
+    </author>
+    <author>
+      <name>José R Penadés</name>
+    </author>
+    <author>
+      <name>Gary Peltz</name>
+    </author>
+    <author>
+      <name>Yossi Matias</name>
+    </author>
+    <author>
+      <name>James Manyika</name>
+    </author>
+    <author>
+      <name>Demis Hassabis</name>
+    </author>
+    <author>
+      <name>Yunhan Xu</name>
+    </author>
+    <author>
+      <name>Pushmeet Kohli</name>
+    </author>
+    <author>
+      <name>Annalisa Pawlosky</name>
+    </author>
+    <author>
+      <name>Alan Karthikesalingam</name>
+    </author>
+    <author>
+      <name>Vivek Natarajan</name>
+    </author>
+    <arxiv:doi>10.1038/s41586-026-10644-y</arxiv:doi>
+    <link rel="related" href="https://doi.org/10.1038/s41586-026-10644-y" title="doi"/>
+  </entry>
+</feed>

@@ -1,0 +1,80 @@
+{
+ "status": "ok",
+ "message-type": "work-list",
+ "message-version": "1.0.0",
+ "message": {
+  "total-results": 12194986,
+  "items": [
+   {
+    "DOI": "10.2139/ssrn.5157837",
+    "title": [
+     "AI for Code Synthesis: Can LLMs Generate Secure Code?"
+    ],
+    "author": [
+     {
+      "given": "Kaushik",
+      "family": "Bar"
+     }
+    ],
+    "issued": {
+     "date-parts": [
+      [
+       2025
+      ]
+     ]
+    },
+    "type": "posted-content"
+   },
+   {
+    "DOI": "10.2139/ssrn.4466478",
+    "title": [
+     "How Can Academics Generate Better Research Ideas? Inspiration from Ideation Practice"
+    ],
+    "author": [
+     {
+      "given": "Stefan",
+      "family": "Stremersch"
+     }
+    ],
+    "issued": {
+     "date-parts": [
+      [
+       2023
+      ]
+     ]
+    },
+    "abstract": "<jats:p>How can academic scholars come up with better research ideas, such that their research becomes even more important, relevant, and interesting? This paper seeks to infuse academic research idea generation with ideation (best) practices in companies. As a trigger for academic self-reflection, it compares how academics in marketing typically ideate and how practitioners do so, along four dimensions: the source used for ideation, the scope applied to ideation, the sharing of ideas during ideation, and the stopping of ideas. To aid academic scholars in marketing to transition from self-reflection to concrete improvements in their ideation process, the paper also advances practical tools and methods. It does so along three ideation phases, namely domain exploration, domain immersion and research project design. The paper aims to stimulate more reflection and research into academic research ideation and advances specific research suggestions.</jats:p>",
+    "type": "posted-content"
+   },
+   {
+    "DOI": "10.2139/ssrn.7076999",
+    "title": [
+     "Can Open LLMs Generate Useful Synthetic Responses for Behavioral Experiments?"
+    ],
+    "author": [
+     {
+      "given": "Siva Shanmugam",
+      "family": "Mariappan"
+     },
+     {
+      "given": "Ashwin V.",
+      "family": "Malshe"
+     },
+     {
+      "given": "Jihye",
+      "family": "Jung"
+     }
+    ],
+    "issued": {
+     "date-parts": [
+      [
+       2026
+      ]
+     ]
+    },
+    "abstract": "<jats:p>The growing use of large language models (LLMs) for synthetic response generation raises important questions about whether open LLMs can serve as viable alternatives to costly proprietary models in behavioral experiments. Using the Synthetic Experimental Data Generator (SEDG: https://synthstudy.vercel.app/), a user-friendly tool for generating persona-based synthetic responses, we evaluate open LLM performance across two studies by comparing their outputs with human-subject responses and proprietary LLM outputs. Findings suggest that open LLMs can identify the general direction of experimental effects, making them useful for theory development, pretesting, and directional validation. However, they are less reliable for precise effect-size estimation. Reasoning-oriented open LLMs perform especially well in contexts involving individual differences, though with trade-offs in speed and hardware requirements. The results also suggest that open LLM simulation works best with between-subjects designs, concise stimuli, and limited survey questions. Overall, open LLMs offer a promising, lower-cost, and privacy-preserving approach to behavioral simulation, while requiring caution in interpretation.</jats:p>",
+    "type": "posted-content"
+   }
+  ]
+ }
+}
