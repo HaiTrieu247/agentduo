@@ -7,6 +7,9 @@ export const SCHEMA_NAMES = [
   "plan", "planner", "plan_critique", "plan_approval", "implementation", "review",
   // Team mode (packages/engine/src/team).
   "team_pm", "team_plan", "team_work", "team_review", "team_tests", "team_check", "team_triage", "team_answer",
+  // Research mode (packages/engine/src/research).
+  "research_advisor", "research_topics", "research_survey", "research_support", "research_gaps", "research_gap_check", "research_ideas",
+  "research_novelty", "research_ranking", "research_plan", "research_critique",
 ] as const;
 export type SchemaName = (typeof SCHEMA_NAMES)[number];
 

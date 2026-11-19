@@ -1,0 +1,184 @@
+{
+  "title": "A scout's survey",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "search",
+    "sources",
+    "claims",
+    "summary",
+    "withdrawn",
+    "note"
+  ],
+  "properties": {
+    "search": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "available",
+        "tool",
+        "queries"
+      ],
+      "properties": {
+        "available": {
+          "type": "boolean",
+          "description": "You could search the web (or a literature service) in this turn"
+        },
+        "tool": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The tool you searched with when it was not your CLI's own web search (an MCP server's), else null"
+        },
+        "queries": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Every search you ran"
+        }
+      }
+    },
+    "sources": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "key",
+          "ident",
+          "title",
+          "authors",
+          "year"
+        ],
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "Your own key for it: s1, s2… (S… ids are agentduo's: to cite a source the ledger already has, use its id in claims instead of listing it here)"
+          },
+          "ident": {
+            "type": "string",
+            "description": "An arXiv id, a DOI, or a URL: what agentduo looks the work up by"
+          },
+          "title": {
+            "type": "string",
+            "description": "The work's title, exactly as the work gives it"
+          },
+          "authors": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "As the work lists them (may be empty)"
+          },
+          "year": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        }
+      },
+      "description": "Every work you cite that is not in the ledger yet"
+    },
+    "claims": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "key",
+          "kind",
+          "text",
+          "sources",
+          "rests_on",
+          "replaces"
+        ],
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "Your own key for it: c1, c2…"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "reported",
+              "inference"
+            ],
+            "description": "reported: what a source says; inference: what follows from other statements"
+          },
+          "text": {
+            "type": "string",
+            "description": "One statement. Mark what it rests on in the text with [s1], [S12], [c2] or [C31]"
+          },
+          "sources": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "source",
+                "quote",
+                "where"
+              ],
+              "properties": {
+                "source": {
+                  "type": "string",
+                  "description": "Your key (s1) or the ledger's id (S12)"
+                },
+                "quote": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "The source's own words the statement rests on, copied exactly"
+                },
+                "where": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Where in the source: a section, a table, a page"
+                }
+              }
+            },
+            "description": "A reported statement: its sources (at least one)"
+          },
+          "rests_on": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "An inference: the statements it follows from (c1 or C31)"
+          },
+          "replaces": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "In a fix turn: the ledger id of the statement this one corrects; null otherwise"
+          }
+        }
+      }
+    },
+    "summary": {
+      "type": "string",
+      "description": "What the topic's literature says, in a few paragraphs; every sentence marked with what it rests on"
+    },
+    "withdrawn": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "In a fix turn: the ledger ids of statements you withdraw"
+    },
+    "note": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "What you could not do, and why"
+    }
+  }
+}

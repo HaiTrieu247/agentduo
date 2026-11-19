@@ -1,0 +1,101 @@
+{
+  "title": "A critic's critique of a plan",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "verdict",
+    "issues",
+    "sources"
+  ],
+  "properties": {
+    "verdict": {
+      "type": "string",
+      "enum": [
+        "pass",
+        "revise"
+      ]
+    },
+    "issues": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "key",
+          "severity",
+          "kind",
+          "issue"
+        ],
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "Your own key: p1, p2… (an issue the previous critique raised keeps its id)"
+          },
+          "severity": {
+            "type": "string",
+            "enum": [
+              "critical",
+              "high",
+              "medium",
+              "low"
+            ]
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "validity",
+              "baseline",
+              "feasibility",
+              "scope"
+            ]
+          },
+          "issue": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "sources": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "key",
+          "ident",
+          "title",
+          "authors",
+          "year"
+        ],
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "Your own key for it: s1, s2… (S… ids are agentduo's: to cite a source the ledger already has, use its id in claims instead of listing it here)"
+          },
+          "ident": {
+            "type": "string",
+            "description": "An arXiv id, a DOI, or a URL: what agentduo looks the work up by"
+          },
+          "title": {
+            "type": "string",
+            "description": "The work's title, exactly as the work gives it"
+          },
+          "authors": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "As the work lists them (may be empty)"
+          },
+          "year": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        }
+      },
+      "description": "Every work you cite that is not in the ledger yet"
+    }
+  }
+}

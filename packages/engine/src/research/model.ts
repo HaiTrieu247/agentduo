@@ -260,7 +260,8 @@ export interface ResearchMessage {
 
 /** What the run waits for from the user: one of the three approvals. */
 export interface ResearchWaiting {
-  kind: "brief" | "ideas" | "dossier";
+  /** One of the three approvals, or the advisor's questions. */
+  kind: "brief" | "ideas" | "dossier" | "questions";
   requestId: string;
 }
 

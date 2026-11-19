@@ -1,0 +1,186 @@
+{
+  "title": "The gap map",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "gaps",
+    "sources",
+    "claims"
+  ],
+  "properties": {
+    "gaps": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "key",
+          "statement",
+          "kind",
+          "nearest",
+          "why_open",
+          "rests_on"
+        ],
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "Your own key: g1, g2…"
+          },
+          "statement": {
+            "type": "string",
+            "description": "The gap, in one sentence"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "limitation",
+              "unexplored",
+              "contradiction",
+              "evaluation"
+            ]
+          },
+          "nearest": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The nearest works (S… or your s keys)"
+          },
+          "why_open": {
+            "type": "string",
+            "description": "Why it is still open, marked with what that rests on"
+          },
+          "rests_on": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The statements it rests on (C… or your c keys)"
+          }
+        }
+      }
+    },
+    "sources": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "key",
+          "ident",
+          "title",
+          "authors",
+          "year"
+        ],
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "Your own key for it: s1, s2… (S… ids are agentduo's: to cite a source the ledger already has, use its id in claims instead of listing it here)"
+          },
+          "ident": {
+            "type": "string",
+            "description": "An arXiv id, a DOI, or a URL: what agentduo looks the work up by"
+          },
+          "title": {
+            "type": "string",
+            "description": "The work's title, exactly as the work gives it"
+          },
+          "authors": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "As the work lists them (may be empty)"
+          },
+          "year": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        }
+      },
+      "description": "Every work you cite that is not in the ledger yet"
+    },
+    "claims": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "key",
+          "kind",
+          "text",
+          "sources",
+          "rests_on",
+          "replaces"
+        ],
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "Your own key for it: c1, c2…"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "reported",
+              "inference"
+            ],
+            "description": "reported: what a source says; inference: what follows from other statements"
+          },
+          "text": {
+            "type": "string",
+            "description": "One statement. Mark what it rests on in the text with [s1], [S12], [c2] or [C31]"
+          },
+          "sources": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "source",
+                "quote",
+                "where"
+              ],
+              "properties": {
+                "source": {
+                  "type": "string",
+                  "description": "Your key (s1) or the ledger's id (S12)"
+                },
+                "quote": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "The source's own words the statement rests on, copied exactly"
+                },
+                "where": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Where in the source: a section, a table, a page"
+                }
+              }
+            },
+            "description": "A reported statement: its sources (at least one)"
+          },
+          "rests_on": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "An inference: the statements it follows from (c1 or C31)"
+          },
+          "replaces": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "In a fix turn: the ledger id of the statement this one corrects; null otherwise"
+          }
+        }
+      }
+    }
+  }
+}

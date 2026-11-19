@@ -1,0 +1,325 @@
+{
+  "title": "The advisor's turn",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "message",
+    "action"
+  ],
+  "properties": {
+    "message": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "What you say to the user; null: nothing"
+    },
+    "action": {
+      "anyOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "none"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "questions"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "questions"
+              ]
+            },
+            "questions": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "header",
+                  "question",
+                  "multi_select",
+                  "options"
+                ],
+                "properties": {
+                  "header": {
+                    "type": "string",
+                    "description": "A short tag (at most 40 characters)"
+                  },
+                  "question": {
+                    "type": "string"
+                  },
+                  "multi_select": {
+                    "type": "boolean"
+                  },
+                  "options": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "label",
+                        "description"
+                      ],
+                      "properties": {
+                        "label": {
+                          "type": "string"
+                        },
+                        "description": {
+                          "type": "string"
+                        }
+                      }
+                    },
+                    "description": "2 to 6 options; the user can always answer in their own words"
+                  }
+                }
+              },
+              "description": "At most 4 questions"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "brief"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "brief"
+              ]
+            },
+            "brief": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "title",
+                "question",
+                "scope",
+                "out_of_scope",
+                "seeds",
+                "seeds_only",
+                "evidence",
+                "criteria",
+                "cutoff",
+                "notes"
+              ],
+              "properties": {
+                "title": {
+                  "type": "string",
+                  "description": "A short title for the study"
+                },
+                "question": {
+                  "type": "string",
+                  "description": "The research question, in one or two sentences"
+                },
+                "scope": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "out_of_scope": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "seeds": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Sources the user named or attached: identifiers, titles or file names"
+                },
+                "seeds_only": {
+                  "type": "boolean",
+                  "description": "Survey the seeds only and search nothing (the user asked for it)"
+                },
+                "evidence": {
+                  "type": "string",
+                  "description": "What counts as evidence for this question"
+                },
+                "criteria": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "id",
+                      "criterion"
+                    ],
+                    "properties": {
+                      "id": {
+                        "type": "string",
+                        "description": "K1, K2…"
+                      },
+                      "criterion": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "description": "How to choose between ideas"
+                },
+                "cutoff": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "YYYY-MM-DD: works after this date are not prior art; null: none"
+                },
+                "notes": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "brief"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "change_brief"
+              ]
+            },
+            "brief": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "title",
+                "question",
+                "scope",
+                "out_of_scope",
+                "seeds",
+                "seeds_only",
+                "evidence",
+                "criteria",
+                "cutoff",
+                "notes"
+              ],
+              "properties": {
+                "title": {
+                  "type": "string",
+                  "description": "A short title for the study"
+                },
+                "question": {
+                  "type": "string",
+                  "description": "The research question, in one or two sentences"
+                },
+                "scope": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "out_of_scope": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "seeds": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Sources the user named or attached: identifiers, titles or file names"
+                },
+                "seeds_only": {
+                  "type": "boolean",
+                  "description": "Survey the seeds only and search nothing (the user asked for it)"
+                },
+                "evidence": {
+                  "type": "string",
+                  "description": "What counts as evidence for this question"
+                },
+                "criteria": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "id",
+                      "criterion"
+                    ],
+                    "properties": {
+                      "id": {
+                        "type": "string",
+                        "description": "K1, K2…"
+                      },
+                      "criterion": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "description": "How to choose between ideas"
+                },
+                "cutoff": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "YYYY-MM-DD: works after this date are not prior art; null: none"
+                },
+                "notes": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "summary"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "summary"
+              ]
+            },
+            "summary": {
+              "type": "string",
+              "description": "The dossier's summary for the user: what was found, what is worth doing, how far to trust it. Mark statements with [C…]"
+            }
+          }
+        }
+      ]
+    }
+  }
+}

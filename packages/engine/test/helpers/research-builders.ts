@@ -56,3 +56,69 @@ export const plan = (ideaId: string, over: Partial<IdeaPlan> = {}): IdeaPlan => 
   idea: ideaId, versions: [planBody()], critiques: [{ version: 1, by: "critic-1", sameCli: false, verdict: "pass", issues: [] }],
   status: "frozen", frozen: { version: 1, at: AT, digest: "abc123" }, ...over,
 });
+
+// ------------------------------------------------------------------ agents' results (packages/engine/schemas/research_*.schema.json)
+
+const briefOut = (over: Record<string, unknown> = {}) => ({
+  title: "Position bias in LLM judges", question: "How can pairwise LLM judging be made robust to position bias?",
+  scope: ["LLM-as-a-judge"], out_of_scope: ["human studies"], seeds: [], seeds_only: false,
+  evidence: "Papers with measured results", criteria: [{ id: "K1", criterion: "Novelty" }, { id: "K2", criterion: "Feasibility" }], cutoff: null, notes: null, ...over,
+});
+
+export const outSource = (key: string, ident: string, title: string) => ({ key, ident, title, authors: [], year: 2025 });
+export const outClaim = (key: string, text: string, source: string, over: Record<string, unknown> = {}) => ({
+  key, kind: "reported", text, sources: [{ source, quote: null, where: null }], rests_on: [], replaces: null, ...over,
+});
+
+export const researchOut = {
+  advisor: {
+    none: (message: string | null = "Working on it.") => ({ message, action: { kind: "none" as const } }),
+    questions: () => ({ message: "Two questions first.", action: { kind: "questions" as const, questions: [
+      { header: "Field", question: "Which field?", multi_select: false, options: [{ label: "NLP", description: "" }, { label: "Vision", description: "" }] },
+    ] } }),
+    brief: (over: Record<string, unknown> = {}) => ({ message: "Here is the brief.", action: { kind: "brief" as const, brief: briefOut(over) } }),
+    changeBrief: (over: Record<string, unknown> = {}) => ({ message: "A new question.", action: { kind: "change_brief" as const, brief: briefOut({ title: "A new study", ...over }) } }),
+    summary: (text = "One idea is worth trying [C1].") => ({ message: "The dossier is ready.", action: { kind: "summary" as const, summary: text } }),
+  },
+  topics: (scouts = ["scout-1", "scout-2"]) => ({
+    topics: scouts.map((scout, i) => ({ title: `Topic ${i + 1}`, questions: ["What is measured?"], scout })), note: null,
+  }),
+  survey: (over: Record<string, unknown> = {}) => ({
+    search: { available: true, tool: null, queries: ["position bias llm judge"] },
+    sources: [outSource("s1", "2502.18864", "Accelerating scientific discovery with Co-Scientist")],
+    claims: [outClaim("c1", "Debates remove position bias [s1].", "s1")],
+    summary: "Debate-style ranking removes most position bias [c1].", withdrawn: [], note: null, ...over,
+  }),
+  support: (claims: string[], status: "supported" | "partly" | "unsupported" = "supported") => ({
+    verdicts: claims.map((claim) => ({ claim, status, basis: "abstract" as const, note: status === "supported" ? null : "not what it says" })),
+  }),
+  gaps: (over: Record<string, unknown> = {}) => ({
+    gaps: [{ key: "g1", statement: "No work measures bias after swapping twice", kind: "unexplored", nearest: ["S1"], why_open: "Only single swaps are measured [c1].", rests_on: ["c1"] }],
+    sources: [], claims: [outClaim("c1", "Only single swaps are measured.", "S1")], ...over,
+  }),
+  gapCheck: (gaps: string[], verdict: "open" | "closed" | "unclear" = "open") => ({
+    verdicts: gaps.map((gap) => ({ gap, verdict, counter: [], note: null })), sources: [],
+  }),
+  ideas: (n = 1, over: Record<string, unknown> = {}) => ({
+    ideas: Array.from({ length: n }, (_, i) => ({
+      key: `i${i + 1}`, gap: "G1", title: `Idea ${i + 1}`, hypothesis: `Hypothesis ${i + 1}`, prediction: "Bias halves", approach: "Swap and average",
+      nearest: [{ source: "S1", difference: "S1 swaps once" }], pitch: `Pitch ${i + 1}`,
+    })), sources: [], ...over,
+  }),
+  novelty: (ideas: string[], verdict: "novel" | "incremental" | "known" = "novel") => ({
+    verdicts: ideas.map((idea) => ({ idea, verdict, closest: ["S1"], duplicate_of: null, note: null })), sources: [],
+  }),
+  ranking: (order: string[], duel: { winner: string; reason: string } | null = null) => ({
+    order, scores: order.flatMap((idea, i) => ["K1", "K2"].map((criterion) => ({ idea, criterion, score: Math.max(1, 5 - i) }))), notes: [], duel,
+  }),
+  plan: (over: Record<string, unknown> = {}) => ({
+    plan: {
+      hypothesis: "Swapping twice halves bias", predictions: ["Bias below 5%"], supports: "Bias below 5% on both sets", refutes: "Bias above 10%",
+      baselines: ["Single order"], data: ["MT-Bench pairs"], metrics: ["Position consistency"], ablations: ["No swap"], threats: ["Judge drift"],
+      steps: ["Collect", "Judge"], compute: "One GPU-day", risks: ["API cost"],
+    }, answers: [], sources: [], claims: [], ...over,
+  }),
+  critique: (verdict: "pass" | "revise" = "pass", issues: Array<{ key: string; severity: string; kind: string; issue: string }> = verdict === "pass" ? [] : [
+    { key: "p1", severity: "high", kind: "baseline", issue: "No strong baseline" },
+  ]) => ({ verdict, issues, sources: [] }),
+};

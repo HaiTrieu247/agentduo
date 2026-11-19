@@ -1,0 +1,46 @@
+{
+  "title": "The survey's topics",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "topics",
+    "note"
+  ],
+  "properties": {
+    "topics": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "title",
+          "questions",
+          "scout"
+        ],
+        "properties": {
+          "title": {
+            "type": "string"
+          },
+          "questions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "What the survey of this topic must answer"
+          },
+          "scout": {
+            "type": "string",
+            "description": "The scout who surveys it (by name)"
+          }
+        }
+      }
+    },
+    "note": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "Anything the advisor should know"
+    }
+  }
+}

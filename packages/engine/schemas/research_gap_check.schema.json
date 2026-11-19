@@ -1,0 +1,95 @@
+{
+  "title": "A critic's check of gaps",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "verdicts",
+    "sources"
+  ],
+  "properties": {
+    "verdicts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "gap",
+          "verdict",
+          "counter",
+          "note"
+        ],
+        "properties": {
+          "gap": {
+            "type": "string",
+            "description": "The gap's id (G…)"
+          },
+          "verdict": {
+            "type": "string",
+            "enum": [
+              "open",
+              "closed",
+              "unclear"
+            ],
+            "description": "closed: a work already did it (name it in counter)"
+          },
+          "counter": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The works that close or weaken it (S… or your s keys)"
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "description": "One verdict for every gap you were given"
+    },
+    "sources": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "key",
+          "ident",
+          "title",
+          "authors",
+          "year"
+        ],
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "Your own key for it: s1, s2… (S… ids are agentduo's: to cite a source the ledger already has, use its id in claims instead of listing it here)"
+          },
+          "ident": {
+            "type": "string",
+            "description": "An arXiv id, a DOI, or a URL: what agentduo looks the work up by"
+          },
+          "title": {
+            "type": "string",
+            "description": "The work's title, exactly as the work gives it"
+          },
+          "authors": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "As the work lists them (may be empty)"
+          },
+          "year": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        }
+      },
+      "description": "Every work you cite that is not in the ledger yet"
+    }
+  }
+}

@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import YAML from "yaml";
 import { CLAUDE_EFFORTS, CODEX_EFFORTS, PIPELINE_PROFILES, type PipelineProfile } from "../chat/commands.js";
+import { RESEARCH_DEFAULTS, researchConfigErrors, type ResearchConfig } from "../research/config.js";
 import { TEAM_DEFAULTS, teamConfigErrors, type TeamConfig } from "../team/config.js";
 
 export type Backend = "codex" | "claude";
@@ -83,6 +84,8 @@ export interface ConfigData {
   paths: { runs_dir: string };
   /** Team mode (packages/engine/src/team): its levels, roles, members and limits. */
   team: TeamConfig;
+  /** Research mode (packages/engine/src/research): its members (on `team.levels`), limits and source lookups. */
+  research: ResearchConfig;
 }
 
 const DEFAULTS: ConfigData = {
@@ -121,6 +124,7 @@ const DEFAULTS: ConfigData = {
   claude: { bin: "claude", model: null, max_budget_usd: null, permission_prompts: "ask", args: [], role_args: {}, role_models: {}, role_efforts: {} },
   paths: { runs_dir: ".agentduo/runs" },
   team: TEAM_DEFAULTS,
+  research: RESEARCH_DEFAULTS,
 };
 
 /** Keys from agentduo v1 that kept their meaning under a new name. */
@@ -379,5 +383,6 @@ export function configErrors(cfg: ConfigData): string[] {
     }
   }
   errors.push(...teamConfigErrors(cfg.team));
+  if (cfg.team && typeof cfg.team.levels === "object" && cfg.team.levels) errors.push(...researchConfigErrors(cfg.research, cfg.team.levels));
   return errors;
 }

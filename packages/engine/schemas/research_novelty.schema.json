@@ -1,0 +1,103 @@
+{
+  "title": "A critic's check of novelty",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "verdicts",
+    "sources"
+  ],
+  "properties": {
+    "verdicts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "idea",
+          "verdict",
+          "closest",
+          "duplicate_of",
+          "note"
+        ],
+        "properties": {
+          "idea": {
+            "type": "string",
+            "description": "The idea's id (I…)"
+          },
+          "verdict": {
+            "type": "string",
+            "enum": [
+              "novel",
+              "incremental",
+              "known"
+            ],
+            "description": "known: a work already did it"
+          },
+          "closest": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The closest works you found (S… or your s keys)"
+          },
+          "duplicate_of": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Another idea of the list it duplicates (I…), else null"
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "description": "One verdict for every idea you were given"
+    },
+    "sources": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "key",
+          "ident",
+          "title",
+          "authors",
+          "year"
+        ],
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "Your own key for it: s1, s2… (S… ids are agentduo's: to cite a source the ledger already has, use its id in claims instead of listing it here)"
+          },
+          "ident": {
+            "type": "string",
+            "description": "An arXiv id, a DOI, or a URL: what agentduo looks the work up by"
+          },
+          "title": {
+            "type": "string",
+            "description": "The work's title, exactly as the work gives it"
+          },
+          "authors": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "As the work lists them (may be empty)"
+          },
+          "year": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        }
+      },
+      "description": "Every work you cite that is not in the ledger yet"
+    }
+  }
+}

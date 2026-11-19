@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { ClarificationBroker } from "../../src/clarification/broker.js";
 import { emptyForm, formAnswers, formComplete, formProblems, formSubmission, isAnswered, setWords, toggleOption } from "../../src/clarification/form.js";
 import {
-  answeredEntries, answerable, answerErrors, answersTemplate, answerSummary, answerText, cleanAnswers, clarifiedPairs, clarificationSection, ledgerAnswer, ledgerClose, ledgerOpen,
+  answeredEntries, answerable, answerErrors, dismissable, keptByRun, answersTemplate, answerSummary, answerText, cleanAnswers, clarifiedPairs, clarificationSection, ledgerAnswer, ledgerClose, ledgerOpen,
   MAX_OTHER_CHARS, parseAnswersFile, parseQuestions, pendingEntry, type ClarificationAnswer, type ClarificationEntry, type ClarificationQuestion, type ClarificationRequest,
 } from "../../src/clarification/clarification.js";
 
@@ -335,5 +335,15 @@ describe("ClarificationBroker", () => {
     broker.cancel("b");
     await Promise.all([a, b]);
     expect(log).toEqual(["open a", "open b", "close a defer", "close b cancelled"]);
+  });
+});
+
+describe("which requests a run keeps", () => {
+  it("a research run's, like a team's and the planner's, waits with the run; Claude's in a chat turn does not", () => {
+    expect(keptByRun({ source: "research" })).toBe(true);
+    expect(keptByRun({ source: "team" })).toBe(true);
+    expect(keptByRun({ source: "planner" })).toBe(true);
+    expect(keptByRun({ source: "claude" })).toBe(false);
+    expect(dismissable({ source: "research" })).toBe(false);
   });
 });

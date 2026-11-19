@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { loadSchema, SCHEMA_NAMES, strictProblems, validateOutput } from "../../src/agents/schema.js";
 import { approval, critique, finding, impl, issue, plan, plannerAsk, plannerPlan, plannerQuestion, review } from "../helpers/builders.js";
 import { askException, governance, reportIssue, teamAnswer, teamCheck, teamPm, teamPlan, teamReview, teamTests, teamTriage, teamWork } from "../helpers/team-builders.js";
+import { researchOut } from "../helpers/research-builders.js";
 
 describe("schemas", () => {
   it("are compatible with OpenAI strict structured outputs", () => {
@@ -14,6 +15,10 @@ describe("schemas", () => {
       implementation: impl("completed", ["F1"]), review: review(false, [finding("F1")], [], "a".repeat(40)),
       team_pm: teamPm.brief(), team_plan: teamPlan(), team_work: teamWork(), team_review: teamReview("changes"), team_tests: teamTests(),
       team_check: teamCheck("fail"), team_triage: teamTriage("add_tasks"), team_answer: teamAnswer(),
+      research_advisor: researchOut.advisor.brief(), research_topics: researchOut.topics(), research_survey: researchOut.survey(),
+      research_support: researchOut.support(["C1"]), research_gaps: researchOut.gaps(), research_gap_check: researchOut.gapCheck(["G1"]),
+      research_ideas: researchOut.ideas(), research_novelty: researchOut.novelty(["I1"]), research_ranking: researchOut.ranking(["I1", "I2"]),
+      research_plan: researchOut.plan(), research_critique: researchOut.critique("revise"),
     } as const;
     for (const name of SCHEMA_NAMES) expect(validateOutput(name, samples[name]), name).toEqual([]);
   });
@@ -25,6 +30,14 @@ describe("schemas", () => {
       teamPm.exceptionDecline("X1"), teamPm.ruleQuestion({ exceptionId: "X1" }), teamPm.ruleQuestion({ incidentId: "I1" })];
     for (const turn of turns) expect(validateOutput("team_pm", turn), turn.action.kind).toEqual([]);
     expect(validateOutput("team_pm", { message: null, action: { kind: "brief" } })).not.toEqual([]);
+  });
+
+  it("accept every action of the research advisor's turn, and a ranking's duel", () => {
+    for (const turn of [researchOut.advisor.none(), researchOut.advisor.questions(), researchOut.advisor.brief(), researchOut.advisor.changeBrief(), researchOut.advisor.summary()]) {
+      expect(validateOutput("research_advisor", turn), turn.action.kind).toEqual([]);
+    }
+    expect(validateOutput("research_ranking", researchOut.ranking(["I1", "I2"], { winner: "I2", reason: "simpler" }))).toEqual([]);
+    expect(validateOutput("research_advisor", { message: null, action: { kind: "brief" } })).not.toEqual([]);
   });
 
   describe("rules governance", () => {

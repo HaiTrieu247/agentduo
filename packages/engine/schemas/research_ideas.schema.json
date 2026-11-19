@@ -1,0 +1,123 @@
+{
+  "title": "Ideas",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "ideas",
+    "sources"
+  ],
+  "properties": {
+    "ideas": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "key",
+          "gap",
+          "title",
+          "hypothesis",
+          "prediction",
+          "approach",
+          "nearest",
+          "pitch"
+        ],
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "Your own key: i1, i2…"
+          },
+          "gap": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The open gap it comes from (G…); null only for an idea that answers the brief another way"
+          },
+          "title": {
+            "type": "string"
+          },
+          "hypothesis": {
+            "type": "string",
+            "description": "A hypothesis that an experiment could refute"
+          },
+          "prediction": {
+            "type": "string",
+            "description": "What you expect to see if it holds"
+          },
+          "approach": {
+            "type": "string",
+            "description": "How one would test it, in a few sentences"
+          },
+          "nearest": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "source",
+                "difference"
+              ],
+              "properties": {
+                "source": {
+                  "type": "string",
+                  "description": "S… or your s key"
+                },
+                "difference": {
+                  "type": "string",
+                  "description": "How the idea differs from that work"
+                }
+              }
+            }
+          },
+          "pitch": {
+            "type": "string",
+            "description": "What the user reads when choosing: at most 600 characters"
+          }
+        }
+      }
+    },
+    "sources": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "key",
+          "ident",
+          "title",
+          "authors",
+          "year"
+        ],
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "Your own key for it: s1, s2… (S… ids are agentduo's: to cite a source the ledger already has, use its id in claims instead of listing it here)"
+          },
+          "ident": {
+            "type": "string",
+            "description": "An arXiv id, a DOI, or a URL: what agentduo looks the work up by"
+          },
+          "title": {
+            "type": "string",
+            "description": "The work's title, exactly as the work gives it"
+          },
+          "authors": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "As the work lists them (may be empty)"
+          },
+          "year": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        }
+      },
+      "description": "Every work you cite that is not in the ledger yet"
+    }
+  }
+}

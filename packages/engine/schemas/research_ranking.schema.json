@@ -1,0 +1,91 @@
+{
+  "title": "A critic's ranking",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "order",
+    "scores",
+    "notes",
+    "duel"
+  ],
+  "properties": {
+    "order": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Every idea you were given (I…), best first"
+    },
+    "scores": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "idea",
+          "criterion",
+          "score"
+        ],
+        "properties": {
+          "idea": {
+            "type": "string"
+          },
+          "criterion": {
+            "type": "string",
+            "description": "The brief's criterion (K…)"
+          },
+          "score": {
+            "type": "integer",
+            "description": "1 (poor) to 5 (strong)"
+          }
+        }
+      },
+      "description": "A score for every idea and every criterion"
+    },
+    "notes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "idea",
+          "note"
+        ],
+        "properties": {
+          "idea": {
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          }
+        }
+      },
+      "description": "Why, briefly, for the ideas that need it"
+    },
+    "duel": {
+      "anyOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "winner",
+            "reason"
+          ],
+          "properties": {
+            "winner": {
+              "type": "string",
+              "description": "The idea you prefer (I…)"
+            },
+            "reason": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "When you were asked to judge one pair: your choice; null otherwise"
+    }
+  }
+}

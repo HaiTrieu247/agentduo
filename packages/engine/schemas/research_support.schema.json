@@ -1,0 +1,54 @@
+{
+  "title": "A critic's check of statements",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "verdicts"
+  ],
+  "properties": {
+    "verdicts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "claim",
+          "status",
+          "basis",
+          "note"
+        ],
+        "properties": {
+          "claim": {
+            "type": "string",
+            "description": "The statement's id (C…)"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "supported",
+              "partly",
+              "unsupported"
+            ]
+          },
+          "basis": {
+            "type": "string",
+            "enum": [
+              "full_text",
+              "abstract",
+              "none"
+            ],
+            "description": "What you read: the source's full text, only its abstract, or nothing"
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why, when it is not plainly supported"
+          }
+        }
+      },
+      "description": "One verdict for every statement you were given"
+    }
+  }
+}
