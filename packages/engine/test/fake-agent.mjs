@@ -221,6 +221,13 @@ async function main() {
     emit({ type: "thread.started", thread_id: session });
     emit({ type: "turn.started" });
     activities.forEach((a, i) => {
+      // `web`: a web search, as codex-cli reports one (a research scout's).
+      if (a.web) {
+        const search = { id: `item_${i}`, type: "web_search", query: a.web };
+        emit({ type: "item.started", item: search });
+        emit({ type: "item.completed", item: search });
+        return;
+      }
       const item = { id: `item_${i}`, type: "command_execution", command: `/bin/zsh -lc '${a.command}'`, aggregated_output: "", exit_code: null, status: "in_progress" };
       emit({ type: "item.started", item });
       emit({ type: "item.completed", item: { ...item, exit_code: a.exit ?? 0, status: "completed" } });

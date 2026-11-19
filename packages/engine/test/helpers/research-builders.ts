@@ -7,7 +7,7 @@ export function emptyResearch(over: Partial<ResearchState> = {}): ResearchState 
   return {
     version: 1, kind: "research", id: "20261120-100000Z-q", request: "What is known about X?", phase: "BRIEF", createdAt: AT, updatedAt: AT,
     briefs: [], approvedBrief: null, topics: [], sources: [], claims: [], gaps: [], ideas: [], ideaRounds: 0, rankings: [], duels: [],
-    chosen: null, plans: [], summary: null, decisions: [], members: [], searchable: {}, outcome: null, written: null, messages: [],
+    chosen: null, plans: [], summary: null, decisions: [], members: [], searchable: {}, searchNotes: {}, blocked: null, outcome: null, written: null, messages: [],
     advisorSeen: 0, sessions: {}, clarifications: [], waiting: null,
     usage: { calls: 0, unpricedCalls: 0, costUsd: 0, tokens: 0, workSec: 0, byMember: {} }, budget: null, warnings: [], seq: 0, ...over,
   };

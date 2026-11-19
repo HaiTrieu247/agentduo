@@ -4,7 +4,7 @@
 // a source (a title, an abstract, a quote) is quoted material: the prompts say so.
 import { goesOn, render, type Part, type SessionPrompt } from "../crew/parts.js";
 import type { ResearchMember } from "./config.js";
-import type { Claim, ResearchBrief, ResearchMessage, ResearchState, Source } from "./model.js";
+import type { Claim, ResearchBrief, ResearchMessage, ResearchState, Source, Topic } from "./model.js";
 
 export interface ResearchParts extends SessionPrompt {
   member: ResearchMember;
@@ -125,4 +125,88 @@ export function advisorPrompt(p: ResearchParts & { occasion: AdvisorOccasion; se
       "message is what the user reads (null: nothing); write it in the user's language, plainly.",
     json,
   ], p);
+}
+
+// ------------------------------------------------------------------ the survey
+
+const EVIDENCE_RULES = [
+  "## How to report what you found",
+  "- Give every work you cite that the ledger does not list yet in `sources`, with your own key (s1, s2…), its identifier (an arXiv id, a DOI, " +
+    "or a URL) and its exact title: agentduo looks each one up itself, and a wrong identifier or title is found out. Cite a work the ledger lists by its id (S…).",
+  "- Give each statement in `claims` with your own key (c1, c2…). A reported statement says what its sources say: name them, and quote the source's " +
+    "own words when you can, with where they are. An inference is yours: name the statements it rests on (rests_on).",
+  "- Mark every sentence of your prose with what it rests on: [c1], [s2], [C31], [S12].",
+  "- Cite only works you found or read in this turn, or that the ledger lists. Never cite from memory alone.",
+].join("\n");
+
+export function topicsPrompt(p: ResearchParts & { brief: ResearchBrief; scouts: ResearchMember[]; max: number }): string {
+  const s = p.state;
+  const scoutLine = (m: ResearchMember) => `- ${m.name}, on ${m.backend === "codex" ? "Codex" : "Claude"}${s.searchable[m.name] === "no" ? " (cannot search)" : ""}`;
+  return render([
+    ...frame("topics", p, p.brief),
+    `## The scouts\n${p.scouts.map(scoutLine).join("\n")}`,
+    `## What to do now\nSplit the survey of the brief's question into 1 to ${p.max} topics that together cover it and overlap little. Give each ` +
+      "topic the questions its survey must answer, and a scout (by name); spread the topics over the scouts. A seed the user named belongs to the topic it informs.",
+    json,
+  ], p);
+}
+
+export function surveyPrompt(p: ResearchParts & { brief: ResearchBrief; topic: Topic; fix: Claim[] | null }): string {
+  const s = p.state;
+  const t = p.topic;
+  const fixing = p.fix;
+  const searchTask = p.brief.seeds_only
+    ? "Survey the seeds the brief names: read them and report what they say. Do not search."
+    : "Search the literature for this topic (the web, or a literature service your CLI has), read what you find, and report what it says.";
+  return render([
+    ...frame(fixing ? "fix" : "survey", p, p.brief),
+    sourcesPart(s.sources),
+    `## Your topic: ${t.id} · ${t.title}${t.gap ? ` (a survey again, for gap ${t.gap})` : ""}\nQuestions:\n${t.questions.map((q) => `- ${q}`).join("\n")}`,
+    fixing
+      ? `## Statements to fix\nA critic, or agentduo's own check, found these unsupported:\n${fixing.map((c) => `${claimLine(c)}${c.check.note ? `\n  why: ${c.check.note}` : ""}`).join("\n")}\n` +
+        "Correct each one (a statement with replaces: its id, citing what really supports it) or withdraw it (withdrawn). Report nothing else; " +
+        "summary is the topic's summary as it should now read."
+      : "",
+    EVIDENCE_RULES,
+    `## What to do now\n${fixing ? "Fix the statements above." : searchTask} In \`search\`, say whether you could search and every query you ran. ` +
+      "summary is what the topic's literature says, every sentence marked.",
+    json,
+  ], p);
+}
+
+/** A statement to check, with what it rests on as agentduo holds it: each source's record (quoted) and the agent's quote. */
+function claimToCheck(c: Claim, s: ResearchState): string {
+  const lines = [claimLine(c)];
+  if (c.kind === "reported") {
+    for (const r of c.sources) {
+      const src = s.sources.find((x) => x.id === r.source);
+      if (!src) continue;
+      const rec = src.check.canonical;
+      lines.push(`  ${src.id}: ${src.ident.kind === "url" ? src.ident.value : `${src.ident.kind}:${src.ident.value}`}${rec ? ` — "${rec.title}" (${rec.year ?? "no year"})` : ""}`);
+      if (rec?.abstract) lines.push(`  abstract (quoted): """${rec.abstract}"""`);
+      if (r.quote) lines.push(`  the author's quote${r.inAbstract === true ? " (found in the abstract)" : r.inAbstract === false ? " (not in the abstract)" : ""}: """${r.quote}"""`);
+    }
+  } else {
+    for (const id of c.restsOn) {
+      const other = s.claims.find((x) => x.id === id);
+      if (other) lines.push(`  rests on ${other.id}: ${other.text} [${other.check.status}]`);
+    }
+  }
+  return lines.join("\n");
+}
+
+export function supportPrompt(p: ResearchParts & { brief: ResearchBrief; claims: Claim[] }): string {
+  return render([
+    ...frame("support", p, p.brief),
+    `## Statements to check\n${QUOTED}\n${p.claims.map((c) => claimToCheck(c, p.state)).join("\n")}`,
+    "## What to do now\nFor every statement above: is it supported by what it rests on? supported, partly (true only in part, or stated more " +
+      "strongly than the source), or unsupported. Open the source when you can (its identifier is given) and say full_text; judging from the abstract " +
+      "above alone is abstract; none when you could read neither. An inference is supported when it follows from the statements it rests on. Say why in note when it is not plainly supported.",
+    json,
+  ], p);
+}
+
+/** What was seen of each scout's search, for the advisor to tell the user. */
+export function searchSection(s: ResearchState, scouts: readonly ResearchMember[]): string {
+  return ["## What the scouts could do", ...scouts.map((m) => `- ${m.name}: ${s.searchNotes[m.name] ?? (s.searchable[m.name] === "yes" ? "searched" : "not tried")} (on ${m.backend === "codex" ? "Codex" : "Claude"})`)].join("\n");
 }

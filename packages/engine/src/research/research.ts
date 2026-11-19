@@ -18,15 +18,23 @@ import type { SessionPrompt } from "../crew/parts.js";
 import type { Activity, ClarificationDecider, EventBus, PermissionDecider } from "../events.js";
 import type { Attachment } from "../inputs/attachment-types.js";
 import { AttachmentStore, attachmentFile } from "../inputs/attachments.js";
+import { packageVersion } from "../paths.js";
 import { configLimits, describeLimit, reachedLimits, type BudgetUsage } from "../workflow/budget.js";
 import { attachmentLines } from "../workflow/prompts.js";
+import { researchJobKey, researchJobs, surveyDone, toCheck, toFix, type ResearchJob } from "./board.js";
+import { addClaims, recheckClaims, rewriteMarkers } from "./claims.js";
 import { researchMembers, researchProfile, type ResearchMember } from "./config.js";
-import { checkTable } from "./dossier.js";
+import { checkTable, renderDossier } from "./dossier.js";
 import { researchIdentities, researchIdentityDirs, type ResearchIdentities } from "./identity.js";
-import type { ResearchBrief, ResearchPhase, ResearchState, ResearchWaiting } from "./model.js";
-import { advisorActions, advisorPrompt, briefSection, type AdvisorOccasion, type ResearchParts } from "./prompts.js";
-import { latestBrief, nextSeq, nowIso, ResearchStore } from "./state.js";
-import { advisorProblems, toQuestions, type AdvisorOut, type BriefOut, type RawQuestion } from "./turns.js";
+import type { Cli, ResearchBrief, ResearchPhase, ResearchState, ResearchWaiting, Topic } from "./model.js";
+import {
+  advisorActions, advisorPrompt, briefSection, searchSection, supportPrompt, surveyPrompt, topicsPrompt, type AdvisorOccasion, type ResearchParts,
+} from "./prompts.js";
+import { addSources, resolveSources } from "./sources.js";
+import { approvedBrief, latestBrief, nextSeq, nowIso, ResearchStore } from "./state.js";
+import {
+  advisorProblems, supportProblems, surveyProblems, topicsProblems, toQuestions, type AdvisorOut, type BriefOut, type RawQuestion, type SupportOut, type SurveyOut, type TopicsOut,
+} from "./turns.js";
 
 export type ResearchOutcome = "done" | "waiting" | "stopped" | "aborted" | "error";
 
@@ -47,14 +55,14 @@ export interface ResearchRunOptions {
   sleep?: (ms: number) => Promise<void>;
 }
 
-type Job = { kind: "advisor"; occasion: AdvisorOccasion };
+type Job = { kind: "advisor"; occasion: AdvisorOccasion } | ResearchJob;
 
 const APPROVE = "approve";
 const CHANGE = "change";
 /** What a message of files alone says. */
 const FILES_ALONE = "Look at the attached file(s).";
 
-const jobKey = (job: Job): string => `${job.kind}:${"member" in job ? String(job.member) : ""}:${"unit" in job ? String(job.unit) : ""}`;
+const jobKey = (job: Job): string => (job.kind === "advisor" ? "advisor::" : researchJobKey(job));
 
 const RESEARCH_FILES = "The user attached these files to their messages to the team. agentduo keeps a copy of each at the path given, outside " +
   "your folder. The images your CLI can take are also attached to this message as images; read any other file (text, PDF…) at its path. If you " +
@@ -129,6 +137,10 @@ export class ResearchRun {
     return this.o.state;
   }
 
+  get store(): ResearchStore {
+    return this.o.store;
+  }
+
   get id(): string {
     return this.state.id;
   }
@@ -180,6 +192,13 @@ export class ResearchRun {
 
   async run(): Promise<ResearchOutcome> {
     this.prepareIdentities();
+    // A run that stopped because no scout could search tries again: something may have changed outside it.
+    if (this.state.blocked?.reason === "search") {
+      this.state.blocked = null;
+      for (const [name, v] of Object.entries(this.state.searchable)) if (v === "no") delete this.state.searchable[name];
+      this.state.searchNotes = {};
+      this.save();
+    }
     this.o.bus.emit({
       type: "research.started", runId: this.id, request: this.state.request, runDir: this.o.store.dir,
       members: this.members.map((m) => ({ name: m.name, role: m.role, backend: m.backend })),
@@ -201,6 +220,10 @@ export class ResearchRun {
         if (!this.loop.running.size) {
           if (this.budgetReached) {
             this.o.bus.emit({ type: "warning", text: `The research run stopped: ${this.budgetReached}. /resume goes on${this.state.budget && reachedLimits(this.state.budget, this.used()).length ? " (and raises the limit)" : ""}.` });
+            return this.finish("waiting");
+          }
+          if (this.state.blocked?.told) {
+            this.o.bus.emit({ type: "warning", text: "The research run stopped: no scout could search the web. /resume tries again." });
             return this.finish("waiting");
           }
           if (!this.interactive || this.approvals.allDeferred(this.state.waiting ? [this.state.waiting.requestId] : [])) return this.finish("waiting");
@@ -263,7 +286,39 @@ export class ResearchRun {
     const s = this.state;
     const b = latestBrief(s);
     if (b && !b.declined && b.version !== s.approvedBrief && !s.waiting && !this.loop.busy.has(this.advisor.name)) return this.ask("brief");
+    if (s.approvedBrief === null) return false;
+    // A statement whose pointers agentduo's own check refutes (a source that does not exist, another work) is unsupported
+    // without a critic: its author gets its turn to fix it.
+    let refuted = false;
+    for (const c of s.claims) {
+      if (c.withdrawn || c.check.status !== "unchecked" || !c.mechanical.length || !c.sources.every((r) => s.sources.find((x) => x.id === r.source)?.check.at != null)) continue;
+      c.check = { status: "unsupported", basis: "none", by: "agentduo", sameCli: false, note: c.mechanical.join("; ") };
+      refuted = true;
+    }
+    if (refuted) {
+      this.save();
+      this.ledger();
+      return true;
+    }
+    const brief = approvedBrief(s)!;
+    const scouts = this.members.filter((m) => m.role === "scout");
+    if (!s.blocked && !brief.seeds_only && s.topics.some((t) => t.status === "open") && scouts.every((m) => s.searchable[m.name] === "no")) {
+      s.blocked = { reason: "search", told: false };
+      this.save();
+      return true;
+    }
+    if (s.phase === "SURVEY" && surveyDone(s) && !this.loop.running.size) {
+      this.refreshDossier();
+      this.setPhase("GAPS");
+      this.save();
+      return true;
+    }
     return false;
+  }
+
+  /** The dossier as it stands, in the run's folder. */
+  private refreshDossier(): void {
+    this.o.store.writeDossier(renderDossier(this.state, { shortlist: this.o.cfg.research.limits.shortlist }));
   }
 
   // ------------------------------------------------------------------ approvals and questions
@@ -432,6 +487,7 @@ export class ResearchRun {
     const s = this.state;
     if (s.phase === "ABORTED" || s.phase === "DONE") return null;
     if (s.messages.length > s.advisorSeen && s.messages.at(-1)!.from === "user") return { kind: "conversation" };
+    if (s.blocked?.reason === "search" && !s.blocked.told) return { kind: "search" };
     return null;
   }
 
@@ -441,6 +497,26 @@ export class ResearchRun {
     if (!this.loop.busy.has(this.advisor.name)) {
       const occasion = this.advisorOccasion();
       if (occasion) this.loop.start({ kind: "advisor", occasion }, () => this.advisorTurn(occasion));
+    }
+    if (this.state.blocked) return;
+    // The advisor's turns and agentduo's own lookups do not count against max_parallel.
+    const agents = () => [...this.loop.running.keys()].filter((k) => !/^(advisor|resolve):/.test(k)).length;
+    const jobs = researchJobs(this.state, { members: this.members, busy: this.loop.busy, running: new Set(this.loop.running.keys()) });
+    for (const job of jobs) {
+      if (this.loop.failuresOf(jobKey(job)) >= 2) continue;
+      if (job.kind !== "resolve" && agents() >= this.o.cfg.research.max_parallel) continue;
+      if ("member" in job && this.loop.busy.has(job.member)) continue;
+      this.loop.start(job, () => this.execute(job));
+    }
+  }
+
+  private execute(job: ResearchJob): Promise<void> {
+    switch (job.kind) {
+      case "topics": return this.topicsTurn();
+      case "survey": return this.surveyTurn(job.member, job.unit, false);
+      case "fix": return this.surveyTurn(job.member, job.unit, true);
+      case "support": return this.supportTurn(job.member, job.unit);
+      case "resolve": return this.resolveRun();
     }
   }
 
@@ -505,9 +581,11 @@ export class ResearchRun {
     const seen = s.advisorSeen;
     const now = s.messages.length;
     const actions = advisorActions(s, occasion);
+    const extra = occasion.kind === "search" ? searchSection(s, this.members.filter((m) => m.role === "scout")) : "";
     const out = await this.call<AdvisorOut>(a, "advisor", "research_advisor", (session) => advisorPrompt({
-      ...this.parts(a), ...session, occasion, seenMessages: session.identity ? 0 : seen, status: this.status(), extra: "",
+      ...this.parts(a), ...session, occasion, seenMessages: session.identity ? 0 : seen, status: this.status(), extra,
     }), { unit: null, check: (d) => advisorProblems(d, actions, s) });
+    if (occasion.kind === "search" && s.blocked) s.blocked.told = true;
     s.advisorSeen = Math.max(s.advisorSeen, now);
     if (out.message?.trim()) {
       const seq = nextSeq(s);
@@ -531,5 +609,128 @@ export class ResearchRun {
     const b: ResearchBrief = { version: s.briefs.length + 1, ...structuredClone(out), title: out.title.trim(), question: out.question.trim() };
     s.briefs.push(b);
     this.o.bus.emit({ type: "research.document", runId: this.id, kind: "brief", title: `Brief v${b.version}: ${b.title}`, text: briefSection(b, "Brief") });
+  }
+
+  // ------------------------------------------------------------------ the survey
+
+  private topic(id: string): Topic {
+    const t = this.state.topics.find((x) => x.id === id);
+    if (!t) throw new Error(`no topic '${id}' in this run`);
+    return t;
+  }
+
+  private cliOf(name: string): Cli {
+    return this.members.find((m) => m.name === name)?.backend ?? "claude";
+  }
+
+  /** A scout for a topic its scout cannot search: one that searched, else one not tried yet, the least loaded first; null: none. */
+  private otherScout(except: string): string | null {
+    const s = this.state;
+    const scouts = this.members.filter((m) => m.role === "scout" && m.name !== except && s.searchable[m.name] !== "no");
+    const load = (name: string) => s.topics.filter((t) => t.status === "open" && t.scout === name).length;
+    scouts.sort((a, b) => Number(s.searchable[b.name] === "yes") - Number(s.searchable[a.name] === "yes") || load(a.name) - load(b.name));
+    return scouts[0]?.name ?? null;
+  }
+
+  private async topicsTurn(): Promise<void> {
+    const s = this.state;
+    const pi = this.members.find((m) => m.role === "pi")!;
+    const scouts = this.members.filter((m) => m.role === "scout");
+    const brief = approvedBrief(s)!;
+    const max = this.o.cfg.research.limits.max_topics;
+    const out = await this.call<TopicsOut>(pi, "topics", "research_topics", (session) => topicsPrompt({ ...this.parts(pi), ...session, brief, scouts, max }), {
+      unit: null, check: (d) => topicsProblems(d, scouts.map((m) => m.name), max),
+    });
+    if (s.topics.length || s.approvedBrief !== brief.version) return;
+    s.topics = out.topics.map((x, i) => ({
+      id: `T${i + 1}`, title: x.title.trim(), questions: x.questions.filter((q) => q.trim()), scout: x.scout, gap: null, status: "open", summary: null, queries: [],
+    }));
+    for (const t of s.topics) if (s.searchable[t.scout] === "no") t.scout = this.otherScout(t.scout) ?? t.scout;
+    this.save();
+  }
+
+  /**
+   * A scout's survey of a topic, or its turn to fix the topic's unsupported statements (`fix`). A survey that did not search
+   * (when the brief asks for a search) is not taken: the scout cannot search, and its topic goes to one that can.
+   */
+  private async surveyTurn(name: string, unit: string, fix: boolean): Promise<void> {
+    const s = this.state;
+    const m = this.member(name);
+    const t = this.topic(unit);
+    const brief = approvedBrief(s)!;
+    const fixing = fix ? toFix(s, t) : null;
+    const fixIds = fixing?.map((c) => c.id) ?? null;
+    const web: Array<{ status: string; label: string; web: boolean }> = [];
+    const out = await this.call<SurveyOut>(m, fix ? "fix" : "survey", "research_survey", (session) => surveyPrompt({ ...this.parts(m), ...session, brief, topic: t, fix: fixing }), {
+      unit: t.id, check: (d) => surveyProblems(d, s, fixIds), onActivity: (a) => web.push({ status: a.status, label: a.label, web: !!a.web }),
+    });
+    if (s.approvedBrief !== brief.version || t.scout !== m.name || (!fix && t.status !== "open")) return;
+    if (!fix && !brief.seeds_only) {
+      const searched = web.some((a) => a.web && a.status === "ok") || (!!out.search.tool && web.some((a) => a.status === "ok" && a.label.includes(out.search.tool!)));
+      if (!searched) {
+        const note = web.some((a) => a.web && a.status === "denied") ? "its web tools were denied" : "it ran no web search";
+        s.searchable[m.name] = "no";
+        s.searchNotes[m.name] = note;
+        this.o.bus.emit({ type: "warning", text: `${m.name} could not search (${note}): its survey of ${t.id} is not used.` });
+        for (const x of s.topics) if (x.status === "open" && x.scout === m.name) x.scout = this.otherScout(m.name) ?? x.scout;
+        this.save();
+        return;
+      }
+      s.searchable[m.name] = "yes";
+    }
+    const { map: sourceMap } = addSources(s.sources, out.sources, m.name);
+    const { map: claimMap } = addClaims(s.claims, out.claims.map(({ replaces: _r, ...c }) => c), { by: m.name, in: `survey:${t.id}`, sourceMap, sources: s.sources });
+    if (fixing) {
+      const replaced = new Set([...out.withdrawn, ...out.claims.flatMap((c) => (c.replaces ? [c.replaces] : []))]);
+      for (const c of fixing) {
+        c.fixTurn = true;
+        if (replaced.has(c.id)) c.withdrawn = true;
+      }
+      recheckClaims(s.claims, s.sources);
+    } else {
+      t.status = "surveyed";
+      t.queries = out.search.queries;
+    }
+    t.summary = rewriteMarkers(out.summary.trim(), { ...sourceMap, ...claimMap });
+    this.save();
+    this.ledger();
+  }
+
+  /** A critic's check of a topic's statements against what they rest on. */
+  private async supportTurn(name: string, unit: string): Promise<void> {
+    const s = this.state;
+    const m = this.member(name);
+    const t = this.topic(unit);
+    const brief = approvedBrief(s)!;
+    const claims = toCheck(s, t);
+    if (!claims.length) return;
+    const ids = claims.map((c) => c.id);
+    const out = await this.call<SupportOut>(m, "support", "research_support", (session) => supportPrompt({ ...this.parts(m), ...session, brief, claims }), {
+      unit: t.id, purpose: "check", check: (d) => supportProblems(d, ids),
+    });
+    for (const v of out.verdicts) {
+      const c = s.claims.find((x) => x.id === v.claim);
+      if (!c || c.check.status !== "unchecked") continue;
+      c.check = { status: v.status, basis: v.basis, by: m.name, sameCli: this.cliOf(c.by) === m.backend, note: v.note?.trim() || null };
+    }
+    this.save();
+    this.ledger();
+  }
+
+  /** agentduo's own lookup of every source nobody looked up (and, before the dossier, of the unchecked ones again). */
+  private async resolveRun(retry = false): Promise<void> {
+    const s = this.state;
+    const src = this.o.cfg.research.sources;
+    const r = await resolveSources(s.sources, {
+      fetch: this.o.fetch ?? fetch, resolvers: src.resolvers, openalexKey: src.openalex_key_env ? this.env[src.openalex_key_env] ?? null : null,
+      userAgent: `agentduo/${packageVersion()}`, signal: this.loop.signal, retry, ...(this.o.sleep ? { sleep: this.o.sleep } : {}),
+    }).catch((e) => {
+      if (this.loop.signal.aborted) throw new Interrupted();
+      throw e;
+    });
+    recheckClaims(s.claims, s.sources);
+    for (const w of r.warnings) this.o.bus.emit({ type: "warning", text: `Looking sources up: ${w}` });
+    this.save();
+    this.ledger();
   }
 }

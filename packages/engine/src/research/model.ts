@@ -309,6 +309,10 @@ export interface ResearchState {
   /** Who played which role, on which CLI and model, for the dossier. */
   members: MemberInfo[];
   searchable: Record<string, Searchable>;
+  /** Why a member cannot search, as seen in its turn ("its web tools were denied"). */
+  searchNotes: Record<string, string>;
+  /** The run cannot go on until something changes outside it: no scout can search (the advisor told the user when `told`). */
+  blocked: { reason: "search"; told: boolean } | null;
   outcome: "planned" | "no_idea" | null;
   /** Where the dossier went: its folder (relative to the workspace) and each file with its digest at writing. */
   written: { dir: string; files: Array<{ path: string; digest: string }>; at: string } | null;

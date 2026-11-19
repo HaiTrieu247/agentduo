@@ -16,7 +16,7 @@ export function newResearchState(id: string, request: string): ResearchState {
   return {
     version: RESEARCH_STATE_VERSION, kind: "research", id, request, phase: "BRIEF", createdAt: at, updatedAt: at,
     briefs: [], approvedBrief: null, topics: [], sources: [], claims: [], gaps: [], ideas: [], ideaRounds: 0, rankings: [], duels: [], chosen: null,
-    plans: [], summary: null, decisions: [], members: [], searchable: {}, outcome: null, written: null,
+    plans: [], summary: null, decisions: [], members: [], searchable: {}, searchNotes: {}, blocked: null, outcome: null, written: null,
     messages: [{ seq: 1, at, from: "user", text: request }], advisorSeen: 0, sessions: {}, clarifications: [], waiting: null,
     usage: { calls: 0, unpricedCalls: 0, costUsd: 0, tokens: 0, workSec: 0, byMember: {} }, budget: null, warnings: [], seq: 1,
   };
