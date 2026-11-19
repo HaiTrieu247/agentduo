@@ -174,6 +174,10 @@ export class ClaudeParser implements StreamParser {
         return { id, kind: "submit", label: "submitting result", status: "running" };
       case "TodoWrite":
         return { id, kind: "other", label: "update todos", status: "running" };
+      case "WebSearch":
+        return { id, kind: "search", label: `WebSearch  ${firstLine(String(input.query ?? ""), 80)}`, status: "running", web: true };
+      case "WebFetch":
+        return { id, kind: "read", label: `WebFetch  ${firstLine(String(input.url ?? ""), 120)}`, status: "running", web: true };
       default:
         return { id, kind: "other", label: String(block.name ?? "tool"), status: "running" };
     }

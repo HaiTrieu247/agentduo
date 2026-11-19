@@ -40,6 +40,16 @@ describe("CodexParser", () => {
     expect(p.error).toBe("boom");
   });
 
+  it("marks a web search as the web's", () => {
+    const p = new CodexParser();
+    const events = feedAll(p, [
+      JSON.stringify({ type: "item.started", item: { id: "s", type: "web_search", query: "position bias" } }),
+      JSON.stringify({ type: "item.completed", item: { id: "s", type: "web_search", query: "position bias" } }),
+    ]);
+    expect(summary(events)).toEqual(["search:running:search  position bias", "search:ok:search  position bias"]);
+    expect(events.every((e) => e.type === "activity" && e.activity.web)).toBe(true);
+  });
+
   it("unwraps shell wrappers", () => {
     expect(unwrapShell("/bin/zsh -lc 'cat a.txt'")).toBe("cat a.txt");
     expect(unwrapShell("/bin/zsh -lc ls")).toBe("ls");
@@ -169,6 +179,25 @@ describe("ClaudeParser", () => {
     const boundary = JSON.stringify({ type: "system", subtype: "compact_boundary", session_id: "s1", compact_metadata: { trigger: "auto", pre_tokens: 221989 } });
     expect(p.feed(boundary)).toEqual([{ type: "compacted" }]);
     expect(p.feed(JSON.stringify({ type: "system", subtype: "status", status: "compacting" }))).toEqual([]);
+  });
+
+  it("marks a web search and a page fetch as the web's, and names an MCP tool as Claude does", () => {
+    const p = new ClaudeParser("/repo");
+    const events = feedAll(p, [
+      JSON.stringify({ type: "assistant", uuid: "a", message: { id: "m", content: [
+        { type: "tool_use", id: "w1", name: "WebSearch", input: { query: "position bias llm judge\nmore" } },
+        { type: "tool_use", id: "w2", name: "WebFetch", input: { url: "https://arxiv.org/abs/2502.18864", prompt: "summarise" } },
+        { type: "tool_use", id: "m1", name: "mcp__papers__search", input: { q: "x" } },
+      ] } }),
+      JSON.stringify({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "w1", content: "results" }] } }),
+      JSON.stringify({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "w2", is_error: true,
+        content: "Claude requested permissions to use WebFetch, but you haven't granted it yet." }] } }),
+    ]);
+    expect(summary(events)).toEqual([
+      "search:running:WebSearch  position bias llm judge", "read:running:WebFetch  https://arxiv.org/abs/2502.18864", "other:running:mcp__papers__search",
+      "search:ok:WebSearch  position bias llm judge", "read:denied:WebFetch  https://arxiv.org/abs/2502.18864",
+    ]);
+    expect(events.filter((e) => e.type === "activity" && e.activity.web).length).toBe(4);
   });
 
   it("shows repo-relative paths through symlinks and ignores the trailing newline when counting lines", () => {

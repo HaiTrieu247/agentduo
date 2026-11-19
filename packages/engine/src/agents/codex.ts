@@ -152,7 +152,7 @@ export class CodexParser implements StreamParser {
         return { id, kind: "edit", label: `edit  ${firstLine(changes)}`, status: !completed ? "running" : failed ? "error" : "ok" };
       }
       case "web_search":
-        return { id, kind: "search", label: `search  ${firstLine(String(item.query ?? ""))}`, status: completed ? "ok" : "running" };
+        return { id, kind: "search", label: `search  ${firstLine(String(item.query ?? ""))}`, status: completed ? "ok" : "running", web: true };
       case "mcp_tool_call":
         return { id, kind: "other", label: `${String(item.server ?? "mcp")}.${String(item.tool ?? "tool")}`, status: !completed ? "running" : failed ? "error" : "ok" };
       case "todo_list":

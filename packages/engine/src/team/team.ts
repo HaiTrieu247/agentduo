@@ -13,7 +13,7 @@ import {
 import { configFromSaved, type ConfigData } from "../config/config.js";
 import { Approvals } from "../crew/approvals.js";
 import { Interrupted, JobLoop } from "../crew/loop.js";
-import { implementerPermissionArgs } from "../config/settings.js";
+import { callMember, type CrewHost } from "../crew/member-call.js";
 import type { ClarificationDecider, EventBus, PermissionDecider } from "../events.js";
 import type { Git } from "../git/git.js";
 import { prepareRunGit, RunGitError } from "../git/run-git.js";
@@ -1016,15 +1016,6 @@ export class TeamRun {
   private async call<T>(m: Member, kind: string, schemaName: SchemaName, build: (session: SessionPrompt) => string,
     o: { task: string | null; cwd: string; check?: (data: T) => string[]; work?: WorkRef | null; purpose?: SessionPurpose }): Promise<T> {
     const s = this.state;
-    const backend = this.runner.backends[m.backend];
-    const keep = backend.keepsSessions(undefined, m.args);
-    // A member's session holds one task (its work, its fixes, its tests and checks, a review of it) or, for a turn of no
-    // task, the member's own thread (the PM's conversation, the techlead's plan): never another task's history.
-    const key = sessionKey(m, o.task, o.purpose ?? null);
-    const session = s.sessions[key];
-    const continued = keep && session && session.backend === m.backend ? session : null;
-    // A session the CLI compacted holds a summary of its earlier turns: it goes on, given the whole prompt again.
-    const whole = !!continued?.compacted;
     // A techlead reads the PM's notes for its group (and those for every techlead): all of them in a fresh session,
     // the ones its session has not read yet in one that goes on (an older run counted them per member).
     const leadNotes = (from: number) => {
@@ -1032,39 +1023,9 @@ export class TeamRun {
       return read.length ? `\n\n## Notes from the PM\n${read.map((n) => `- ${n.text}`).join("\n")}` : "";
     };
     const notesSeen = s.leadNotes.length;
-    // The user's files: every one for a fresh session, the ones it was not given for a session that goes on.
-    const files = this.files();
-    const given = new Set(continued && !whole ? continued.files ?? [] : []);
-    const unseen = files.filter((a) => !given.has(a.id));
-    const locate = (a: Attachment) => attachmentFile(this.o.store.runsDir, a);
-    const listed = (list: Attachment[], next: boolean) => {
-      const text = filesSection(list, locate, next);
-      return text ? `\n\n${text}` : "";
-    };
     // The team's rules as RULES.md holds them now, read for this call: the full prompt, the continued one and the fresh
     // session a failed resume falls back to are all built from this one reading (the prompts take them from `parts`).
     const rules = this.rulesStore().rules();
-    this.promptRules = rules;
-    let full: string;
-    let resume: { id: string; prompt: string; attachments: Attachment[] } | undefined;
-    // What the whole prompt gives, part by part: what a session holds after this turn, whichever prompt it got.
-    const view: SessionView = {};
-    try {
-      full = build({ identity: memberIdentity(this.identities!, m), view }) + leadNotes(0) + listed(files, false);
-      resume = continued
-        ? {
-          id: continued.id, attachments: unseen,
-          prompt: whole ? full : build({ identity: null, since: continued.seen ?? null }) + leadNotes(continued.notes ?? s.leadNotesSeen[m.name] ?? 0) + listed(unseen, true),
-        }
-        : undefined;
-    } finally {
-      this.promptRules = null;
-    }
-    // Claude's permission mode as you set it (/mode, Shift+Tab, --accept-edits) holds for its members as for the
-    // implementer and the chat; a member's own args come after it and win.
-    const profile = memberProfile(m);
-    if (m.backend === "claude") profile.args = [...implementerPermissionArgs(this.o.cfg.claude), ...profile.args];
-    const callId = `${String(nextSeq(s)).padStart(3, "0")}-${kind}-${m.name}${o.task ? `-${o.task}` : ""}`;
     // What the call is about: a request for an exception made in it covers exactly this work, and no other.
     const work = o.work !== undefined ? o.work : o.task ? { task: o.task } : null;
     // A result that asks for an exception (and will be held) is not a result: the ordinary checks of what completes the work do not apply to it.
@@ -1072,47 +1033,42 @@ export class TeamRun {
       const asked = this.exceptionVerdict(m, work, data, rules);
       return asked.holds ? [] : [...(o.check?.(data) ?? []), ...asked.problems];
     };
-    const res = await this.runner.call({
-      member: { name: m.name, task: o.task, backend: m.backend, profile, cwd: o.cwd },
-      prompt: full, schemaName, logPrefix: callId,
-      check: check as (data: unknown) => string[], signal: this.loop.signal, session: { keep, ...(resume ? { resume } : {}) },
-      budget: this.callBudget(), attachments: files,
-    });
-    s.usage.calls += res.calls;
-    s.usage.unpricedCalls += res.unpricedCalls;
-    s.usage.costUsd += res.costUsd ?? 0;
-    s.usage.tokens += res.tokens ?? 0;
-    s.usage.workSec += Math.max(0, res.durationSec - res.waitedSec);
-    const by = (s.usage.byMember[m.name] ??= { calls: 0, costUsd: 0, tokens: 0 });
-    by.calls += res.calls;
-    by.costUsd += res.costUsd ?? 0;
-    by.tokens += res.tokens ?? 0;
-    if (res.interrupted) throw new Interrupted();
-    if (res.budgetStop) {
-      this.budgetReached = res.budgetStop;
-      this.save();
-      throw new Interrupted();
+    // A member's session holds one task (its work, its fixes, its tests and checks, a review of it) or, for a turn of no
+    // task, the member's own thread (the PM's conversation, the techlead's plan): never another task's history.
+    this.promptRules = rules;
+    let data: T;
+    let callId: string;
+    try {
+      ({ data, callId } = await callMember<T>(this.crewHost(), {
+        member: { name: m.name, backend: m.backend, profile: memberProfile(m) }, kind, schemaName, task: o.task, sessionKey: sessionKey(m, o.task, o.purpose ?? null),
+        cwd: o.cwd, identity: memberIdentity(this.identities!, m), build, check,
+        extra: {
+          full: () => leadNotes(0),
+          continued: (session) => leadNotes(session.notes ?? s.leadNotesSeen[m.name] ?? 0),
+          record: () => (m.kind === "lead" ? { notes: notesSeen } : {}),
+        },
+      }));
+    } finally {
+      this.promptRules = null;
     }
-    if (!res.ok) {
-      this.save();
-      throw new Error(res.error ?? "the call failed");
-    }
-    if (keep && res.sessionId) {
-      // A session that went on still holds what its earlier turns were given that this prompt has no part for; a fresh one
-      // (a new session, or the one a lost resume fell back to) and one given the whole prompt hold this prompt's parts only.
-      // One the CLI compacted in this turn holds a summary of them: its next call gives it the whole prompt.
-      const seen = res.resumed && continued && !whole ? { ...(continued.seen ?? {}), ...view } : view;
-      s.sessions[key] = {
-        backend: m.backend, id: res.sessionId, ...(files.length ? { files: files.map((a) => a.id) } : {}), ...(m.kind === "lead" ? { notes: notesSeen } : {}), seen,
-        ...(res.compacted ? { compacted: true } : {}),
-      };
-    }
-    const report = (res.data as { governance?: GovernanceReport | null }).governance ?? null;
+    const report = (data as { governance?: GovernanceReport | null }).governance ?? null;
     this.noteIssues(m, o.task, callId, report, rules);
     // A result that asks for an exception does not complete the work: the request is saved, and the work waits for the decision.
     this.holdForException(m, work, report, rules);
     this.save();
-    return res.data as T;
+    return data;
+  }
+
+  /** What a member call borrows of the run. */
+  private crewHost(): CrewHost {
+    return {
+      runner: this.runner, cfg: this.o.cfg, state: this.state, files: () => this.files(),
+      filesText: (list, continued) => filesSection(list, (a) => attachmentFile(this.o.store.runsDir, a), continued),
+      signal: this.loop.signal, budget: this.callBudget(), save: () => this.save(),
+      budgetReached: (reason) => {
+        this.budgetReached = reason;
+      },
+    };
   }
 
   /**

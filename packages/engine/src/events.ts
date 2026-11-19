@@ -1,6 +1,8 @@
 import { EventEmitter } from "node:events";
 import type { ClarificationAnswer, ClarificationRequest, ClarificationResponse, ClarificationStatus } from "./clarification/clarification.js";
 import type { ProfileName } from "./config/config.js";
+import type { CheckTable } from "./research/dossier.js";
+import type { ResearchPhase, ResearchRole } from "./research/model.js";
 import type { TeamMemberView, TeamPhase, TeamTaskView } from "./team/model.js";
 
 export type Phase =
@@ -20,6 +22,15 @@ export interface Activity {
   exitCode?: number;
   added?: number;
   removed?: number;
+  /** A search of the web or a fetch of a page (Claude's WebSearch and WebFetch, Codex's web search). */
+  web?: true;
+}
+
+/** A member of a research run as the screens show it. */
+export interface ResearchMemberView {
+  name: string;
+  role: ResearchRole;
+  backend: "codex" | "claude";
 }
 
 /** What one party handed to another at the end of a step (relayed by the orchestrator). */
@@ -206,6 +217,22 @@ export type DuoEvent =
   | { type: "team.usage"; member: string; agent: Party; costUsd?: number; tokens?: number }
   | { type: "team.model"; member: string; model: string }
   | { type: "team.retry"; member: string; agent: Party; attempt: number; max: number; reason: string }
+  /** A research run (packages/engine/src/research): its members, phases, what the advisor tells the user, its ledgers, and how it ended. */
+  | { type: "research.started"; runId: string; request: string; runDir: string; members: ResearchMemberView[] }
+  | { type: "research.phase"; runId: string; phase: ResearchPhase }
+  | { type: "research.member"; member: string; state: "idle" | "busy"; job: string | null; unit: string | null }
+  /** What the advisor says to the user (the only agent the user hears from), or the user's message to the advisor. */
+  | { type: "research.message"; runId: string; from: "advisor" | "user"; text: string; seq: number }
+  /** Something the advisor shows beside its message: the brief, the ranked ideas, the dossier's summary. */
+  | { type: "research.document"; runId: string; kind: "brief" | "ideas" | "dossier"; title: string; text: string }
+  /** The ledgers' counts, after a change: what was checked so far. */
+  | { type: "research.ledger"; runId: string; counts: CheckTable }
+  | { type: "research.finished"; runId: string; phase: ResearchPhase; outcome: "done" | "waiting" | "stopped" | "aborted" | "error"; summary: string | null; dossier: string | null }
+  /** A research member's call: what it does, its usage so far, its model, its retries. */
+  | { type: "research.activity"; member: string; unit: string | null; agent: Party; activity: Activity }
+  | { type: "research.usage"; member: string; agent: Party; costUsd?: number; tokens?: number }
+  | { type: "research.model"; member: string; model: string }
+  | { type: "research.retry"; member: string; agent: Party; attempt: number; max: number; reason: string }
   | { type: "gate.started"; name: string; command: string }
   | { type: "gate.completed"; name: string; command: string; passed: boolean; exitCode: number | null }
   | { type: "message"; message: Message }

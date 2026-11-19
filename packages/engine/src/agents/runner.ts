@@ -58,6 +58,10 @@ export interface MemberCall {
   profile: CallProfile;
   /** Where the CLI runs: the member's copy of the workspace. */
   cwd: string;
+  /** The crew whose events the call goes to: a team's (default) or a research run's. */
+  crew?: "team" | "research";
+  /** Every activity of the call, as the screens get it: what the run itself needs to see of a turn (a search). */
+  onActivity?: (activity: Activity) => void;
 }
 
 export interface MemberStructuredCall extends StructuredBase {
@@ -412,10 +416,24 @@ export class AgentRunner {
       };
     }
     if (o.member) {
-      const { name: member, task } = o.member;
+      const { name: member, task, onActivity } = o.member;
+      if (o.member.crew === "research") {
+        return {
+          context: { member },
+          activity: (activity) => {
+            onActivity?.(activity);
+            this.bus.emit({ type: "research.activity", member, unit: task, agent, activity });
+          },
+          usage: (costUsd, tokens) => this.bus.emit({ type: "research.usage", member, agent, costUsd, tokens }),
+          model: (model) => this.bus.emit({ type: "research.model", member, model }),
+        };
+      }
       return {
         context: { member },
-        activity: (activity) => this.bus.emit({ type: "team.activity", member, task, agent, activity }),
+        activity: (activity) => {
+          onActivity?.(activity);
+          this.bus.emit({ type: "team.activity", member, task, agent, activity });
+        },
         usage: (costUsd, tokens) => this.bus.emit({ type: "team.usage", member, agent, costUsd, tokens }),
         model: (model) => this.bus.emit({ type: "team.model", member, model }),
       };
@@ -498,7 +516,7 @@ export class AgentRunner {
           : `the earlier session could not be continued (${lastError ?? "no answer"}); starting a new one`;
       }
       if (attempt > 1 && o.mode !== "text") {
-        if (member) this.bus.emit({ type: "team.retry", member: member.name, agent, attempt, max: attemptsAllowed, reason: lastError ?? "" });
+        if (member) this.bus.emit({ type: member.crew === "research" ? "research.retry" : "team.retry", member: member.name, agent, attempt, max: attemptsAllowed, reason: lastError ?? "" });
         else this.bus.emit({ type: "agent.retry", role: o.role!, agent, attempt, max: attemptsAllowed, reason: lastError ?? "" });
       }
       const stem = join(this.logDir, `${prefix}.a${attempt}`);
