@@ -229,6 +229,8 @@ export interface Critique {
 export interface IdeaPlan {
   idea: string;
   versions: PlanBody[];
+  /** The PI's answers to the critique each version follows (by version, from 1); absent in a plan of no revision. */
+  answers?: Array<Array<{ issue: string; answer: string }>>;
   critiques: Critique[];
   status: "drafting" | "frozen" | "contested";
   frozen: { version: number; at: string; digest: string } | null;
@@ -304,6 +306,8 @@ export interface ResearchState {
   proposals: string[];
   /** The advisor introduced the ranked ideas to the user. */
   ideasIntroduced: boolean;
+  /** Before the dossier, agentduo looked up once more every source it could not check. */
+  sourcesRetried: boolean;
   rankings: Ranking[];
   duels: Duel[];
   /** The ideas the user chose (null: not yet; empty: none). */

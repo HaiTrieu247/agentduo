@@ -2,7 +2,7 @@
 // taking it. A problem says exactly what to correct: the retry sees only the messages and its own answer.
 import { parseQuestions } from "../clarification/clarification.js";
 import { claimProblems, markerProblems, type IncomingClaim } from "./claims.js";
-import type { ResearchState } from "./model.js";
+import type { IssueSeverity, PlanBody, PlanIssue, ResearchState } from "./model.js";
 import { sourceProblems, type IncomingSource } from "./sources.js";
 
 export type RawQuestion = { header: string; question: string; multi_select: boolean; options: Array<{ label: string; description: string }> };
@@ -255,5 +255,35 @@ export function rankingProblems(d: RankingOut, ids: readonly string[], criteria:
   for (const idea of want) for (const c of criteria) if (!seen.has(`${idea}|${c}`)) problems.push(`score ${idea} on ${c}`);
   if (duel && (!d.duel || !duel.includes(d.duel.winner))) problems.push(`duel: say which of ${duel.join(" and ")} you prefer, and why`);
   if (!duel && d.duel) problems.push("duel: use null (you were asked for a ranking, not a duel)");
+  return problems;
+}
+
+// ------------------------------------------------------------------ plans
+
+export type PlanOut = { plan: PlanBody; answers: Array<{ issue: string; answer: string }>; sources: IncomingSource[]; claims: ClaimOut[] };
+export type CritiqueOut = { verdict: "pass" | "revise"; issues: Array<{ key: string; severity: IssueSeverity; kind: PlanIssue["kind"]; issue: string }>; sources: IncomingSource[] };
+
+/** A plan (a revision answers every issue of the critique it follows: `issues`). */
+export function planProblems(d: PlanOut, issues: readonly string[], s: Pick<ResearchState, "sources" | "claims">): string[] {
+  const b = d.plan;
+  const problems = evidenceProblems(d, [["plan.supports", b.supports], ["plan.refutes", b.refutes]], s);
+  d.claims.forEach((c, i) => c.replaces && problems.push(`claims[${i}].replaces: use null`));
+  if (!b.hypothesis.trim()) problems.push("plan.hypothesis is empty");
+  if (!b.supports.trim()) problems.push("plan.supports: say what result would support the hypothesis");
+  if (!b.refutes.trim()) problems.push("plan.refutes: say what result would refute it");
+  if (!b.baselines.length) problems.push("plan.baselines: name what the result is compared with");
+  if (!b.metrics.length) problems.push("plan.metrics: name how the result is measured");
+  if (!b.steps.length) problems.push("plan.steps: say how the work goes, step by step");
+  const answered = new Set(d.answers.map((a) => a.issue));
+  for (const id of issues) if (!answered.has(id)) problems.push(`answers: answer issue ${id} (what you changed, or why not)`);
+  for (const a of d.answers) if (!issues.includes(a.issue)) problems.push(`answers: '${a.issue}' is not an issue of the critique (${issues.join(", ") || "none"})`);
+  return problems;
+}
+
+export function critiqueProblems(d: CritiqueOut, blocking: readonly string[], s: Pick<ResearchState, "sources">): string[] {
+  const problems = [...sourceProblems(d.sources), ...keysOf(d.issues, /^p\d+$/, "p1, p2…", "issues")];
+  if (d.verdict === "pass" && d.issues.some((x) => blocking.includes(x.severity))) problems.push(`a plan with an issue of severity ${blocking.join(" or ")} is not a pass: say revise`);
+  if (d.verdict === "revise" && !d.issues.length) problems.push("issues: say what to revise");
+  d.issues.forEach((x, i) => !x.issue.trim() && problems.push(`issues[${i}].issue is empty`));
   return problems;
 }

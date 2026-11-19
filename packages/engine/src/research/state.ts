@@ -15,7 +15,7 @@ export function newResearchState(id: string, request: string): ResearchState {
   const at = nowIso();
   return {
     version: RESEARCH_STATE_VERSION, kind: "research", id, request, phase: "BRIEF", createdAt: at, updatedAt: at,
-    briefs: [], approvedBrief: null, topics: [], sources: [], claims: [], gaps: [], ideas: [], ideaRounds: 0, proposals: [], ideasIntroduced: false, rankings: [], duels: [], chosen: null,
+    briefs: [], approvedBrief: null, topics: [], sources: [], claims: [], gaps: [], ideas: [], ideaRounds: 0, proposals: [], ideasIntroduced: false, sourcesRetried: false, rankings: [], duels: [], chosen: null,
     plans: [], summary: null, decisions: [], members: [], searchable: {}, searchNotes: {}, blocked: null, outcome: null, written: null,
     messages: [{ seq: 1, at, from: "user", text: request }], advisorSeen: 0, sessions: {}, clarifications: [], waiting: null,
     usage: { calls: 0, unpricedCalls: 0, costUsd: 0, tokens: 0, workSec: 0, byMember: {} }, budget: null, warnings: [], seq: 1,

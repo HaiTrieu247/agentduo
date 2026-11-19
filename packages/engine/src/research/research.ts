@@ -3,8 +3,8 @@
 // the critics (on the other CLI than each piece's author) check every piece, and agentduo keeps the two ledgers and
 // looks every source up itself. Everything the user decides comes through the decider (the chat's broker); everything
 // an agent says to the user is the advisor's (`research.message`).
-import { rmSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { AgentRunner, type CallBudget } from "../agents/runner.js";
 import type { SchemaName } from "../agents/schema.js";
 import {
@@ -14,13 +14,14 @@ import { configFromSaved, type ConfigData } from "../config/config.js";
 import { Approvals } from "../crew/approvals.js";
 import { Interrupted, JobLoop } from "../crew/loop.js";
 import { callMember, type CrewHost } from "../crew/member-call.js";
-import type { SessionPrompt } from "../crew/parts.js";
+import { digest, type SessionPrompt } from "../crew/parts.js";
 import type { Activity, ClarificationDecider, EventBus, PermissionDecider } from "../events.js";
 import type { Attachment } from "../inputs/attachment-types.js";
 import { AttachmentStore, attachmentFile } from "../inputs/attachments.js";
 import { packageVersion } from "../paths.js";
 import { configLimits, describeLimit, reachedLimits, type BudgetUsage } from "../workflow/budget.js";
 import { attachmentLines } from "../workflow/prompts.js";
+import { slugify } from "../workflow/state.js";
 import { gapsDone, ideasChecked, liveIdea, rankable, researchJobKey, researchJobs, surveyDone, toCheck, toFix, type ResearchJob } from "./board.js";
 import { addClaims, recheckClaims, rewriteMarkers } from "./claims.js";
 import { researchMembers, researchProfile, type ResearchMember } from "./config.js";
@@ -29,14 +30,15 @@ import { researchIdentities, researchIdentityDirs, type ResearchIdentities } fro
 import type { Cli, Gap, Idea, ResearchBrief, ResearchPhase, ResearchState, ResearchWaiting, Topic } from "./model.js";
 import { aggregate } from "./ranking.js";
 import {
-  advisorActions, advisorPrompt, briefSection, gapCheckPrompt, gapsPrompt, ideasPrompt, noveltyPrompt, rankedSection, rankingPrompt, searchSection, supportPrompt,
-  surveyPrompt, topicsPrompt, type AdvisorOccasion, type ResearchParts,
+  advisorActions, advisorPrompt, briefSection, critiquePrompt, dossierSection, gapCheckPrompt, gapsPrompt, ideasPrompt, noveltyPrompt, planPrompt, rankedSection,
+  rankingPrompt, searchSection, supportPrompt, surveyPrompt, topicsPrompt, type AdvisorOccasion, type ResearchParts,
 } from "./prompts.js";
 import { addSources, resolveSources } from "./sources.js";
 import { approvedBrief, latestBrief, nextSeq, nowIso, ResearchStore } from "./state.js";
 import {
-  advisorProblems, gapCheckProblems, gapsProblems, ideasProblems, noveltyProblems, PITCH_MAX, rankingProblems, supportProblems, surveyProblems, topicsProblems, toQuestions,
-  type AdvisorOut, type BriefOut, type GapCheckOut, type GapsOut, type IdeasOut, type NoveltyOut, type RankingOut, type RawQuestion, type SupportOut, type SurveyOut, type TopicsOut,
+  advisorProblems, critiqueProblems, gapCheckProblems, gapsProblems, ideasProblems, noveltyProblems, PITCH_MAX, planProblems, rankingProblems, supportProblems, surveyProblems,
+  topicsProblems, toQuestions, type AdvisorOut, type BriefOut, type CritiqueOut, type GapCheckOut, type GapsOut, type IdeasOut, type NoveltyOut, type PlanOut, type RankingOut,
+  type RawQuestion, type SupportOut, type SurveyOut, type TopicsOut,
 } from "./turns.js";
 
 export type ResearchOutcome = "done" | "waiting" | "stopped" | "aborted" | "error";
@@ -320,6 +322,13 @@ export class ResearchRun {
     }
     if (s.phase === "GAPS") return this.advanceGaps();
     if (s.phase === "IDEAS") return this.advanceIdeas();
+    if (s.phase === "PLAN" && s.plans.length && s.plans.every((x) => x.status !== "drafting") && !this.loop.running.size) {
+      this.refreshDossier();
+      this.setPhase("DOSSIER");
+      this.save();
+      return true;
+    }
+    if (s.phase === "DOSSIER" && s.sourcesRetried && s.summary !== null && !s.waiting && !s.written && !this.loop.running.size) return this.ask("dossier");
     return false;
   }
 
@@ -390,6 +399,7 @@ export class ResearchRun {
       this.setPhase("DOSSIER");
     } else {
       for (const id of s.chosen) if (!s.plans.some((p) => p.idea === id)) s.plans.push({ idea: id, versions: [], critiques: [], status: "drafting", frozen: null });
+      s.outcome = "planned";
       this.refreshDossier();
       this.setPhase("PLAN");
     }
@@ -428,7 +438,17 @@ export class ResearchRun {
     };
   }
 
-  private approvalQuestion(kind: "brief" | "ideas"): ClarificationQuestion {
+  private approvalQuestion(kind: "brief" | "ideas" | "dossier"): ClarificationQuestion {
+    if (kind === "dossier") {
+      const t = checkTable(this.state);
+      const n = t.claims.supported + t.claims.partly + t.claims.unsupported + t.claims.unchecked;
+      return {
+        id: "decision", header: "Dossier", multiSelect: false,
+        question: `Sign the dossier? ${t.sources.verified} of ${this.state.sources.length} sources verified; ${t.claims.supported} of ${n} statements supported ` +
+          `(${t.basis.full_text} checked against full texts, ${t.basis.abstract} against abstracts only). It is written into research/ in your folder; /research undo removes it.`,
+        options: [{ id: APPROVE, label: "Sign", description: "Write the dossier into my folder" }, { id: CHANGE, label: "Ask for changes", description: "Tell the advisor what to change, in your own words" }],
+      };
+    }
     if (kind === "ideas") {
       const { rows } = this.ranked();
       const shown = rows.slice(0, this.o.cfg.research.limits.shortlist);
@@ -451,7 +471,7 @@ export class ResearchRun {
   }
 
   /** Opens an approval with the decider; its answer comes back through `decided`. */
-  private ask(kind: "brief" | "ideas"): boolean {
+  private ask(kind: "brief" | "ideas" | "dossier"): boolean {
     const request = this.request(kind, [this.approvalQuestion(kind)]);
     ledgerOpen(this.state.clarifications, request);
     this.state.waiting = { kind, requestId: request.id };
@@ -467,10 +487,10 @@ export class ResearchRun {
     const request = Approvals.pending(this.state.clarifications, w.requestId);
     if (!request) return;
     if (w.kind === "questions") this.approvals.listen(request, (response) => this.answered(request, response));
-    else if (w.kind === "brief" || w.kind === "ideas") this.approvals.listen(request, (response) => this.decided(w.kind as "brief" | "ideas", request, response));
+    else this.approvals.listen(request, (response) => this.decided(w.kind as "brief" | "ideas" | "dossier", request, response));
   }
 
-  private decided(kind: "brief" | "ideas", request: ClarificationRequest, response: ClarificationResponse): void {
+  private decided(kind: "brief" | "ideas" | "dossier", request: ClarificationRequest, response: ClarificationResponse): void {
     const s = this.state;
     if (response.kind !== "answered") {
       ledgerClose(s.clarifications, request.id, "cancelled", nowIso(), request.callId);
@@ -488,7 +508,17 @@ export class ResearchRun {
     const approve = a.optionIds.includes(APPROVE);
     const words = a.otherText?.trim() || null;
     s.waiting = null;
-    if (kind === "ideas") {
+    if (kind === "dossier") {
+      if (approve) {
+        this.writeIntoWorkspace();
+        s.decisions.push({ kind: "dossier", at: nowIso(), text: `signed the dossier (written into ${s.written!.dir})` });
+        this.setPhase("DONE");
+      } else {
+        // The advisor answers, then writes its summary again: the dossier is asked again after it.
+        s.summary = null;
+        this.userWords(`(about the dossier) ${words ?? "Please change the dossier."}`);
+      }
+    } else if (kind === "ideas") {
       const chosen = a.optionIds.filter((id) => id !== NONE && s.ideas.some((i) => i.id === id));
       if (words) chosen.push(this.userIdea(words).id);
       s.chosen = chosen;
@@ -607,6 +637,7 @@ export class ResearchRun {
       (rankable(s).length < 2 || this.rankingSettled()) && !(rankable(s).length < 3 && s.ideaRounds < this.o.cfg.research.limits.max_idea_rounds)) {
       return { kind: "ideas" };
     }
+    if (s.phase === "DOSSIER" && s.sourcesRetried && s.summary === null && !s.waiting && !this.loop.running.size) return { kind: "summary" };
     return null;
   }
 
@@ -647,6 +678,12 @@ export class ResearchRun {
       case "novelty": return this.noveltyTurn(job.member, job.unit);
       case "ranking": return this.rankingTurn(job.member, job.unit);
       case "duel": return this.duelTurn(job.member, job.unit);
+      case "plan": return this.planTurn(job.unit);
+      case "critique": return this.critiqueTurn(job.member, job.unit);
+      case "recheck": return this.resolveRun(true).then(() => {
+        this.state.sourcesRetried = true;
+        this.save();
+      });
     }
   }
 
@@ -700,6 +737,7 @@ export class ResearchRun {
     const t = checkTable(s);
     return [
       `Phase: ${s.phase}; ${brief}.`,
+      s.plans.length ? `Plans: ${s.plans.map((x) => `${x.idea} ${x.status}`).join(", ")}.` : "",
       s.sources.length ? `Sources: ${s.sources.length} (${t.sources.verified} verified, ${t.sources.mismatch} another work, ${t.sources.not_found} not found, ${t.sources.unchecked} unchecked).` : "",
       s.claims.length ? `Statements: ${s.claims.length - t.withdrawn} in force (${t.claims.supported} supported, ${t.claims.partly} partly, ${t.claims.unsupported} unsupported, ${t.claims.unchecked} not checked yet).` : "",
     ].filter(Boolean).join("\n");
@@ -712,7 +750,8 @@ export class ResearchRun {
     const now = s.messages.length;
     const actions = advisorActions(s, occasion);
     const ranked = occasion.kind === "ideas" ? this.ranked() : null;
-    const extra = occasion.kind === "search" ? searchSection(s, this.members.filter((m) => m.role === "scout")) : ranked ? rankedSection(ranked.rows, ranked.contested) : "";
+    const extra = occasion.kind === "search" ? searchSection(s, this.members.filter((m) => m.role === "scout")) : ranked ? rankedSection(ranked.rows, ranked.contested)
+      : occasion.kind === "summary" ? [dossierSection(s, this.status()), this.dossierChanges()].filter(Boolean).join("\n\n") : "";
     const out = await this.call<AdvisorOut>(a, "advisor", "research_advisor", (session) => advisorPrompt({
       ...this.parts(a), ...session, occasion, seenMessages: session.identity ? 0 : seen, status: this.status(), extra,
     }), { unit: null, check: (d) => advisorProblems(d, actions, s) });
@@ -730,7 +769,10 @@ export class ResearchRun {
     switch (act.kind) {
       case "questions": this.advisorQuestions(act.questions); break;
       case "brief": case "change_brief": this.newBrief(act.brief); break;
-      case "summary": s.summary = act.summary.trim(); break;
+      case "summary":
+        s.summary = act.summary.trim();
+        this.refreshDossier();
+        break;
       case "none": break;
     }
     this.save();
@@ -1011,4 +1053,107 @@ export class ResearchRun {
     s.ideas.push(idea);
     return idea;
   }
+
+  // ------------------------------------------------------------------ plans and the dossier
+
+  private async planTurn(unit: string): Promise<void> {
+    const s = this.state;
+    const pi = this.members.find((m) => m.role === "pi")!;
+    const brief = approvedBrief(s)!;
+    const plan = s.plans.find((x) => x.idea === unit)!;
+    const idea = s.ideas.find((x) => x.id === unit)!;
+    const gap = s.gaps.find((g) => g.id === idea.gap) ?? null;
+    const last = plan.critiques.at(-1);
+    const issues = last && last.version === plan.versions.length ? last.issues.map((x) => x.id) : [];
+    const out = await this.call<PlanOut>(pi, "plan", "research_plan", (session) => planPrompt({ ...this.parts(pi), ...session, brief, idea, plan, gap }), {
+      unit, check: (d) => planProblems(d, issues, s),
+    });
+    if (plan.status !== "drafting" || plan.versions.length !== plan.critiques.length) return;
+    const { map: sourceMap } = addSources(s.sources, out.sources, pi.name);
+    const { map: claimMap } = addClaims(s.claims, out.claims.map(({ replaces: _r, ...c }) => c), { by: pi.name, in: `plan:${unit}`, sourceMap, sources: s.sources });
+    const all = { ...sourceMap, ...claimMap };
+    const body = structuredClone(out.plan);
+    body.supports = rewriteMarkers(body.supports, all);
+    body.refutes = rewriteMarkers(body.refutes, all);
+    plan.versions.push(body);
+    (plan.answers ??= [])[plan.versions.length - 1] = out.answers;
+    this.save();
+    this.ledger();
+  }
+
+  /** A critic's critique of a plan's new version: passed, it is frozen; its blocking issues unchanged or the last round, contested. */
+  private async critiqueTurn(name: string, unit: string): Promise<void> {
+    const s = this.state;
+    const m = this.member(name);
+    const pi = this.members.find((x) => x.role === "pi")!;
+    const brief = approvedBrief(s)!;
+    const plan = s.plans.find((x) => x.idea === unit)!;
+    const idea = s.ideas.find((x) => x.id === unit)!;
+    const blocking = this.o.cfg.quality_gates.blocking_severities;
+    const version = plan.versions.length;
+    const out = await this.call<CritiqueOut>(m, "critique", "research_critique", (session) => critiquePrompt({ ...this.parts(m), ...session, brief, idea, plan, blocking }), {
+      unit, purpose: "critique", check: (d) => critiqueProblems(d, blocking, s),
+    });
+    if (plan.critiques.length >= version || plan.status !== "drafting") return;
+    addSources(s.sources, out.sources, m.name);
+    const issues = out.issues.map((x) => ({ id: x.key, severity: x.severity, kind: x.kind, issue: x.issue.trim() }));
+    const previous = plan.critiques.at(-1);
+    plan.critiques.push({ version, by: m.name, sameCli: m.backend === pi.backend, verdict: out.verdict, issues });
+    const blockers = (list: typeof issues) => list.filter((x) => blocking.includes(x.severity)).map((x) => x.id).sort().join(",");
+    if (!blockers(issues)) {
+      plan.status = "frozen";
+      plan.frozen = { version, at: nowIso(), digest: digest(JSON.stringify(plan.versions[version - 1])) };
+    } else if (version >= this.o.cfg.research.limits.max_plan_rounds || (previous && blockers(previous.issues) === blockers(issues))) {
+      plan.status = "contested";
+    }
+    this.save();
+  }
+
+  /** What the user asked to change in the dossier, for the advisor's summary. */
+  private dossierChanges(): string {
+    const asked = this.state.messages.filter((m) => m.from === "user" && m.text.startsWith("(about the dossier)")).map((m) => `- ${m.text.replace("(about the dossier) ", "")}`);
+    return asked.length ? `## What the user asked to change
+${asked.join("\n")}` : "";
+  }
+
+  /** Writes the dossier into research/<slug>/ of the workspace (another name when that folder exists), with each file's digest. */
+  private writeIntoWorkspace(): void {
+    const s = this.state;
+    const base = slugify(approvedBrief(s)?.title ?? s.request);
+    let rel = join("research", base);
+    for (let n = 2; existsSync(join(this.o.workspace, rel)); n++) rel = join("research", `${base}-${n}`);
+    const files = renderDossier(s, { shortlist: this.o.cfg.research.limits.shortlist });
+    const written: Array<{ path: string; digest: string }> = [];
+    for (const [path, text] of Object.entries(files)) {
+      const abs = join(this.o.workspace, rel, ...path.split("/"));
+      mkdirSync(dirname(abs), { recursive: true });
+      writeFileSync(abs, text);
+      written.push({ path, digest: digest(text) });
+    }
+    s.written = { dir: rel, files: written, at: nowIso() };
+    this.o.store.writeDossier(files);
+  }
+}
+
+/**
+ * Removes the dossier a research run wrote into the workspace, when no file of it changed since (a file you deleted is
+ * left deleted); refuses otherwise, and leaves files of your own in its folder. Returns what it did.
+ */
+export function undoResearch(runsDir: string, id: string, workspace: string): string {
+  const store = ResearchStore.open(runsDir, id);
+  const state = store.load();
+  const w = state.written;
+  if (!w) throw new Error(`research run ${state.id} wrote nothing into the workspace`);
+  const at = (path: string) => join(workspace, w.dir, ...path.split("/"));
+  const changed = w.files.filter((f) => existsSync(at(f.path)) && digest(readFileSync(at(f.path), "utf8")) !== f.digest).map((f) => f.path);
+  if (changed.length) throw new Error(`not undone: ${changed.join(", ")} changed since the run wrote ${changed.length === 1 ? "it" : "them"}`);
+  for (const f of w.files) rmSync(at(f.path), { force: true });
+  // Folders the dossier made, deepest first, once they are empty (files of your own keep theirs).
+  const dirs = [...new Set(w.files.map((f) => dirname(at(f.path))))].sort((a, b) => b.length - a.length);
+  for (const dir of [...dirs, join(workspace, w.dir)]) {
+    if (existsSync(dir) && !readdirSync(dir).length) rmdirSync(dir);
+  }
+  state.written = null;
+  store.save(state);
+  return `removed ${w.dir} (${w.files.length} files)`;
 }

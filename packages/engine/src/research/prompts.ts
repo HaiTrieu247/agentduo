@@ -4,7 +4,7 @@
 // a source (a title, an abstract, a quote) is quoted material: the prompts say so.
 import { goesOn, render, type Part, type SessionPrompt } from "../crew/parts.js";
 import type { ResearchMember } from "./config.js";
-import type { Claim, Gap, Idea, ResearchBrief, ResearchMessage, ResearchState, Source, Topic } from "./model.js";
+import type { Claim, Gap, Idea, IdeaPlan, PlanBody, PlanIssue, ResearchBrief, ResearchMessage, ResearchState, Source, Topic } from "./model.js";
 import { PITCH_MAX } from "./turns.js";
 
 export interface ResearchParts extends SessionPrompt {
@@ -314,4 +314,61 @@ export function rankedSection(rows: Array<{ idea: Idea; meanRank: number; contes
       `${r.contested ? "; contested" : ""})\n   ${r.idea.pitch}`),
     contested.length ? `Contested: ${contested.map(([a, b]) => `${a} and ${b}`).join("; ")} (the critics still order them differently).` : "",
   ].filter(Boolean).join("\n");
+}
+
+// ------------------------------------------------------------------ plans and the dossier
+
+const list = (title: string, xs: readonly string[]) => `${title}:\n${xs.length ? xs.map((x) => `- ${x}`).join("\n") : "- (none)"}`;
+
+export function planBodyText(b: PlanBody): string {
+  return [
+    `Hypothesis: ${b.hypothesis}`, list("Predictions", b.predictions), `Supports it: ${b.supports}`, `Refutes it: ${b.refutes}`,
+    list("Baselines", b.baselines), list("Data", b.data), list("Metrics", b.metrics), list("Ablations", b.ablations), list("Threats to validity", b.threats),
+    list("Steps", b.steps), `Compute: ${b.compute}`, list("Risks", b.risks),
+  ].join("\n");
+}
+
+const issueLine = (x: PlanIssue) => `- ${x.id} [${x.severity}, ${x.kind}] ${x.issue}`;
+
+export function planPrompt(p: ResearchParts & { brief: ResearchBrief; idea: Idea; plan: IdeaPlan; gap: Gap | null }): string {
+  const last = p.plan.critiques.at(-1);
+  return render([
+    ...frame("plan", p, p.brief), sourcesPart(p.state.sources),
+    { key: `idea:${p.idea.id}`, text: `## The idea to plan\n${ideaLine(p.idea, false)}${p.gap ? `\n\nIts gap:\n${gapLine(p.gap)}` : ""}` },
+    p.plan.versions.length ? `## Your plan v${p.plan.versions.length}\n${planBodyText(p.plan.versions.at(-1)!)}` : "",
+    last ? `## The critique of v${last.version} (${last.verdict})\n${last.issues.map(issueLine).join("\n")}\nAnswer every issue in \`answers\`: what you changed, or why not.` : "",
+    "## What to do now\n" + (p.plan.versions.length ? "Revise the plan." : "Write the plan to test this idea.") +
+      " Fix its success and failure criteria now, before any result exists: what result would support the hypothesis, what would refute it, " +
+      "against which baselines, with which data and metrics, which ablations. Name the threats to validity and how the plan meets them, and estimate the compute. " +
+      "Cite works the plan relies on (sources, claims) as in a survey.",
+    json,
+  ], p);
+}
+
+export function critiquePrompt(p: ResearchParts & { brief: ResearchBrief; idea: Idea; plan: IdeaPlan; blocking: readonly string[] }): string {
+  const version = p.plan.versions.length;
+  const previous = p.plan.critiques.at(-1);
+  const answers = p.plan.answers?.[version - 1] ?? [];
+  return render([
+    ...frame("critique", p, p.brief), sourcesPart(p.state.sources),
+    { key: `idea:${p.idea.id}`, text: `## The idea\n${ideaLine(p.idea, false)}` },
+    `## The plan, v${version}\n${planBodyText(p.plan.versions.at(-1)!)}`,
+    previous ? `## Your critique of v${previous.version}\n${previous.issues.map(issueLine).join("\n")}` : "",
+    answers.length ? `## The PI's answers\n${answers.map((a) => `- ${a.issue}: ${a.answer}`).join("\n")}` : "",
+    "## What to do now\nCriticise the plan: validity first (confounds, missing baselines, metrics that do not measure the claim, success " +
+      "criteria that could be met by chance), then feasibility and scope. An issue your earlier critique raised keeps its id; drop it when the " +
+      `revision settles it. pass when nothing of severity ${p.blocking.join(" or ")} is left, else revise.`,
+    json,
+  ], p);
+}
+
+/** What the advisor sums up in the dossier: the check table, the outcome, and each plan's status. */
+export function dossierSection(s: ResearchState, table: string): string {
+  const plans = s.plans.map((pl) => {
+    const i = s.ideas.find((x) => x.id === pl.idea);
+    const last = pl.critiques.at(-1);
+    return `- ${pl.idea} · ${i?.title ?? ""}: ${pl.status}${pl.status === "contested" && last ? ` (open: ${last.issues.map((x) => `${x.id} ${x.issue}`).join("; ")})` : ""}`;
+  });
+  const gaps = s.gaps.map((g) => `- ${g.id}: ${g.statement} — ${g.check?.verdict ?? "not checked"}`);
+  return [`## The dossier\nOutcome: ${s.outcome === "planned" ? "plans for the chosen ideas" : "no idea to plan"}.`, table, list("Gaps", gaps), plans.length ? list("Plans", plans) : ""].filter(Boolean).join("\n\n");
 }

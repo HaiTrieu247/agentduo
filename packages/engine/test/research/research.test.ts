@@ -1,12 +1,12 @@
 // Research runs end to end: the advisor, the PI, scouts and critics as fake CLIs (packages/engine/test/fake-agent.mjs), a
 // decider that answers the approvals, and recorded answers of arXiv and Crossref in place of the network.
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { ClarificationRequest, ClarificationResponse } from "../../src/clarification/clarification.js";
 import { EventBus, type ClarificationDecider, type DuoEvent } from "../../src/events.js";
 import type { ResearchPhase } from "../../src/research/model.js";
-import { ResearchRun } from "../../src/research/research.js";
+import { ResearchRun, undoResearch } from "../../src/research/research.js";
 import { testConfig, userDataEnv } from "../helpers/config.js";
 import { FakeClis } from "../helpers/fake-clis.js";
 import { outClaim, outSource, researchOut } from "../helpers/research-builders.js";
@@ -395,5 +395,84 @@ describe("a research run: gaps and ideas", () => {
     expect(run.state).toMatchObject({ outcome: "no_idea", chosen: [], ideaRounds: 2 });
     expect(d.asked.some((r) => r.questions[0]!.header === "Ideas")).toBe(false);
     expect(fake.calls("research_ranking")).toHaveLength(0);
+  });
+});
+
+/** From a chosen I1 to a signed dossier: the PI's plan, a critique that asks for a strong baseline, the revision it passes. */
+const plansStart = (over: Record<string, unknown[]> = {}) => ideasStart({
+  research_plan: [{ output: researchOut.plan() }, { output: researchOut.plan({ answers: [{ issue: "p1", answer: "Added MT-Bench's judge as a baseline" }] }) }],
+  research_critique: [{ output: researchOut.critique("revise") }, { output: researchOut.critique("pass") }],
+  research_advisor_summary: [{ output: researchOut.advisor.summary("One idea is worth testing: debates remove position bias [C1].") }],
+  ...over,
+});
+
+describe("a research run: plans and the dossier", () => {
+  it("plans the chosen idea, has a critic criticise each version, freezes the one it passes, and writes the signed dossier into your folder", async () => {
+    fake.setScenario(plansStart());
+    const d = decider({ Ideas: [{ option: [0] }] });
+    const run = researchRun({ decider: d });
+    expect(await run.run()).toBe("done");
+    const s = run.state;
+    const [plan] = s.plans;
+    expect(plan).toMatchObject({ idea: "I1", status: "frozen", frozen: { version: 2 } });
+    expect(plan!.frozen!.digest).toMatch(/^[0-9a-f]{16}$/);
+    expect(plan!.critiques.map((c) => [c.version, c.verdict, c.by, c.sameCli])).toEqual([[1, "revise", "critic-1", false], [2, "pass", "critic-1", false]]);
+    // The revision answers every issue of the critique; the critic of version 2 reads those answers.
+    expect(fake.calls("research_plan")[1]!.prompt).toContain("p1 [high, baseline] No strong baseline");
+    expect(fake.calls("research_critique")[1]!.prompt).toContain("Added MT-Bench's judge as a baseline");
+    expect(s).toMatchObject({ outcome: "planned", phase: "DONE", summary: "One idea is worth testing: debates remove position bias [C1]." });
+    expect(s.decisions.map((x) => x.kind)).toEqual(["brief", "ideas", "dossier"]);
+    const dir = join(workspace, s.written!.dir);
+    expect(s.written!.dir).toBe(join("research", "position-bias-in-llm-judges"));
+    expect(readFileSync(join(dir, "README.md"), "utf8")).toContain("**Outcome:** a plan for 1 idea (I1)");
+    expect(readFileSync(join(dir, "plans", "I1.md"), "utf8")).toContain(`frozen (version 2, digest ${plan!.frozen!.digest})`);
+    expect(existsSync(join(dir, "sources.json"))).toBe(true);
+    const sign = d.asked.find((r) => r.questions[0]!.header === "Dossier")!;
+    expect(sign.questions[0]!.question).toContain("verified");
+    expect(events.find((e) => e.type === "research.finished")).toMatchObject({ outcome: "done", dossier: s.written!.dir });
+  });
+
+  it("a plan whose blocking issues come back unchanged is contested, not frozen", async () => {
+    const same = researchOut.critique("revise");
+    fake.setScenario(plansStart({ research_critique: [{ output: same }, { output: same }] }));
+    const run = researchRun({ decider: decider({ Ideas: [{ option: [0] }] }) });
+    await run.run();
+    const [plan] = run.state.plans;
+    expect(plan).toMatchObject({ status: "contested", frozen: null });
+    expect(plan!.versions).toHaveLength(2);
+    expect(readFileSync(join(workspace, run.state.written!.dir, "plans", "I1.md"), "utf8")).toContain("## Open issues");
+  });
+
+  it("asking for changes to the dossier has the advisor write its summary again, with your words", async () => {
+    fake.setScenario(plansStart({
+      research_advisor_summary: [{ output: researchOut.advisor.summary("Short [C1].") }, { output: researchOut.advisor.summary("Longer, with the risks [C1].") }],
+      research_advisor_conversation: [{ output: researchOut.advisor.brief() }, { output: researchOut.advisor.none("I will add the risks.") }],
+    }));
+    const run = researchRun({ decider: decider({ Ideas: [{ option: [0] }], Dossier: [{ option: 1, text: "Say more about the risks" }] }) });
+    expect(await run.run()).toBe("done");
+    expect(run.state.summary).toBe("Longer, with the risks [C1].");
+    expect(fake.calls("research_advisor_summary")[1]!.prompt).toContain("Say more about the risks");
+  });
+
+  it("undo removes the dossier it wrote, and refuses once you changed a file of it", async () => {
+    fake.setScenario(plansStart());
+    const run = researchRun({ decider: decider({ Ideas: [{ option: [0] }] }) });
+    await run.run();
+    const dir = join(workspace, run.state.written!.dir);
+    writeFileSync(join(dir, "README.md"), "my notes\n");
+    expect(() => undoResearch(join(workspace, ".agentduo", "runs"), run.id, workspace)).toThrow(/README\.md changed/);
+    expect(existsSync(dir)).toBe(true);
+    rmSync(join(dir, "README.md"));
+    writeFileSync(join(dir, "README.md"), readFileSync(join(run.store.dir, "dossier", "README.md"), "utf8"));
+    expect(undoResearch(join(workspace, ".agentduo", "runs"), run.id, workspace)).toContain("removed");
+    expect(existsSync(dir)).toBe(false);
+  });
+
+  it("an existing folder of the same name is left alone", async () => {
+    mkdirSync(join(workspace, "research", "position-bias-in-llm-judges"), { recursive: true });
+    fake.setScenario(plansStart());
+    const run = researchRun({ decider: decider({ Ideas: [{ option: [0] }] }) });
+    await run.run();
+    expect(run.state.written!.dir).toBe(join("research", "position-bias-in-llm-judges-2"));
   });
 });

@@ -3,7 +3,7 @@ import { chooseCritic, gapsDone, researchJobs, surveyDone, type BoardContext } f
 import { RESEARCH_DEFAULTS, researchMembers } from "../../src/research/config.js";
 import type { ResearchState } from "../../src/research/model.js";
 import { TEAM_DEFAULTS } from "../../src/team/config.js";
-import { claim, emptyResearch, gap, idea, researchBrief, source, topic } from "../helpers/research-builders.js";
+import { claim, emptyResearch, gap, idea, plan, planBody, researchBrief, source, topic } from "../helpers/research-builders.js";
 
 const members = researchMembers(RESEARCH_DEFAULTS, TEAM_DEFAULTS.levels);
 const ctx = (over: Partial<BoardContext> = {}): BoardContext => ({ members, busy: new Set(), running: new Set(), shortlist: 5, maxDuels: 2, ...over });
@@ -123,5 +123,27 @@ describe("researchJobs in the ideas", () => {
       rankings: [rank("critic-1", "codex", ["I1", "I2", "I3", "I4", "I5", "I6"]), rank("critic-2", "claude", ["I1", "I2", "I3", "I4", "I6", "I5"])],
     });
     expect(kinds(s)).toEqual(["duel:critic-1:I5|I6", "duel:critic-2:I5|I6"]);
+  });
+});
+
+describe("researchJobs in the plans and the dossier", () => {
+  const planning = (over: Partial<ResearchState> = {}) => surveying({ phase: "PLAN", ideas: [idea("I1"), idea("I2")], chosen: ["I1", "I2"], ...over });
+  const drafting = (ideaId: string, over: Partial<ReturnType<typeof plan>> = {}) => plan(ideaId, { versions: [], critiques: [], status: "drafting", frozen: null, ...over });
+
+  it("the PI writes each chosen idea's plan, one at a time", () => {
+    expect(kinds(planning({ plans: [drafting("I1"), drafting("I2")] }))).toEqual(["plan:pi:I1"]);
+  });
+
+  it("a critic on the other CLI than the PI's criticises each new version; a plan sent back goes to the PI again", () => {
+    const written = drafting("I1", { versions: [planBody()] });
+    expect(kinds(planning({ plans: [written] }))).toEqual(["critique:critic-1:I1"]);
+    const sentBack = drafting("I1", { versions: [planBody()], critiques: [{ version: 1, by: "critic-1", sameCli: false, verdict: "revise", issues: [] }] });
+    expect(kinds(planning({ plans: [sentBack] }))).toEqual(["plan:pi:I1"]);
+    expect(kinds(planning({ plans: [plan("I1")] }))).toEqual([]);
+  });
+
+  it("before the dossier, agentduo looks up once more every source it could not check", () => {
+    expect(kinds(surveying({ phase: "DOSSIER" }))).toEqual(["recheck"]);
+    expect(kinds(surveying({ phase: "DOSSIER", sourcesRetried: true }))).toEqual([]);
   });
 });

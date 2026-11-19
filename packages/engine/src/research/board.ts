@@ -15,7 +15,10 @@ export type ResearchJob =
   | { kind: "novelty"; member: string; unit: string }
   | { kind: "ranking"; member: string; unit: "forward" | "reverse" }
   | { kind: "duel"; member: string; unit: string }
-  | { kind: "resolve" };
+  | { kind: "plan"; member: string; unit: string }
+  | { kind: "critique"; member: string; unit: string }
+  | { kind: "resolve" }
+  | { kind: "recheck" };
 
 export interface BoardContext {
   members: readonly ResearchMember[];
@@ -92,7 +95,7 @@ export function researchJobs(s: ResearchState, ctx: BoardContext): ResearchJob[]
     taken.add(t.scout);
   }
   const pi = ctx.members.find((m) => m.role === "pi")!;
-  const critic = (unit: string, kind: "support" | "gap_check" | "novelty" | "duel", author: Cli): void => {
+  const critic = (unit: string, kind: "support" | "gap_check" | "novelty" | "duel" | "critique", author: Cli): void => {
     if (runningOn(ctx.running, kind, unit)) return;
     const chosen = chooseCritic(ctx.members, author, taken);
     if (!chosen) return;
@@ -150,6 +153,17 @@ export function researchJobs(s: ResearchState, ctx: BoardContext): ResearchJob[]
       }
     }
   }
+  if (s.phase === "PLAN") {
+    for (const p of s.plans) {
+      if (p.status !== "drafting") continue;
+      if (p.versions.length > p.critiques.length) critic(p.idea, "critique", pi.backend);
+      else if (!taken.has(pi.name) && !runningOn(ctx.running, "plan", p.idea)) {
+        jobs.push({ kind: "plan", member: pi.name, unit: p.idea });
+        taken.add(pi.name);
+      }
+    }
+  }
+  if (s.phase === "DOSSIER" && !s.sourcesRetried && !ctx.running.has(researchJobKey({ kind: "recheck" }))) jobs.push({ kind: "recheck" });
   return jobs;
 }
 
