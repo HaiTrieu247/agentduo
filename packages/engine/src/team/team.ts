@@ -11,6 +11,8 @@ import {
   type ClarificationResponse,
 } from "../clarification/clarification.js";
 import { configFromSaved, type ConfigData } from "../config/config.js";
+import { Approvals } from "../crew/approvals.js";
+import { Interrupted, JobLoop } from "../crew/loop.js";
 import { implementerPermissionArgs } from "../config/settings.js";
 import type { ClarificationDecider, EventBus, PermissionDecider } from "../events.js";
 import type { Git } from "../git/git.js";
@@ -104,8 +106,6 @@ type AnswerOutput = { answer: string | null; escalate: string | null; report: st
 /** The PM's lesson for one settled incident: a rule to append, or null and why none is needed. */
 type LessonAnswer = { incident_id: string; rule: string | null; rationale: string };
 
-class Interrupted extends Error {}
-
 /**
  * A member's call asked for an exception to the team's rules: the request is saved and the work it is about waits for the
  * decision, so the rest of the call's result is not used (an exception request never completes the work). Not a failure.
@@ -145,19 +145,10 @@ export class TeamRun {
   private readonly runner: AgentRunner;
   private tg: TeamGit | null = null;
   private git: Git | null = null;
-  private readonly running = new Map<string, Promise<void>>();
-  private readonly busy = new Set<string>();
-  private wakeUp: (() => void) | null = null;
-  private woken = false;
-  private stopRequested = false;
-  private abortRequested = false;
-  private abort = new AbortController();
-  /** Requests open with the decider now (approvals, the PM's questions), by id. */
-  private readonly open = new Set<string>();
-  /** Requests the decider put off in this process: asked again only by a later run. */
-  private readonly deferred = new Set<string>();
-  /** Failed attempts of a job in this process, by key: the second failure stops it and asks the user. */
-  private readonly failures = new Map<string, number>();
+  /** The jobs running, the members they keep busy, their failures in this process (the second stops a job and asks the user), Esc. */
+  private readonly loop: JobLoop<Job>;
+  /** What the run asked the decider (approvals, the PM's questions): open now, put off in this process, shown. */
+  private readonly approvals: Approvals;
   /** Why nothing more may start in this process: a budget limit reached, or the PM failing again and again. */
   private budgetReached: string | null = null;
   private reportTimer: NodeJS.Timeout | null = null;
@@ -171,9 +162,6 @@ export class TeamRun {
   /** When lessons first became due while members worked, in this process (null: none due); `lessonOwed` waits from there. */
   private lessonsOwedSince: number | null = null;
   private lessonTimer: NodeJS.Timeout | null = null;
-  /** Requests about the rules shown (or offered to nobody) in this process: a reopened run asks each once. */
-  private readonly announced = new Set<string>();
-
   constructor(private readonly o: TeamRunOptions) {
     this.env = o.env ?? process.env;
     // A run from before the rules takes the team its configuration names (saved with the run's next write).
@@ -182,6 +170,16 @@ export class TeamRun {
     this.groups = teamGroups(this.members);
     this.head = headPm(this.members);
     this.runner = o.runner ?? new AgentRunner(o.cfg, o.workspace, join(o.store.dir, "logs"), o.bus, { permissions: o.permissions, runsDir: o.store.runsDir });
+    this.loop = new JobLoop<Job>({
+      key: jobKey,
+      member: (job) => ("member" in job ? job.member : job.kind === "pm" ? this.head.name : null),
+      busy: (member, job) => o.bus.emit({ type: "team.member", member, state: "busy", job: job.kind, task: "task" in job ? job.task ?? null : null }),
+      idle: (member) => o.bus.emit({ type: "team.member", member, state: "idle", job: null, task: null }),
+      // An exception request holds its work; it is not a failure.
+      quiet: (e) => e instanceof Held,
+      failed: (job, member, e, n) => this.jobFailed(job, member, e, n),
+    });
+    this.approvals = new Approvals({ bus: o.bus, decider: o.decider, wake: () => this.loop.wake() });
   }
 
   /**
@@ -253,15 +251,12 @@ export class TeamRun {
 
   /** Esc: the running calls stop; the run returns "stopped" and a later run continues it. */
   stop(): void {
-    this.stopRequested = true;
-    this.abort.abort();
-    this.wake();
+    this.loop.stop();
   }
 
   /** Ends the run for good. */
   abortRun(): void {
-    this.abortRequested = true;
-    this.stop();
+    this.loop.abortRun();
   }
 
   /** A reached budget limit raised by one more allowance (the user decided to go on). */
@@ -293,18 +288,18 @@ export class TeamRun {
     try {
       this.prepareRules();
       for (;;) {
-        if (this.abortRequested) {
+        if (this.loop.aborting) {
           await this.settle();
           return this.finish("aborted");
         }
         if (this.state.phase === "DONE" && !this.lessonsPending()) return this.finish("done");
-        if (this.stopRequested) {
+        if (this.loop.stopping) {
           await this.settle();
           return this.finish("stopped");
         }
         if (await this.advance()) continue;
         this.schedule();
-        if (!this.running.size) {
+        if (!this.loop.running.size) {
           // A lesson the PM has not recorded (and does not, turn after turn) keeps the result from being written and the run from ending.
           if (this.lessonsStuck()) {
             this.o.bus.emit({ type: "warning", text: `The team stopped: the PM has not recorded a lesson for ${this.pendingLessons().map((i) => i.id).join(", ")}. /resume asks it again.` });
@@ -316,10 +311,10 @@ export class TeamRun {
           }
           if (!this.interactive || this.waitsOnDeferred()) return this.finish("waiting");
         }
-        await this.nextWake();
+        await this.loop.nextWake();
       }
     } catch (e) {
-      this.abort.abort();
+      this.loop.abortCalls();
       await this.settle();
       if (e instanceof Interrupted) return this.finish("stopped");
       const message = e instanceof RunGitError || e instanceof RulesError ? e.message : (e as Error).stack ?? String(e);
@@ -334,8 +329,7 @@ export class TeamRun {
 
   /** Every request the run waits on (the approval, exceptions shown and not decided, the PM's questions about the rules) was put off, and none is open. */
   private waitsOnDeferred(): boolean {
-    const ids = this.waitingRequests();
-    return ids.length > 0 && ids.every((id) => this.deferred.has(id));
+    return this.approvals.allDeferred(this.waitingRequests());
   }
 
   private waitingRequests(): string[] {
@@ -347,7 +341,7 @@ export class TeamRun {
   private async settle(): Promise<void> {
     if (this.reportTimer) clearTimeout(this.reportTimer);
     if (this.lessonTimer) clearTimeout(this.lessonTimer);
-    await Promise.allSettled([...this.running.values()]);
+    await this.loop.settle();
   }
 
   private async finish(outcome: TeamOutcome): Promise<TeamOutcome> {
@@ -356,28 +350,12 @@ export class TeamRun {
     if ((outcome === "done" || outcome === "aborted") && this.tg) await this.tg.remove().catch(() => undefined);
     this.o.bus.emit({ type: "team.finished", runId: this.id, phase: this.state.phase, outcome, summary: this.state.summary });
     // A later run in this process starts with a fresh signal.
-    this.abort = new AbortController();
-    this.stopRequested = false;
+    this.loop.reset();
     return outcome;
   }
 
   private wake(): void {
-    this.woken = true;
-    this.wakeUp?.();
-  }
-
-  private nextWake(): Promise<void> {
-    if (this.woken) {
-      this.woken = false;
-      return Promise.resolve();
-    }
-    return new Promise((resolve) => {
-      this.wakeUp = () => {
-        this.wakeUp = null;
-        this.woken = false;
-        resolve();
-      };
-    });
+    this.loop.wake();
   }
 
   private save(): void {
@@ -496,7 +474,7 @@ export class TeamRun {
           this.save();
           return true;
         }
-        if (s.tasks.length && s.tasks.every(finished) && !this.running.size) {
+        if (s.tasks.length && s.tasks.every(finished) && !this.loop.running.size) {
           const tg = await this.teamGit();
           s.integration = { commit: await tg.integrationHead(), checks: [], triage: false, trouble: null, triageGroups: [] };
           this.setPhase("INTEGRATION");
@@ -552,7 +530,7 @@ export class TeamRun {
   }
 
   private runningFor(task: string): boolean {
-    return [...this.running.keys()].some((k) => k.endsWith(`:${task}`));
+    return [...this.loop.running.keys()].some((k) => k.endsWith(`:${task}`));
   }
 
   private async makeCandidate(t: TaskState): Promise<void> {
@@ -761,32 +739,16 @@ export class TeamRun {
 
   /** Sends a request to the decider (when there is one); an answer wakes the loop. */
   private listen(request: ClarificationRequest, done: (response: ClarificationResponse) => void): void {
-    this.announced.add(request.id);
-    this.o.bus.emit({ type: "clarification.requested", request });
-    if (!this.o.decider) return;
-    this.open.add(request.id);
-    this.o.decider.askClarification({ request }).then((response) => {
-      this.open.delete(request.id);
-      if (response.kind === "defer") {
-        this.deferred.add(request.id);
-        this.o.bus.emit({ type: "clarification.closed", id: request.id, callId: request.callId, status: "deferred" });
-      } else done(response);
-      this.wake();
-    }, () => {
-      this.open.delete(request.id);
-      this.deferred.add(request.id);
-      this.wake();
-    });
+    this.approvals.listen(request, done);
   }
 
   /** Reopens what this run asked and nobody answered yet (a run that continues an earlier one). */
   private reopen(): void {
     this.reopenGovernance();
     const w = this.state.waiting;
-    if (!w || this.open.has(w.requestId) || this.deferred.has(w.requestId)) return;
-    const entry = this.state.clarifications.find((c) => c.id === w.requestId && c.status === "pending");
-    if (!entry) return;
-    const { seq: _seq, status: _status, ...request } = entry;
+    if (!w || this.approvals.handled(w.requestId)) return;
+    const request = Approvals.pending(this.state.clarifications, w.requestId);
+    if (!request) return;
     this.listen(request, (response) => this.decided(w.kind, request, response));
   }
 
@@ -794,7 +756,7 @@ export class TeamRun {
     const s = this.state;
     if (response.kind !== "answered") {
       ledgerClose(s.clarifications, request.id, "cancelled", nowIso(), request.callId);
-      this.deferred.add(request.id);
+      this.approvals.deferred.add(request.id);
       this.save();
       return;
     }
@@ -979,7 +941,7 @@ export class TeamRun {
     this.reopen();
     if (this.budgetReached) return;
     let lesson = false;
-    if (!this.busy.has(this.head.name)) {
+    if (!this.loop.busy.has(this.head.name)) {
       const occasion = this.pmOccasion();
       // A lesson turn is decided once the jobs that can start now have started: then the team is not idle, and the
       // incidents that settle meanwhile are learned from in the same turn (`lessonOwed`).
@@ -987,67 +949,43 @@ export class TeamRun {
       else if (occasion) this.start({ kind: "pm" }, () => this.pmTurn(occasion));
     }
     // The PMs' turns do not count against max_parallel: you (or the team) wait for them.
-    const agents = () => [...this.running.keys()].filter((k) => !/^(pm|area_pm|gates|merge):/.test(k)).length;
+    const agents = () => [...this.loop.running.keys()].filter((k) => !/^(pm|area_pm|gates|merge):/.test(k)).length;
     for (const g of this.groups) {
       const occasion = this.areaOccasion(g);
-      if (occasion && !this.busy.has(g.pm!.name)) this.start({ kind: "area_pm", member: g.pm!.name }, () => this.areaTurn(g, occasion));
+      if (occasion && !this.loop.busy.has(g.pm!.name)) this.start({ kind: "area_pm", member: g.pm!.name }, () => this.areaTurn(g, occasion));
     }
     const max = this.o.cfg.team.max_parallel;
     for (const g of this.groupsToPlan()) {
-      if (!this.busy.has(g.lead.name) && agents() < max) this.start({ kind: "plan", member: g.lead.name }, () => this.planTurn(g));
+      if (!this.loop.busy.has(g.lead.name) && agents() < max) this.start({ kind: "plan", member: g.lead.name }, () => this.planTurn(g));
     }
     const jobs = boardJobs(this.state, {
-      members: this.members, groups: this.groups, busy: this.busy, running: new Set(this.running.keys()), gates: this.o.cfg.gates.length > 0,
+      members: this.members, groups: this.groups, busy: this.loop.busy, running: new Set(this.loop.running.keys()), gates: this.o.cfg.gates.length > 0,
     });
     for (const job of jobs) {
-      if ((this.failures.get(jobKey(job)) ?? 0) >= 2) continue;
+      if (this.loop.failuresOf(jobKey(job)) >= 2) continue;
       if (!ownJob(job) && agents() >= max) continue;
-      if ("member" in job && this.busy.has(job.member)) continue;
+      if ("member" in job && this.loop.busy.has(job.member)) continue;
       this.start(job, () => this.execute(job));
     }
-    if (lesson && !this.busy.has(this.head.name) && this.lessonOwed()) this.start({ kind: "pm" }, () => this.pmTurn({ kind: "rule_lesson" }));
+    if (lesson && !this.loop.busy.has(this.head.name) && this.lessonOwed()) this.start({ kind: "pm" }, () => this.pmTurn({ kind: "rule_lesson" }));
   }
 
   private start(job: Job, work: () => Promise<void>): void {
-    const key = jobKey(job);
-    if (this.running.has(key)) return;
-    const member = "member" in job ? job.member : job.kind === "pm" ? this.head.name : null;
-    if (member) {
-      this.busy.add(member);
-      this.o.bus.emit({ type: "team.member", member, state: "busy", job: job.kind, task: "task" in job ? job.task ?? null : null });
+    this.loop.start(job, work);
+  }
+
+  /** A job failed (`n`: its failures in this process): told; the second time, the user is asked (or the team stops: the PM). */
+  private jobFailed(job: Job, member: string | null, e: Error, n: number): void {
+    const text = e.message;
+    this.o.bus.emit({ type: "warning", text: `${member ?? "agentduo"} (${job.kind}${"task" in job && job.task ? ` ${job.task}` : ""}) failed: ${text}` });
+    if (n >= 2 && job.kind === "pm") {
+      // Nobody else can talk to you: the team stops, and says why, rather than wait for a PM that keeps failing.
+      this.budgetReached = `the PM failed twice (${text.split("\n")[0]})`;
+    } else if (n >= 2) {
+      const t = "task" in job && job.task ? this.state.tasks.find((x) => x.id === job.task) ?? null : null;
+      this.escalate(t, "agent_error", `${member ?? "agentduo"} could not do its ${job.kind} job${t ? ` on ${t.id}` : ""}: ${text.split("\n")[0]}`);
+      this.save();
     }
-    const p = (async () => {
-      try {
-        await work();
-        this.failures.delete(key);
-      } catch (e) {
-        if (e instanceof Held) {
-          this.failures.delete(key);
-          return;
-        }
-        if (e instanceof Interrupted) return;
-        const n = (this.failures.get(key) ?? 0) + 1;
-        this.failures.set(key, n);
-        const text = (e as Error).message;
-        this.o.bus.emit({ type: "warning", text: `${member ?? "agentduo"} (${job.kind}${"task" in job && job.task ? ` ${job.task}` : ""}) failed: ${text}` });
-        if (n >= 2 && job.kind === "pm") {
-          // Nobody else can talk to you: the team stops, and says why, rather than wait for a PM that keeps failing.
-          this.budgetReached = `the PM failed twice (${text.split("\n")[0]})`;
-        } else if (n >= 2) {
-          const t = "task" in job && job.task ? this.state.tasks.find((x) => x.id === job.task) ?? null : null;
-          this.escalate(t, "agent_error", `${member ?? "agentduo"} could not do its ${job.kind} job${t ? ` on ${t.id}` : ""}: ${text.split("\n")[0]}`);
-          this.save();
-        }
-      } finally {
-        this.running.delete(key);
-        if (member) {
-          this.busy.delete(member);
-          this.o.bus.emit({ type: "team.member", member, state: "idle", job: null, task: null });
-        }
-        this.wake();
-      }
-    })();
-    this.running.set(key, p);
   }
 
   private execute(job: Job): Promise<void> {
@@ -1137,7 +1075,7 @@ export class TeamRun {
     const res = await this.runner.call({
       member: { name: m.name, task: o.task, backend: m.backend, profile, cwd: o.cwd },
       prompt: full, schemaName, logPrefix: callId,
-      check: check as (data: unknown) => string[], signal: this.abort.signal, session: { keep, ...(resume ? { resume } : {}) },
+      check: check as (data: unknown) => string[], signal: this.loop.signal, session: { keep, ...(resume ? { resume } : {}) },
       budget: this.callBudget(), attachments: files,
     });
     s.usage.calls += res.calls;
@@ -1359,7 +1297,7 @@ export class TeamRun {
     }
     const s = this.state;
     if (s.phase !== "EXECUTION" && s.phase !== "INTEGRATION") return true;
-    if (![...this.running.keys()].some((k) => !k.startsWith("pm:"))) return true;
+    if (![...this.loop.running.keys()].some((k) => !k.startsWith("pm:"))) return true;
     const now = Date.now();
     this.lessonsOwedSince ??= now;
     const wait = (this.o.reportIntervalMs ?? REPORT_INTERVAL_MS) - (now - this.lessonsOwedSince);
@@ -1571,7 +1509,7 @@ export class TeamRun {
    * (the same request, the same words), and the run asks it again when it is reopened. Nothing is decided by it.
    */
   private putOff(request: ClarificationRequest): void {
-    this.deferred.add(request.id);
+    this.approvals.deferred.add(request.id);
     this.o.bus.emit({ type: "clarification.closed", id: request.id, callId: request.callId, status: "deferred" });
     this.save();
   }
@@ -1580,7 +1518,7 @@ export class TeamRun {
     const s = this.state;
     if (response.kind !== "answered") return this.putOff(request);
     if (!ledgerAnswer(s.clarifications, request.id, request.callId, response.answers, nowIso())) {
-      this.deferred.add(request.id);
+      this.approvals.deferred.add(request.id);
       return;
     }
     this.o.bus.emit({ type: "clarification.answered", id: request.id, callId: request.callId, answers: response.answers });
@@ -1655,7 +1593,7 @@ export class TeamRun {
     if (response.kind !== "answered") return this.putOff(request);
     // A request that is closed already (a replaced one, a repeated answer) is refused by the ledger: it decides nothing.
     if (!ledgerAnswer(s.clarifications, request.id, request.callId, response.answers, nowIso())) {
-      this.deferred.add(request.id);
+      this.approvals.deferred.add(request.id);
       return;
     }
     this.o.bus.emit({ type: "clarification.answered", id: request.id, callId: request.callId, answers: response.answers });
@@ -1699,7 +1637,7 @@ export class TeamRun {
   private reopenGovernance(): void {
     const s = this.state;
     const work = governanceWork(s);
-    const free = (id: string) => !this.open.has(id) && !this.deferred.has(id) && !this.announced.has(id);
+    const free = (id: string) => !this.approvals.handled(id) && !this.approvals.announced.has(id);
     for (const ex of work.pending) {
       const id = ex.decision!.requestId!;
       if (!free(id)) continue;
@@ -2002,7 +1940,7 @@ export class TeamRun {
       this.note({ kind: e.reason === "planning" ? "disagreement" : "deviation", source: { kind: "escalation", escalationId: e.id }, reportedBy: "agentduo", summary: e.text });
     }
     // The jobs that failed on it may run again: the answer is something new.
-    for (const key of [...this.failures.keys()]) if (!e.task || key.endsWith(`:${e.task}`)) this.failures.delete(key);
+    this.loop.forgetFailures((key) => !e.task || key.endsWith(`:${e.task}`));
     if (e.task) {
       const t = this.task(e.task);
       if (t.status === "blocked" && t.question?.escalated) {
@@ -2458,9 +2396,9 @@ export class TeamRun {
     const cwd = await tg.checkout(GATES, commit);
     const results = await runGates({
       gates: this.o.cfg.gates, repo: cwd, logDir: join(this.o.store.dir, "logs"), label: `${String(nextSeq(s)).padStart(3, "0")}-${id ?? "integration"}`,
-      defaultTimeoutSec: this.o.cfg.limits.gate_timeout_sec, maxOutputChars: this.o.cfg.limits.max_gate_output_chars, bus: this.o.bus, signal: this.abort.signal,
+      defaultTimeoutSec: this.o.cfg.limits.gate_timeout_sec, maxOutputChars: this.o.cfg.limits.max_gate_output_chars, bus: this.o.bus, signal: this.loop.signal,
     }).catch((e) => {
-      if (this.abort.signal.aborted) throw new Interrupted();
+      if (this.loop.signal.aborted) throw new Interrupted();
       throw e;
     });
     const passed = requiredPassed(results);
