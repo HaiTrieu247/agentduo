@@ -1,0 +1,266 @@
+{
+  "title": "The PI's contract for an experiment",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "contract",
+    "answers",
+    "note"
+  ],
+  "properties": {
+    "contract": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "metrics",
+        "runs",
+        "seeds",
+        "aggregate",
+        "supports",
+        "refutes",
+        "eval",
+        "notes"
+      ],
+      "properties": {
+        "metrics": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "key",
+              "description",
+              "better"
+            ],
+            "properties": {
+              "key": {
+                "type": "string",
+                "description": "Its key in metrics.json"
+              },
+              "description": {
+                "type": "string"
+              },
+              "better": {
+                "type": "string",
+                "enum": [
+                  "higher",
+                  "lower"
+                ]
+              }
+            }
+          },
+          "description": "What the evaluator measures"
+        },
+        "runs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "name",
+              "kind",
+              "purpose"
+            ],
+            "properties": {
+              "name": {
+                "type": "string",
+                "description": "A short name the batches use: baseline, idea, idea-no-swap"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "baseline",
+                  "idea",
+                  "ablation"
+                ]
+              },
+              "purpose": {
+                "type": "string"
+              }
+            }
+          },
+          "description": "Every run the full batch must have"
+        },
+        "seeds": {
+          "type": "integer",
+          "description": "Runs of each required run in the full batch, one per seed"
+        },
+        "aggregate": {
+          "type": "string",
+          "enum": [
+            "mean",
+            "median"
+          ],
+          "description": "How a run's seeds aggregate"
+        },
+        "supports": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "of",
+              "metric",
+              "op",
+              "value",
+              "vs",
+              "margin"
+            ],
+            "properties": {
+              "of": {
+                "type": "string",
+                "description": "A required run's name"
+              },
+              "metric": {
+                "type": "string",
+                "description": "A metric's key"
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "<",
+                  "<=",
+                  ">",
+                  ">="
+                ]
+              },
+              "value": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "description": "Compare with this number (null: with vs)"
+              },
+              "vs": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Compare with this run's same metric (null: with value)"
+              },
+              "margin": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "description": "Added to vs's value (null: 0)"
+              }
+            }
+          },
+          "description": "Every clause holds: the hypothesis is supported"
+        },
+        "refutes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "of",
+              "metric",
+              "op",
+              "value",
+              "vs",
+              "margin"
+            ],
+            "properties": {
+              "of": {
+                "type": "string",
+                "description": "A required run's name"
+              },
+              "metric": {
+                "type": "string",
+                "description": "A metric's key"
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "<",
+                  "<=",
+                  ">",
+                  ">="
+                ]
+              },
+              "value": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "description": "Compare with this number (null: with vs)"
+              },
+              "vs": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Compare with this run's same metric (null: with value)"
+              },
+              "margin": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "description": "Added to vs's value (null: 0)"
+              }
+            }
+          },
+          "description": "Every clause holds: the hypothesis is refuted"
+        },
+        "eval": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "command",
+            "sample",
+            "wrong"
+          ],
+          "properties": {
+            "command": {
+              "type": "string",
+              "description": "Run in the frozen copy of eval/; {outputs}: a run's output folder, {metrics}: the metrics.json to write"
+            },
+            "sample": {
+              "type": "string",
+              "description": "A folder of eval/ holding a run's output, which must yield every metric"
+            },
+            "wrong": {
+              "type": "string",
+              "description": "A folder of eval/ holding an output that must not satisfy supports"
+            }
+          }
+        },
+        "notes": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "answers": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "issue",
+          "answer"
+        ],
+        "properties": {
+          "issue": {
+            "type": "string"
+          },
+          "answer": {
+            "type": "string"
+          }
+        }
+      },
+      "description": "Your answer to each issue of the check this version follows"
+    },
+    "note": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  }
+}

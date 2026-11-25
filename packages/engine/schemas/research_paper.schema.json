@@ -1,0 +1,82 @@
+{
+  "title": "The PI's paper",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "title",
+    "abstract",
+    "sections",
+    "answers",
+    "note"
+  ],
+  "properties": {
+    "title": {
+      "type": "string"
+    },
+    "abstract": {
+      "type": "string",
+      "description": "LaTeX, without the abstract environment"
+    },
+    "sections": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "kind",
+          "title",
+          "latex"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "introduction",
+              "related_work",
+              "method",
+              "setup",
+              "results",
+              "discussion",
+              "limitations",
+              "conclusion",
+              "other"
+            ]
+          },
+          "title": {
+            "type": "string"
+          },
+          "latex": {
+            "type": "string",
+            "description": "The section's body in LaTeX, without \\section"
+          }
+        }
+      }
+    },
+    "answers": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "issue",
+          "answer"
+        ],
+        "properties": {
+          "issue": {
+            "type": "string"
+          },
+          "answer": {
+            "type": "string"
+          }
+        }
+      },
+      "description": "Your answer to each issue of the review this version follows"
+    },
+    "note": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  }
+}

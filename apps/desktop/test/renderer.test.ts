@@ -126,6 +126,11 @@ describe("settings editors", () => {
     });
     expect(research.find((e) => e.key === "research.limits.shortlist")).toMatchObject({ max: 5 });
     expect(settingLabel("research.limits.shortlist")).toBe("Ideas you choose from");
+    // Phases 2 and 3: the experiments' and the paper's limits, each in a card of its own.
+    expect(group.cards.find((c) => c.title === "Experiments")?.keys).toEqual(["research.limits.max_contract_rounds", "research.limits.max_fix_rounds",
+      "research.limits.max_parallel_runs", "research.limits.max_compute_hours"]);
+    expect(group.cards.find((c) => c.title === "Paper")?.keys).toEqual(["research.limits.max_paper_rounds"]);
+    expect(editorKind(research.find((e) => e.key === "research.limits.max_fix_rounds")!)).toBe("number");
     expect(RESOLVER_NAMES).toEqual({ arxiv: "arXiv", crossref: "Crossref", openalex: "OpenAlex" });
     // The key itself is never in the file, and an app opened from a launcher gets only PATH from the shell.
     expect(settingHelp("research.sources.openalex_key_env")).toMatch(/never saved/);

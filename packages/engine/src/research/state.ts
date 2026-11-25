@@ -19,9 +19,16 @@ export function newResearchState(id: string, request: string): ResearchState {
     plans: [], summary: null, decisions: [], members: [], searchable: {}, searchNotes: {}, blocked: null, outcome: null, written: null,
     messages: [{ seq: 1, at, from: "user", text: request }], advisorSeen: 0, sessions: {}, clarifications: [], waiting: null,
     usage: { calls: 0, unpricedCalls: 0, costUsd: 0, tokens: 0, workSec: 0, byMember: {} }, budget: null, warnings: [], seq: 1,
-    jobs: [], phases: [{ phase: "BRIEF", at }], report: null,
+    jobs: [], phases: [{ phase: "BRIEF", at }], report: null, ...laterStages(),
   };
 }
+
+/** What phases 2 and 3 hold before they start (a run saved before they existed holds none of it). */
+export const laterStages = (): Pick<ResearchState, "stage" | "gates" | "runSetups" | "approvedRunSetup" | "experiments" | "batches" | "runs" | "compute" |
+  "deviations" | "paperSetups" | "approvedPaperSetup" | "paper" | "answered"> => ({
+  stage: 1, gates: [], runSetups: [], approvedRunSetup: null, experiments: [], batches: [], runs: [], compute: { sec: 0, limitHours: null },
+  deviations: [], paperSetups: [], approvedPaperSetup: null, paper: null, answered: [],
+});
 
 /** The next number of the run's sequence (messages, request ids). */
 export const nextSeq = (state: ResearchState): number => ++state.seq;
@@ -83,6 +90,8 @@ export class ResearchStore {
     state.jobs ??= [];
     state.phases ??= [];
     state.report ??= null;
+    // A run saved before phases 2 and 3 existed.
+    for (const [key, value] of Object.entries(laterStages())) (state as unknown as Record<string, unknown>)[key] ??= value;
     return state;
   }
 
@@ -100,7 +109,7 @@ export class ResearchStore {
   }
 
   /** The dossier as it stands, in the run's folder (refreshed after every phase). */
-  writeDossier(files: Record<string, string>): void {
+  writeDossier(files: Record<string, string | Uint8Array>): void {
     for (const [rel, text] of Object.entries(files)) {
       const path = join(this.dir, "dossier", ...rel.split("/"));
       mkdirSync(join(path, ".."), { recursive: true });

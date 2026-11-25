@@ -2,6 +2,8 @@
 // done from agentduo's record of the run (`processRecord`), and agentduo appends its own numbers (`reportNumbers`), which
 // no agent writes. When the advisor's turn fails, the report holds the numbers alone and says the text is missing.
 import { checkTable } from "./dossier.js";
+import { experimentNumbers } from "./experiments/render.js";
+import { paperNumbers } from "./paper/review.js";
 import { duration, jobSeconds } from "./jobs.js";
 import type { ResearchJobRecord, ResearchState } from "./model.js";
 
@@ -112,6 +114,8 @@ export function reportNumbers(s: ResearchState, end: string): string {
       ...usageRows(s).map((r) => `| ${cell(r.member)} | ${r.role} | ${r.cli} | ${r.calls} | ${r.tokens} | ${r.cost} |`),
       `| All | | | ${u.calls} | ${u.tokens} | ${money(u.costUsd)}${u.unpricedCalls ? ` + ${u.unpricedCalls} call(s) of unknown cost` : ""} |`].join("\n"),
     `Agent work: ${duration(u.workSec)}, waits for you left out.`,
+    experimentNumbers(s),
+    paperNumbers(s),
   ].filter(Boolean).join("\n\n");
 }
 

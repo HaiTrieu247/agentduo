@@ -16,7 +16,7 @@ import { answerActivities, resumeHint, resumeLabel, withObserved } from "@agentd
 import type { ArtifactName, DecisionChoice, PipelineStep, Problem, UiUpdate } from "./protocol.js";
 import type { TeamMemberView, TeamPhase, TeamTaskView } from "@agentduo/engine/team/model";
 import type { CheckTable } from "@agentduo/engine/research/dossier";
-import type { ResearchJobRecord, ResearchPhase } from "@agentduo/engine/research/model";
+import type { ExpRun, ResearchJobRecord, ResearchPhase } from "@agentduo/engine/research/model";
 import type { ResearchMemberView } from "@agentduo/engine/events";
 
 /** A team run of this tab (packages/engine/src/team): its phase, members and tasks, and what each member does now. */
@@ -39,6 +39,8 @@ export interface ResearchCard {
   members: ResearchMemberView[];
   working: Array<{ member: string; job: string; unit: string | null; since: number; last: string | null }>;
   counts: CheckTable | null;
+  /** Where phase 2 or 3 stands, in a line (each experiment's step; the paper's version); absent before phase 2. */
+  progress?: string | null;
   /** How it last ended in this tab (stopped, waiting…); null while it runs. */
   outcome: string | null;
 }
@@ -133,7 +135,9 @@ export type TimelineItem = { id: string } & (
   }
   /** What a team's PM (or a research run's advisor: `who`) says to the user, and what it shows beside it. */
   | { kind: "pm"; text: string; who?: string }
-  | { kind: "document"; docKind: "brief" | "plan" | "acceptance" | "ideas" | "dossier"; title: string; text: string }
+  | { kind: "document"; docKind: "brief" | "plan" | "acceptance" | "ideas" | "dossier" | "setup" | "batch" | "experiments" | "paper"; title: string; text: string }
+  /** A run of a research experiment (phase 2): its record as the run last sent it (its command, where, state, metrics). */
+  | { kind: "exprun"; run: ExpRun }
   /**
    * A research run's member call (a job): its record as the run last sent it, the latest of what it did, when it last
    * showed output (`lastAt`, this tab's clock) and its tokens so far while it runs.
@@ -287,7 +291,7 @@ function onResearch(s: ViewState, e: Extract<DuoEvent, { type: `research.${strin
   const r = s.research ?? null;
   switch (e.type) {
     case "research.started":
-      return { ...runDivider(s, e.runId, e.request), research: { runId: e.runId, request: e.request, phase: "BRIEF", members: e.members, working: [], counts: null, outcome: null } };
+      return { ...runDivider(s, e.runId, e.request), research: { runId: e.runId, request: e.request, phase: "BRIEF", members: e.members, working: [], counts: null, progress: null, outcome: null } };
     case "research.phase":
       return r && r.runId === e.runId ? { ...s, research: { ...r, phase: e.phase } } : s;
     case "research.member": {
@@ -313,6 +317,16 @@ function onResearch(s: ViewState, e: Extract<DuoEvent, { type: `research.${strin
     }
     case "research.ledger":
       return r && r.runId === e.runId ? { ...s, research: { ...r, counts: e.counts } } : s;
+    case "research.progress":
+      return r && r.runId === e.runId ? { ...s, research: { ...r, progress: e.text } } : s;
+    case "research.run": {
+      // One row per run, drawn anew as it changes; the evaluator's own runs too (they are commands you approved).
+      const i = s.timeline.findLastIndex((x) => x.kind === "exprun" && x.run.id === e.run.id);
+      if (i < 0) return push(s, { kind: "exprun", run: e.run });
+      const timeline = s.timeline.slice();
+      timeline[i] = { ...(timeline[i] as Extract<TimelineItem, { kind: "exprun" }>), run: e.run };
+      return { ...s, timeline };
+    }
     case "research.retry":
       // The job's row shows it (its attempts and why), from the run's research.job.
       return s;
@@ -526,7 +540,7 @@ function onEvent(s: ViewState, e: DuoEvent, now: number): ViewState {
     case "team.document": case "team.finished":
       return onTeam(s, e, now);
     case "research.started": case "research.phase": case "research.member": case "research.activity": case "research.ledger": case "research.retry":
-    case "research.usage": case "research.job":
+    case "research.usage": case "research.job": case "research.run": case "research.progress":
     case "research.message": case "research.document": case "research.finished":
       return onResearch(s, e, now);
     case "phase.started":

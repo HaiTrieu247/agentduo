@@ -37,8 +37,8 @@ describe("worker requests", () => {
     expect([init({}), init({ discover: true }), init({ discover: false })].map((r) => r.type === "initialize" && r.discover)).toEqual([true, true, false]);
   });
 
-  it("is protocol 15 (research runs' jobs); takes only the permission modes the chat offers", () => {
-    expect(PROTOCOL_VERSION).toBe(15);
+  it("is protocol 16 (research phases 2 and 3); takes only the permission modes the chat offers", () => {
+    expect(PROTOCOL_VERSION).toBe(16);
     const setting = (s: unknown) => parseRequestEnvelope(envelope({ type: "setting", conversation: "c-1", setting: s })).request;
     for (const mode of ["manual", "acceptEdits", "auto"]) expect(setting({ target: "mode", mode })).toMatchObject({ setting: { target: "mode", mode } });
     expect(setting({ target: "mode" })).toMatchObject({ setting: { target: "mode" } });

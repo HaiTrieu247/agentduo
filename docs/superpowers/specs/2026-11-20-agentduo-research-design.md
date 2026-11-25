@@ -6,7 +6,8 @@ Status: implemented (phase 1). Builds on `2026-10-27-agentduo-channel-design.md`
 behaviour.
 
 The design was agreed in chat on 2026-11-20, one question at a time and in three sections, after a literature study
-(`reports/Tác tử AI tự nghiên cứu.md`, not committed). This document is phase 1 of three. The spec and plan review gates
+(`reports/Tác tử AI tự nghiên cứu.md`, not committed). This document is phase 1 of three; phases 2 (experiments) and 3 (a
+paper) are `2026-11-25-agentduo-research-experiments-paper-design.md`. The spec and plan review gates
 were skipped at the user's request (implementation started right after the spec was written).
 
 **Changed while building it.** The PI names 1 to `max_topics` topics (a narrow question may need one). Ideas come from the

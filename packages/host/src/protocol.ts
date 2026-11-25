@@ -38,8 +38,10 @@ import type { ViewAction, ViewState } from "./viewState.js";
  * 13: teams (packages/engine/src/team): the composer's `team` route, and the `team.*` events.
  * 14: research runs (packages/engine/src/research): the composer's `research` route, and the `research.*` events.
  * 15: a research run's jobs (`research.job`: each member call, whole, as it changes).
+ * 16: research phases 2 and 3: an experiment's runs (`research.run`, each whole as it changes), where a phase stands
+ *    (`research.progress`), and the documents `setup`, `batch`, `experiments` and `paper`.
  */
-export const PROTOCOL_VERSION = 15;
+export const PROTOCOL_VERSION = 16;
 
 export const BACKENDS = ["codex", "claude"] as const;
 /** How the composer's text is meant: a message (to the recipient, or a slash command), a pipeline task, or a question to discuss. */

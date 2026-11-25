@@ -19,7 +19,7 @@ import YAML from "yaml";
 import { userConfigPath } from "@agentduo/engine/config/config";
 import { acquireWorkspaceLock, RunStore, type RunState } from "@agentduo/engine/workflow/state";
 import { approval, critique, finding, impl, plan, review } from "@agentduo/engine/testing/builders";
-import { researchOut } from "@agentduo/engine/testing/research-builders";
+import { outClaim, outSource, researchOut } from "@agentduo/engine/testing/research-builders";
 import { CHECK_GATE, userDataEnv } from "@agentduo/engine/testing/config";
 import { FakeClis } from "@agentduo/engine/testing/fake-clis";
 import { png } from "@agentduo/engine/testing/images";
@@ -1041,5 +1041,82 @@ describe("agentduo desktop", () => {
     await send("/research abort");
     await page.locator(`${SHOWN} .team-working`).waitFor({ state: "detached", timeout: 30_000 }).catch(() => undefined);
     await quit();
+  });
+
+  it("asks before each phase, then runs an approved batch on this machine and draws each run as a row with its metrics", async () => {
+    // No source lookups (no network), one round of ideas, one call at a time: in the user config, for whichever project is open.
+    const file = userConfigPath(env);
+    const before = readFileSync(file, "utf8");
+    writeFileSync(file, YAML.stringify({ ...YAML.parse(before), research: { max_parallel: 1, limits: { max_idea_rounds: 1 }, sources: { resolvers: [] } } }));
+    try {
+      const idea = (key: string, title: string) => ({ key, gap: "G1", title, hypothesis: `${title} works`, prediction: "p", approach: "a", nearest: [{ source: "S1", difference: "d" }], pitch: title });
+      const novel = (ids: string[]) => ({ output: { verdicts: ids.map((id) => ({ idea: id, verdict: "novel", closest: ["S1"], duplicate_of: null, note: null })), sources: [] } });
+      const score = "import { readFileSync, writeFileSync } from 'node:fs';\nconst r = JSON.parse(readFileSync(process.argv[2] + '/result.json', 'utf8'));\nwriteFileSync(process.argv[3], JSON.stringify({ acc: r.acc }));\n";
+      const runJs = "import { mkdirSync, writeFileSync } from 'node:fs';\nconst [, , name, out] = process.argv;\nmkdirSync(out, { recursive: true });\n" +
+        "writeFileSync(out + '/result.json', JSON.stringify({ acc: name === 'idea' ? 0.9 : 0.7 }));\n";
+      const pilot = ["baseline", "idea"].map((name) => ({ name, kind: name, purpose: name, command: `node run.mjs ${name} {out}`, seed: 1, subset: true, minutes: 1 }));
+      fake.setScenario({
+        research_advisor_conversation: [{ output: researchOut.advisor.brief() }],
+        research_topics: [{ output: researchOut.topics(["scout-1"]) }],
+        "research_survey:scout-1": [{ activities: [{ tool: "WebSearch", input: { query: "position bias" } }],
+          output: researchOut.survey({ sources: [outSource("s1", "2502.18864", "Accelerating scientific discovery")], claims: [outClaim("c1", "Debates remove position bias [s1].", "s1")] }) }],
+        "research_support:critic-1": [{ output: researchOut.support(["C1"]) }],
+        research_gaps: [{ output: { gaps: [{ key: "g1", statement: "Nobody swaps twice", kind: "unexplored", nearest: ["S1"], why_open: "Only once [C1].", rests_on: ["C1"] }], sources: [], claims: [] } }],
+        research_gap_check: [{ output: researchOut.gapCheck(["G1"]) }],
+        "research_ideas:scout-1": [{ output: { ideas: [idea("i1", "Double swap"), idea("i2", "Vote")], sources: [] } }],
+        "research_ideas:scout-2": [{ output: { ideas: [idea("i1", "Debate")], sources: [] } }],
+        "research_novelty:critic-1": [novel(["I1", "I2"])],
+        "research_novelty:critic-2": [novel(["I3"])],
+        "research_ranking:critic-1": [{ output: researchOut.ranking(["I1", "I2", "I3"]) }],
+        "research_ranking:critic-2": [{ output: researchOut.ranking(["I1", "I2", "I3"]) }],
+        research_advisor_ideas: [{ output: researchOut.advisor.none("Three ideas.") }],
+        research_plan: [{ output: researchOut.plan() }],
+        research_critique: [{ output: researchOut.critique("pass") }],
+        research_advisor_summary: [{ output: researchOut.advisor.summary() }],
+        research_advisor_run_setup: [{ output: researchOut.advisor.runSetup(["I1"]) }],
+        research_contract: [{ output: researchOut.contract({ seeds: 1 }), write: { "eval/score.mjs": score, "eval/sample/result.json": '{"acc": 0.8}', "eval/wrong/result.json": '{"acc": 0}' } }],
+        research_contract_check: [{ output: researchOut.contractCheck("pass") }],
+        research_code: [{ output: researchOut.engineer(pilot), write: { "code/run.mjs": runJs } }],
+        research_run_review: [{ output: researchOut.runReview("bad") }],
+      });
+      await launch();
+      await page.locator(`${SHOWN} .composer-input`).waitFor({ timeout: 30_000 });
+      const card = page.locator(`${SHOWN} .card.question`);
+      /** Answers the question card with this header: the options (by label), then Submit. */
+      const answer = async (header: string, ...labels: string[]) => {
+        await card.filter({ hasText: header }).waitFor({ timeout: 60_000 });
+        for (const label of labels) await card.locator(".q-option", { hasText: label }).first().click();
+        await card.getByRole("button", { name: "Submit answers" }).click();
+        await card.filter({ hasText: header }).waitFor({ state: "detached", timeout: 30_000 });
+      };
+      await send("/research How do LLM judges fail?");
+      await answer("Brief", "Approve");
+      await answer("Ideas", "I1 · Double swap");
+      await answer("Dossier", "Sign");
+      // The gate to the experiments: the frozen plans to test, or stop here.
+      await card.filter({ hasText: "Next phase" }).waitFor({ timeout: 60_000 });
+      expect(await card.locator(".q-option").allTextContents()).toEqual([expect.stringContaining("I1 · Double swap"), expect.stringContaining("Stop here")]);
+      await answer("Next phase", "I1 · Double swap");
+      await answer("Run setup", "Approve");
+      await answer("Evaluator check", "Run on this machine");
+      // The pilot's approval lists each command exactly as it runs.
+      await card.filter({ hasText: "Batch B2" }).waitFor({ timeout: 60_000 });
+      expect(await card.textContent()).toContain("node run.mjs idea ../runs/R4/outputs");
+      await answer("Batch B2", "Run on this machine");
+      // Each run is a row: the evaluator's own runs and the pilot's, scored with the frozen evaluator.
+      const row = (id: string) => page.locator(`${SHOWN} .job-row[data-run="${id}"]`);
+      await row("R4").locator(".job-meta", { hasText: "done · acc 0.9" }).waitFor({ timeout: 60_000 });
+      expect(await row("R3").locator(".job-meta").textContent()).toBe("done · acc 0.7");
+      expect(await row("R1").textContent()).toContain("I1 evaluator on sample");
+      await row("R4").locator("summary").click();
+      expect(await row("R4").locator(".job-facts").textContent()).toContain("node run.mjs idea ../runs/R4/outputs");
+      // The pilot review found it cannot test the plan: the experiments end with the pilot's verdict, and the gate to the paper asks again.
+      await answer("Next phase", "Stop here");
+      await seeInChat("The experiments are done.", 60_000);
+      expect(await page.locator(`${SHOWN} .team-doc summary`, { hasText: "Experiments" }).count()).toBeGreaterThan(0);
+    } finally {
+      await quit();
+      writeFileSync(file, before);
+    }
   });
 });

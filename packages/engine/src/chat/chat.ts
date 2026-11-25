@@ -29,7 +29,9 @@ import { teamConfigErrors, teamMembers } from "../team/config.js";
 import { TeamStore } from "../team/state.js";
 import { conversationTeam, resumableTeam, TeamRun, teamRosterText, teamStatusText, undoTeam, type TeamOutcome } from "../team/team.js";
 import { researchConfigErrors, researchMembers } from "../research/config.js";
-import { conversationResearch, ResearchRun, researchStatusText, undoResearch, type ResearchOutcome } from "../research/research.js";
+import {
+  abortResearch, conversationLatestResearch, conversationResearch, ResearchRun, researchStatusText, undoResearch, waitingText, type ResearchOutcome,
+} from "../research/research.js";
 import { ResearchStore } from "../research/state.js";
 
 /** idle: ready; running: a pipeline run is going; answering: an agent answers a question; paused: a run was stopped with Esc. */
@@ -1229,14 +1231,14 @@ export class Chat {
           ui.info("No research run to abort.");
           return;
         }
-        const store = ResearchStore.open(this.o.runsDir, id);
-        const state = store.load();
-        state.phase = "ABORTED";
-        store.save(state);
+        // Its runs still running on this machine are stopped too.
+        abortResearch(this.o.runsDir, id);
         this.pausedResearch = null;
         ui.info(`Research run ${id} is aborted; nothing of it went into your folder.`);
         return;
       }
+      case "continue":
+        return this.continueResearch(input.runId);
       case "undo": {
         if (this.active) return this.busy();
         const id = input.runId ?? ResearchStore.list(this.o.runsDir).filter((s) => s.written).at(-1)?.id;
@@ -1255,6 +1257,62 @@ export class Chat {
         }
         return;
       }
+    }
+  }
+
+  /**
+   * /research continue [run]: this conversation's latest research run (or the one named) goes on; one that ended at a gate
+   * between two phases, or ended phase 1 before phases 2 and 3 existed, asks the gate again.
+   */
+  private continueResearch(runId: string | null): void {
+    if (this.active) return this.busy();
+    if (this.elsewhere()) return;
+    let id: string | null = null;
+    if (runId) {
+      if (!RUN_ID.test(runId) || runId.includes("..")) {
+        this.o.ui.info(`No research run ${runId}.`, "error");
+        return;
+      }
+      id = runId;
+    } else id = this.pausedResearch ?? conversationLatestResearch(this.o.runsDir, this.conversation.id)?.id ?? null;
+    if (!id) {
+      this.o.ui.info("No research run of this conversation to continue. /research <question> starts one.");
+      return;
+    }
+    const release = this.takeWorkspace();
+    if (!release) return;
+    try {
+      let run: ResearchRun;
+      try {
+        run = ResearchRun.resume({
+          runsDir: this.o.runsDir, id, workspace: this.o.workspace, bus: this.o.bus, decider: this.o.clarifier, permissions: this.o.permissions, env: this.env,
+          ...(this.o.researchFetch ? { fetch: this.o.researchFetch } : {}),
+        });
+      } catch {
+        release();
+        this.o.ui.info(`No research run ${id}.`, "error");
+        return;
+      }
+      const cannot = run.continueStage();
+      if (cannot) {
+        release();
+        this.o.ui.info(`Research run ${id} cannot go on: ${cannot}.`);
+        return;
+      }
+      const problem = missingCli(this.cfg, [...new Set(run.members.map((m) => m.backend))], this.env);
+      if (problem) {
+        release();
+        this.o.ui.info(problem.message, "error");
+        return;
+      }
+      const raised = run.raiseBudget();
+      if (raised.length) this.o.ui.info(`Budget: ${raised.join("; ")}.`);
+      this.pausedResearch = null;
+      this.o.ui.info(`Research run ${id} goes on. Your messages go to the advisor.`);
+      this.runResearch(run, release, run.state.request);
+    } catch (e) {
+      if (!this.runsWith(release)) release();
+      throw e;
     }
   }
 
@@ -1369,14 +1427,17 @@ export class Chat {
       const st = run.state;
       if (outcome === "done") {
         // The advisor's last answer says where the dossier is and how to take it back out.
-        conversation.addEarlier({ task: firstLine(question, 200), outcome: `researched; dossier in ${st.written?.dir ?? "the run"}`, runId: run.id });
+        conversation.addEarlier({
+          task: firstLine(question, 200), runId: run.id,
+          outcome: `researched; dossier in ${st.written?.dir ?? "the run"}${st.experiments.length ? `; ${st.experiments.length} experiment(s)` : ""}${st.paper?.best ? "; a paper" : ""}`,
+        });
       } else if (outcome === "aborted") {
         this.o.ui.info(`Research run ${run.id} is aborted; nothing of it went into your folder.`);
       } else {
         this.pausedResearch = run.id;
         this.o.ui.info(outcome === "stopped"
           ? "The research team stopped. /resume continues it (/resume <message> also tells the advisor something); /research abort ends it."
-          : `The research team waits (${st.waiting ? `for your ${st.waiting.kind === "questions" ? "answers" : st.waiting.kind === "dossier" ? "signature on the dossier" : st.waiting.kind === "ideas" ? "choice of ideas" : "approval of the brief"}` : "for you"}). /resume continues it.`);
+          : `The research team waits (${st.waiting ? `for your ${waitingText(st.waiting.kind)}` : "for you"}). /resume continues it.`);
       }
     })().finally(() => this.settled(exec));
   }

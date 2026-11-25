@@ -1,0 +1,114 @@
+{
+  "title": "The engineer's code and batch",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "summary",
+    "files",
+    "batch",
+    "answers",
+    "note"
+  ],
+  "properties": {
+    "summary": {
+      "type": "string",
+      "description": "What you wrote or changed, in a few lines"
+    },
+    "files": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "The files you wrote or changed, relative to the experiment's folder"
+    },
+    "batch": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "runs"
+      ],
+      "properties": {
+        "runs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "name",
+              "kind",
+              "purpose",
+              "command",
+              "seed",
+              "subset",
+              "minutes"
+            ],
+            "properties": {
+              "name": {
+                "type": "string",
+                "description": "A required run's name from the contract"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "baseline",
+                  "idea",
+                  "ablation"
+                ]
+              },
+              "purpose": {
+                "type": "string"
+              },
+              "command": {
+                "type": "string",
+                "description": "Run in code/; {out} stands for the run's output folder"
+              },
+              "seed": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "subset": {
+                "type": "boolean",
+                "description": "On a subset of the data (a pilot)"
+              },
+              "minutes": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "description": "Your estimate"
+              }
+            }
+          }
+        }
+      }
+    },
+    "answers": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "finding",
+          "answer"
+        ],
+        "properties": {
+          "finding": {
+            "type": "string"
+          },
+          "answer": {
+            "type": "string"
+          }
+        }
+      },
+      "description": "What you did about each finding of the review that sent the code back"
+    },
+    "note": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  }
+}

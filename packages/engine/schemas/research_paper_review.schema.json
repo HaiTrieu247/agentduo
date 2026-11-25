@@ -1,0 +1,88 @@
+{
+  "title": "A critic's review of the paper",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "scores",
+    "overall",
+    "issues",
+    "summary"
+  ],
+  "properties": {
+    "scores": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "soundness",
+        "evidence",
+        "honesty",
+        "clarity"
+      ],
+      "properties": {
+        "soundness": {
+          "type": "integer",
+          "description": "1 to 10"
+        },
+        "evidence": {
+          "type": "integer",
+          "description": "1 to 10"
+        },
+        "honesty": {
+          "type": "integer",
+          "description": "1 to 10"
+        },
+        "clarity": {
+          "type": "integer",
+          "description": "1 to 10"
+        }
+      }
+    },
+    "overall": {
+      "type": "integer",
+      "description": "1 to 10"
+    },
+    "issues": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "key",
+          "severity",
+          "issue",
+          "where",
+          "evidence"
+        ],
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "Your own key"
+          },
+          "severity": {
+            "type": "string",
+            "enum": [
+              "critical",
+              "high",
+              "medium",
+              "low"
+            ]
+          },
+          "issue": {
+            "type": "string"
+          },
+          "where": {
+            "type": "string",
+            "description": "The section, or the sentence's first words"
+          },
+          "evidence": {
+            "type": "string",
+            "description": "What shows it: a file, a run, a ledger id, or the paper's words"
+          }
+        }
+      }
+    },
+    "summary": {
+      "type": "string"
+    }
+  }
+}

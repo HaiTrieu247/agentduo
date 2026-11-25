@@ -2,7 +2,7 @@ import { EventEmitter } from "node:events";
 import type { ClarificationAnswer, ClarificationRequest, ClarificationResponse, ClarificationStatus } from "./clarification/clarification.js";
 import type { ProfileName } from "./config/config.js";
 import type { CheckTable } from "./research/dossier.js";
-import type { ResearchJobRecord, ResearchPhase, ResearchRole } from "./research/model.js";
+import type { ExpRun, ResearchJobRecord, ResearchPhase, ResearchRole } from "./research/model.js";
 import type { TeamMemberView, TeamPhase, TeamTaskView } from "./team/model.js";
 
 export type Phase =
@@ -224,7 +224,11 @@ export type DuoEvent =
   /** What the advisor says to the user (the only agent the user hears from), or the user's message to the advisor. */
   | { type: "research.message"; runId: string; from: "advisor" | "user"; text: string; seq: number }
   /** Something the advisor shows beside its message: the brief, the ranked ideas, the dossier's summary. */
-  | { type: "research.document"; runId: string; kind: "brief" | "ideas" | "dossier"; title: string; text: string }
+  | { type: "research.document"; runId: string; kind: "brief" | "ideas" | "dossier" | "setup" | "batch" | "experiments" | "paper"; title: string; text: string }
+  /** A run of an experiment (phase 2), whole, each time it changes (proposed, queued, running, ended, scored). */
+  | { type: "research.run"; runId: string; run: ExpRun }
+  /** Where phase 2 or 3 stands, in a line (each experiment's step; the paper's version and score). */
+  | { type: "research.progress"; runId: string; text: string }
   /** A member call of the run, whole, each time it changes (started, its model known, retried, ended). */
   | { type: "research.job"; runId: string; job: ResearchJobRecord }
   /** The ledgers' counts, after a change: what was checked so far. */

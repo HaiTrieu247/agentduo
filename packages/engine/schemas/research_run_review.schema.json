@@ -1,0 +1,61 @@
+{
+  "title": "A critic's review of a batch",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "verdict",
+    "findings",
+    "note"
+  ],
+  "properties": {
+    "verdict": {
+      "type": "string",
+      "enum": [
+        "good",
+        "fix",
+        "bad"
+      ]
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "key",
+          "severity",
+          "issue",
+          "evidence"
+        ],
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "Your own key"
+          },
+          "severity": {
+            "type": "string",
+            "enum": [
+              "critical",
+              "high",
+              "medium",
+              "low"
+            ]
+          },
+          "issue": {
+            "type": "string"
+          },
+          "evidence": {
+            "type": "string",
+            "description": "A file of the experiment (path[:line], relative to its folder), or a log line quoted"
+          }
+        }
+      }
+    },
+    "note": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  }
+}

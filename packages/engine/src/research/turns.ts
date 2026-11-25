@@ -2,7 +2,7 @@
 // taking it. A problem says exactly what to correct: the retry sees only the messages and its own answer.
 import { parseQuestions } from "../clarification/clarification.js";
 import { claimProblems, markerProblems, type IncomingClaim } from "./claims.js";
-import type { IssueSeverity, PlanBody, PlanIssue, ResearchState } from "./model.js";
+import type { IssueSeverity, PaperSetup, PlanBody, PlanIssue, ResearchState, RunSetup } from "./model.js";
 import { sourceProblems, type IncomingSource } from "./sources.js";
 
 export type RawQuestion = { header: string; question: string; multi_select: boolean; options: Array<{ label: string; description: string }> };
@@ -28,7 +28,9 @@ export type AdvisorOut = {
     | { kind: "brief"; brief: BriefOut }
     | { kind: "change_brief"; brief: BriefOut }
     | { kind: "summary"; summary: string }
-    | { kind: "report"; report: string };
+    | { kind: "report"; report: string }
+    | { kind: "run_setup"; run_setup: Omit<RunSetup, "version" | "declined"> }
+    | { kind: "paper_setup"; paper_setup: Omit<PaperSetup, "version" | "declined"> };
 };
 
 export const toQuestions = (raw: RawQuestion[]) => parseQuestions(raw.map((q) => ({ header: q.header, question: q.question, multiSelect: q.multi_select, options: q.options })));

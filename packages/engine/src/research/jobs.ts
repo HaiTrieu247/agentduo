@@ -47,6 +47,8 @@ export const ADVISOR_TITLE: Record<string, string> = {
   search: "Tell you the scouts cannot search",
   failure: "Tell you a job failed",
   report: "Write the final report",
+  run_setup: "Ask how and where to run the experiments",
+  paper_setup: "Ask how to write the paper",
 };
 
 const count = <T extends string>(items: readonly T[], words: Record<T, string>): string =>
@@ -61,7 +63,8 @@ export function jobResult(kind: string, data: unknown): string {
       const did = d.action.kind === "questions" ? `asked ${plural(d.action.questions.length, "question")}`
         : d.action.kind === "brief" || d.action.kind === "change_brief" ? `wrote a brief: ${d.action.brief.title}`
           : d.action.kind === "summary" ? "wrote the dossier's summary"
-            : d.action.kind === "report" ? "wrote the final report" : "";
+            : d.action.kind === "report" ? "wrote the final report"
+              : d.action.kind === "run_setup" ? "wrote a run setup" : d.action.kind === "paper_setup" ? "wrote a paper setup" : "";
       return [said, did].filter(Boolean).join("; ") || "nothing to say";
     }
     case "topics": return plural((data as TopicsOut).topics.length, "topic");
@@ -98,10 +101,30 @@ export function jobResult(kind: string, data: unknown): string {
       const d = data as PlanOut;
       return d.answers.length ? `a revised plan, answering ${plural(d.answers.length, "issue")}` : "a plan";
     }
-    case "critique": {
+    case "critique": case "contract_check": {
       const d = data as CritiqueOut;
       const blocking = d.issues.filter((i) => i.severity === "critical" || i.severity === "high").length;
       return `${d.verdict === "pass" ? "passes" : "asks for a revision"}: ${plural(d.issues.length, "issue")}${blocking ? ` (${blocking} critical or high)` : ""}`;
+    }
+    case "contract": {
+      const d = data as { contract: { metrics: unknown[]; runs: unknown[]; seeds: number } };
+      return `a contract: ${plural(d.contract.metrics.length, "metric")}, ${plural(d.contract.runs.length, "required run")}, ${plural(d.contract.seeds, "seed")}`;
+    }
+    case "code": {
+      const d = data as { files: string[]; batch: { runs: unknown[] } };
+      return `${plural(d.files.length, "file")} of code; a batch of ${plural(d.batch.runs.length, "run")}`;
+    }
+    case "run_review": {
+      const d = data as { verdict: string; findings: unknown[] };
+      return `${d.verdict}: ${plural(d.findings.length, "finding")}`;
+    }
+    case "paper": {
+      const d = data as { title: string; sections: unknown[] };
+      return `${d.title} (${plural(d.sections.length, "section")})`;
+    }
+    case "paper_review": {
+      const d = data as { overall: number; issues: unknown[] };
+      return `${d.overall}/10, ${plural(d.issues.length, "issue")}`;
     }
     default: return "done";
   }

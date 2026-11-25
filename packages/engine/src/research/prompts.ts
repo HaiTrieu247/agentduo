@@ -13,16 +13,29 @@ export interface ResearchParts extends SessionPrompt {
   state: ResearchState;
 }
 
-const ROLE_WORDS = { advisor: "talks with the user", pi: "plans the survey, writes the gaps and the plans", scout: "surveys topics and proposes ideas", critic: "checks the others' work" } as const;
+const ROLE_WORDS = {
+  advisor: "talks with the user", pi: "plans the survey, writes the gaps, the plans, the contracts and the paper", scout: "surveys topics and proposes ideas",
+  critic: "checks the others' work", engineer: "writes the experiments' code and proposes their runs",
+} as const;
 
 const header = (kind: string, m: ResearchMember) => `[orchestrator-role: research_${kind}]\n[agentduo-member: ${m.name}]\n`;
 
-const intro = (m: ResearchMember) =>
+const STAGE_WORDS = {
+  1: "",
+  2: " Now, with the user's approval, it tests the frozen plans the user chose: a contract and an evaluator fixed before any result, code, batches " +
+    "of runs the user approves, and a verdict agentduo computes itself from the runs' metrics (a third ledger: runs R1, R2…).",
+  3: " Now it writes a paper on the experiments' results the user chose: every citation a source of the ledger, every number a run's.",
+} as const;
+
+const intro = (m: ResearchMember, stage: 1 | 2 | 3, writes: string | null) =>
   `You are ${m.name}, the ${m.role} of a research team that agentduo runs. The user talks only to the advisor. The team surveys the literature on ` +
   "the user's question, maps the gaps, proposes and ranks ideas, and plans how to test the ones the user chooses. agentduo keeps two ledgers: " +
   "sources (S1, S2…, each looked up by agentduo itself in arXiv or Crossref) and statements (C1, C2…, each pointing to sources or to other " +
-  "statements); a critic on another CLI than the author's checks every piece. You run in the user's folder: read what helps, write nothing there " +
-  "(agentduo writes every file). Follow your own configuration.";
+  `statements); a critic on another CLI than the author's checks every piece.${STAGE_WORDS[stage]} ` +
+  (writes
+    ? `You run in the folder named below: read what helps, and write only ${writes} (agentduo writes every other file). `
+    : "You run in the user's folder: read what helps, write nothing there (agentduo writes every file). ") +
+  "Follow your own configuration.";
 
 const CONTINUED = "This message continues your session. Your earlier turns in it hold what you were given (the team, the brief, the ledgers' parts) " +
   "and your own answers. The parts of this prompt that did not change since your last turn are left out: what they said still holds. Below is " +
@@ -50,12 +63,12 @@ export function briefSection(b: ResearchBrief, label = "The brief"): string {
   ].filter(Boolean).join("\n\n");
 }
 
-const json = "## Your output\nReply with one JSON object that matches the required schema exactly; nothing else.";
+export const json = "## Your output\nReply with one JSON object that matches the required schema exactly; nothing else.";
 
 /** Every prompt's frame: the role line (or the line that says the session goes on), the identity, the team, the brief. */
-export function frame(kind: string, p: ResearchParts, brief: ResearchBrief | null): Part[] {
+export function frame(kind: string, p: ResearchParts, brief: ResearchBrief | null, writes: string | null = null): Part[] {
   return [
-    header(kind, p.member) + (goesOn(p) ? CONTINUED : intro(p.member)), p.identity ?? "", { key: "team", text: roster(p.members) },
+    header(kind, p.member) + (goesOn(p) ? CONTINUED : intro(p.member, p.state.stage ?? 1, writes)), p.identity ?? "", { key: "team", text: roster(p.members) },
     brief ? { key: "brief", text: briefSection(brief) } : "",
   ];
 }
@@ -98,20 +111,46 @@ export interface JobFailure {
 }
 
 export type AdvisorOccasion = { kind: "conversation" } | { kind: "ideas" } | { kind: "summary" } | { kind: "search" } | { kind: "failure"; failure: JobFailure }
-  | { kind: "report" };
+  | { kind: "report" } | { kind: "run_setup" } | { kind: "paper_setup" };
 
 /** The actions the advisor may take now. */
 export function advisorActions(s: ResearchState, occasion: AdvisorOccasion): string[] {
   if (occasion.kind === "summary") return ["summary"];
   if (occasion.kind === "report") return ["report"];
   if (occasion.kind === "ideas" || occasion.kind === "search" || occasion.kind === "failure") return ["none"];
+  if (occasion.kind === "run_setup") return ["questions", "run_setup"];
+  if (occasion.kind === "paper_setup") return ["questions", "paper_setup"];
+  if (s.stage === 2) return ["none", "questions", "run_setup"];
+  if (s.stage === 3) return ["none", "questions", "paper_setup"];
   return s.approvedBrief === null ? ["none", "questions", "brief"] : ["none", "questions", "change_brief"];
 }
 
 const minutes = (sec: number): string => (sec < 90 ? `${Math.round(sec)} s` : `${Math.round(sec / 60)} min`);
 
+const SETUP_HOW = "Ask (action questions) what you need to know first, unless the user's words already say it: where to run (this machine, " +
+  "Colab, a server or a cluster of theirs), with what hardware and environment (an existing conda env, or a venv the engineer makes), where the " +
+  "data comes from, the code's form (scripts, a notebook, Slurm jobs), how long one run may take, and how many hours of runs on this machine in all. " +
+  "Then write the run setup (action run_setup), one entry per experiment's idea; agentduo asks the user to approve it, and shows every batch of " +
+  "runs, command by command, before anything runs.";
+
+const PAPER_HOW = "Ask (action questions) what you need to know first, unless the user's words already say it: a venue's template (a folder " +
+  "or a .cls file of theirs), else LaTeX's article; the language; the page limit; anonymous authors or none written (agentduo never writes a name); " +
+  "and whether agentduo compiles it here with latexmk. Then write the paper setup (action paper_setup); agentduo asks the user to approve it.";
+
 const OCCASION_TASK: { [K in AdvisorOccasion["kind"]]: (s: ResearchState, o: Extract<AdvisorOccasion, { kind: K }>) => string } = {
-  conversation: (s) => (s.approvedBrief === null
+  run_setup: () => `The user chose to go on to the experiments (above). Find out how and where to run them. ${SETUP_HOW}`,
+  paper_setup: () => `The user chose to go on to the paper, on the results above. Find out how to write it. ${PAPER_HOW}`,
+  conversation: (s) => (s.stage === 2
+    ? s.approvedRunSetup === null
+      ? `The user wrote about the experiments' run setup (their words are above). ${SETUP_HOW}`
+      : "The user wrote while the experiments go on. Answer them (message). A change of how or where to run is a new run setup (action run_setup), " +
+        "which the user approves again and which applies to the batches not run yet; anything else is information for you to answer."
+    : s.stage === 3
+      ? s.approvedPaperSetup === null
+        ? `The user wrote about the paper's setup (their words are above). ${PAPER_HOW}`
+        : "The user wrote while the paper is written. Answer them (message). A change of the template, the language, the page limit or the compile is a " +
+          "new paper setup (action paper_setup), which the user approves again."
+      : s.approvedBrief === null
     ? s.briefs.length && s.briefs.at(-1)!.declined
       ? "The user asked for changes to your brief (their words are above). Revise it (action brief), or ask what you need to know first (action questions)."
       : "Find out what the user wants to know. Ask (action questions, at most 4 at a time, each with 2 to 6 options) until the research question, the " +
@@ -354,7 +393,7 @@ export function planBodyText(b: PlanBody): string {
   ].join("\n");
 }
 
-const issueLine = (x: PlanIssue) => `- ${x.id} [${x.severity}, ${x.kind}] ${x.issue}`;
+export const issueLine = (x: PlanIssue) => `- ${x.id} [${x.severity}, ${x.kind}] ${x.issue}`;
 
 export function planPrompt(p: ResearchParts & { brief: ResearchBrief; idea: Idea; plan: IdeaPlan; gap: Gap | null }): string {
   const last = p.plan.critiques.at(-1);

@@ -7,9 +7,10 @@ const levels = TEAM_DEFAULTS.levels;
 const withMembers = (members: ResearchConfig["members"]): ResearchConfig => ({ ...structuredClone(RESEARCH_DEFAULTS), members });
 
 describe("research members", () => {
-  it("the defaults: an advisor on Codex, a PI on Claude, a scout and a critic on each CLI", () => {
+  it("the defaults: an advisor on Codex, a PI on Claude, a scout, a critic and an engineer on each CLI", () => {
     expect(researchMembers(RESEARCH_DEFAULTS, levels).map((m) => `${m.name}:${m.role}:${m.backend}`)).toEqual([
       "advisor:advisor:codex", "pi:pi:claude", "scout-1:scout:claude", "scout-2:scout:codex", "critic-1:critic:codex", "critic-2:critic:claude",
+      "engineer-1:engineer:claude", "engineer-2:engineer:codex",
     ]);
     expect(researchConfigErrors(RESEARCH_DEFAULTS, levels)).toEqual([]);
   });
@@ -55,7 +56,7 @@ describe("researchConfigErrors", () => {
     expect(errors).toEqual([
       "research.members[2].level: unknown level 'expert' (levels: junior, mid, senior)",
       "research.members[3].cli must be one of codex, claude",
-      "research.members[4].role must be one of advisor, pi, scout, critic",
+      "research.members[4].role must be one of advisor, pi, scout, critic, engineer",
       "research.members[5].name must be lowercase letters, digits, '-' or '_' (at most 40), starting with a letter or digit",
       "research.members[5].effort must be one of minimal, low, medium, high, xhigh, max, or null",
       "research.members must have at least one critic",

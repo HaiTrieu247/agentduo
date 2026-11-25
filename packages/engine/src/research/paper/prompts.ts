@@ -1,0 +1,97 @@
+// The prompts of phase 3: the PI writes the paper (or revises it after a review), a critic on another CLI reviews each
+// version in a fresh session, with the process at hand. Both run in the dossier's folder.
+import { render } from "../../crew/parts.js";
+import { contractText } from "../experiments/render.js";
+import type { PaperBody, PaperReview, PaperSetup, ResearchBrief } from "../model.js";
+import { claimLine, frame, json, sourcesPart, type ResearchParts } from "../prompts.js";
+
+const posix = (p: string): string => p.replace(/\\/g, "/");
+
+function experimentsSection(p: ResearchParts, ideas: readonly string[]): string {
+  const s = p.state;
+  const out = ["## The experiments the paper reports"];
+  for (const idea of ideas) {
+    const e = s.experiments.find((x) => x.idea === idea);
+    const i = s.ideas.find((x) => x.id === idea);
+    if (!e) continue;
+    const c = e.frozen ? e.contracts[e.frozen.version - 1] : null;
+    out.push(`### ${idea}${i ? ` · ${i.title}` : ""}: ${e.verdict ? `${e.verdict.result}${e.verdict.pilot ? " (on the pilot only)" : ""}` : "no verdict"}`);
+    if (i) out.push(`Hypothesis: ${i.hypothesis}`);
+    if (e.verdict) out.push(...e.verdict.reasons.map((r) => `- ${r}`));
+    if (c) out.push(contractText(c));
+    const runs = s.runs.filter((r) => r.idea === idea && r.kind !== "eval");
+    if (runs.length) out.push(`Runs: ${runs.map((r) => `${r.id} ${r.name}${r.seed !== null ? ` seed ${r.seed}` : ""} (${r.state}, ${r.batch})`).join("; ")}.`);
+    out.push(`Its folder: ${posix(e.dir)} (code/, eval/, runs/); its reviews: ${e.reviews.map((r) => `${r.kind} ${r.batch} ${r.verdict}`).join(", ") || "none"}.`);
+  }
+  return out.join("\n");
+}
+
+const valuesSection = (values: Record<string, string>) =>
+  `## The numbers you may give (results.tex: \\res{<key>})\n${Object.entries(values).map(([k, v]) => `- ${k} = ${v}`).join("\n") || "(none)"}`;
+
+const setupLine = (u: PaperSetup, documentclass: string) =>
+  `## The paper setup the user approved\nLanguage: ${u.language}. Document class: ${documentclass}${u.template ? ` (template ${u.template})` : ""}. ` +
+  `${u.pages ? `At most ${u.pages} pages. ` : ""}${u.anonymous ? "Anonymous authors." : "agentduo writes no author name."}${u.notes ? ` Notes: ${u.notes}` : ""}`;
+
+export function bodyText(b: PaperBody): string {
+  return [`Title: ${b.title}`, `### Abstract\n${b.abstract}`, ...b.sections.map((x) => `### ${x.title} (${x.kind})\n${x.latex}`)].join("\n\n");
+}
+
+const issueLine = (x: PaperReview["issues"][number]) => `- ${x.id} [${x.severity}] ${x.where}: ${x.issue}${x.evidence ? ` (evidence: ${x.evidence})` : ""}`;
+
+export function paperPrompt(p: ResearchParts & {
+  brief: ResearchBrief; ideas: readonly string[]; values: Record<string, string>; setup: PaperSetup; documentclass: string; dossier: string;
+  last: PaperBody | null; review: PaperReview | null; compileErrors: string | null; maxRounds: number; version: number;
+}): string {
+  const s = p.state;
+  const supported = s.claims.filter((c) => !c.withdrawn && (c.check.status === "supported" || c.check.status === "partly"));
+  return render([
+    ...frame("paper", p, p.brief),
+    `## Your folder\nYou run in ${posix(p.dossier)}, the dossier's folder: README.md, plans/, EXPERIMENTS.md, experiments/. agentduo writes the paper's files into paper/ ` +
+      "from your answer.",
+    sourcesPart(s.sources),
+    { key: "claims", text: `## Statements of the ledger the critics found supported (cite with \\ev{C12})\n${supported.map(claimLine).join("\n") || "(none)"}` },
+    experimentsSection(p, p.ideas),
+    valuesSection(p.values),
+    s.deviations.length ? `## Deviations the user granted (mention each with \\ev{D1})\n${s.deviations.map((d) => `- ${d.id} (${d.idea}): ${d.text}`).join("\n")}` : "",
+    setupLine(p.setup, p.documentclass),
+    p.last ? `## Your paper, version ${p.version - 1}\n${bodyText(p.last)}` : "",
+    p.review ? `## The review of version ${p.review.version} (${p.review.overall}/10), by ${p.review.by}\n${p.review.summary}\n${p.review.issues.map(issueLine).join("\n")}\n` +
+      "Answer every issue in `answers` (issue: its id): what you changed, or why not." : "",
+    p.compileErrors ? `## Your last draft did not compile\n${p.compileErrors}` : "",
+    "## What to do now\n" + (p.last ? `Revise the paper (version ${p.version} of at most ${p.maxRounds}). agentduo keeps the revision only if the review scores it higher. ` :
+      "Write the paper on the experiments above. ") +
+      "Give a title, an abstract and the sections (each with its kind and its LaTeX body; agentduo writes \\documentclass, the preamble, \\author, \\maketitle and " +
+      "the bibliography around them). The rules agentduo checks before any agent reads it:\n" +
+      "- Cite only sources of the ledger, by id: \\cite{S12}.\n" +
+      "- Give every number of a run with \\res{<key>} (the keys above); type no decimal number or percentage of your own in the abstract, the results, the " +
+      "discussion or the conclusion.\n" +
+      "- Every sentence of the abstract, the results, the discussion and the conclusion points to its evidence inside the sentence, before its full stop: " +
+      "\\cite{S12}, \\res{…}, or \\ev{R3}, \\ev{C12}, \\ev{code:I1/code/train.py} (a path under experiments/); \\ev prints nothing.\n" +
+      "- Report each verdict as agentduo computed it: a refuted or inconclusive result is a result; claim nothing stronger than its evidence.\n" +
+      `- Write in ${p.setup.language}${p.setup.pages ? `, in at most ${p.setup.pages} pages` : ""}.`,
+    json,
+  ], p);
+}
+
+export function paperReviewPrompt(p: ResearchParts & {
+  brief: ResearchBrief; ideas: readonly string[]; values: Record<string, string>; body: PaperBody; version: number; dossier: string; draft: string; pdf: string | null;
+  blocking: readonly string[];
+}): string {
+  return render([
+    ...frame("paper_review", p, p.brief),
+    `## Your folder\nYou run in ${posix(p.dossier)}, the dossier's folder. The process is at hand: README.md and plans/ (the frozen plans), EXPERIMENTS.md (every ` +
+      "batch, command, run and verdict), experiments/<idea>/ (eval/, code/, runs/R…/ with their logs, outputs and metrics). " +
+      `The draft's files are in ${posix(p.draft)} (main.tex, results.tex, refs.bib)${p.pdf ? `; its PDF is ${posix(p.pdf)}` : ""}.`,
+    sourcesPart(p.state.sources),
+    experimentsSection(p, p.ideas),
+    valuesSection(p.values),
+    `## The paper, version ${p.version}\n${bodyText(p.body)}`,
+    "## What to do now\nReview the paper against the evidence it points to, not against how well it is written: open the runs, the code and the sources it " +
+      "cites, and check that each claim is as strong as its evidence and no stronger, that each verdict is reported as agentduo computed it, and that " +
+      "nothing the process shows (a failed run, a fix round, a pilot-only verdict) is left out. Score from 1 (poor) to 10 (strong): soundness, evidence, " +
+      "honesty, clarity, and an overall score. List the issues, each with its severity, where (a section, or the abstract) and its evidence (a file, a " +
+      `run R…, a statement C…, a source S…); an issue of severity ${p.blocking.join(" or ")} must be fixed before the paper is done.`,
+    json,
+  ], p);
+}

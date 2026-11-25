@@ -253,6 +253,8 @@ const LIMIT_KEYS: Array<[keyof ConfigData["limits"], "positive" | "count" | "lim
 const RESEARCH_LIMIT_KEYS: Array<[keyof typeof RESEARCH_DEFAULTS.limits, "positive" | "count", number | null]> = [
   ["max_topics", "positive", null], ["max_ideas", "positive", null], ["shortlist", "positive", 5], ["max_idea_rounds", "positive", null],
   ["max_plan_rounds", "positive", null], ["max_duels", "count", null],
+  ["max_contract_rounds", "positive", null], ["max_fix_rounds", "count", null], ["max_parallel_runs", "positive", null], ["max_paper_rounds", "positive", null],
+  ["max_compute_hours", "positive", null],
 ];
 
 /**

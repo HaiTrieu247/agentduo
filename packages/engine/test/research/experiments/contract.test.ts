@@ -1,0 +1,138 @@
+import { describe, expect, it } from "vitest";
+import {
+  aggregated, answersProblems, batchProblems, contractCheckProblems, contractProblems, evalCheckProblems, runReviewProblems, verdictOf, type BatchRunOut,
+} from "../../../src/research/experiments/contract.js";
+import type { Batch, ContractBody, ExpRun } from "../../../src/research/model.js";
+import { researchOut } from "../../helpers/research-builders.js";
+
+const contract = (over: Partial<ContractBody> = {}): ContractBody => ({ ...researchOut.contract().contract, ...over } as ContractBody);
+const run = (name: string, acc: number | null, seed = 1): ExpRun => ({
+  id: `R${seed}${name}`, idea: "I1", batch: "B3", name, kind: name === "idea" ? "idea" : "baseline", purpose: "", command: "", cwd: "", seed, subset: false, minutes: null,
+  where: "local", state: "done", dir: "", pid: null, startedAt: null, endedAt: null, exit: 0, error: null, outputsDigest: null,
+  metrics: acc === null ? null : { acc }, scoredWith: null, scoreError: null,
+});
+const batch = { id: "B3" } as Batch;
+const at = "2026-11-25T00:00:00.000Z";
+
+describe("contractProblems", () => {
+  it("takes the builder's contract", () => {
+    expect(contractProblems(contract())).toEqual([]);
+  });
+
+  it("names every part a contract lacks or gets wrong", () => {
+    const bad = contract({
+      metrics: [{ key: "a c", description: "", better: "higher" }],
+      runs: [{ name: "idea", kind: "idea", purpose: "" }, { name: "idea", kind: "idea", purpose: "" }],
+      seeds: 0,
+      supports: [{ of: "idea", metric: "f1", op: ">", value: 1, vs: "idea", margin: null }],
+      refutes: [],
+      eval: { command: "node score.mjs", sample: "../x", wrong: "../x" },
+    });
+    expect(contractProblems(bad)).toEqual([
+      "contract.metrics[0].key 'a c' must be letters, digits, '_' or '-', starting with a letter",
+      "contract.runs[1].name 'idea' is used twice",
+      "contract.runs needs a baseline",
+      "contract.seeds must be a whole number from 1 to 20",
+      "contract.supports[0].metric 'f1' is not a metric of contract.metrics",
+      "contract.supports[0]: give either value (a number) or vs (a run), not both or neither",
+      "contract.supports[0]: of and vs are the same run",
+      "contract.refutes is empty: say which result would refute the hypothesis",
+      "contract.eval.command must contain {outputs} (a run's output folder) and {metrics} (the metrics.json it writes)",
+      "contract.eval.sample must be a folder inside eval/ (a relative path)",
+      "contract.eval.wrong must be a folder inside eval/ (a relative path)",
+      "contract.eval.sample and contract.eval.wrong must be different folders",
+    ]);
+  });
+});
+
+describe("the critics' verdicts", () => {
+  it("a contract check passes with no blocking issue and asks to revise with one", () => {
+    expect(contractCheckProblems({ verdict: "pass", issues: [{ severity: "low" }] }, ["critical", "high"])).toEqual([]);
+    expect(contractCheckProblems({ verdict: "pass", issues: [{ severity: "high" }] }, ["critical", "high"])[0]).toMatch(/^verdict is pass, but 1 issue/);
+    expect(contractCheckProblems({ verdict: "revise", issues: [] }, ["critical", "high"])[0]).toMatch(/^verdict is revise, but no issue/);
+  });
+
+  it("a run review's evidence starts with a file of the experiment, and fix or bad rests on a blocking finding", () => {
+    const exists = (p: string) => p === "code/run.mjs";
+    expect(runReviewProblems({ verdict: "fix", findings: [{ severity: "high", evidence: "code/run.mjs:3 reads labels" }] }, ["critical", "high"], exists)).toEqual([]);
+    expect(runReviewProblems({ verdict: "bad", findings: [{ severity: "low", evidence: "code/other.py" }] }, ["critical", "high"], exists)).toEqual([
+      "findings[0].evidence must start with a file of the experiment that exists (path[:line], relative to its folder); 'code/other.py' is not one",
+      "verdict bad needs a finding of a blocking severity (critical, high) with its evidence",
+    ]);
+  });
+
+  it("every issue of the last review is answered", () => {
+    expect(answersProblems([{ issue: "k1" }], ["k1", "k2"], "issue")).toEqual(["answers must answer every issue of the last review: k2 has no answer"]);
+    expect(answersProblems([{ finding: "f1" }], ["f1"], "finding")).toEqual([]);
+  });
+});
+
+describe("batchProblems", () => {
+  const r = (name: string, over: Partial<BatchRunOut> = {}): BatchRunOut => ({
+    name, kind: name === "idea" ? "idea" : "baseline", purpose: "", command: `node run.mjs ${name} {out}`, seed: 1, subset: true, minutes: 1, ...over,
+  });
+
+  it("a pilot runs the idea and a baseline on a subset", () => {
+    expect(batchProblems([r("idea"), r("baseline")], contract(), "pilot")).toEqual([]);
+    expect(batchProblems([r("idea", { subset: false, command: "node run.mjs" })], contract(), "pilot")).toEqual([
+      "batch.runs[0].command must write into {out}, the run's output folder",
+      "a pilot runs on a subset: set subset to true for every run",
+      "the pilot needs a baseline run",
+    ]);
+  });
+
+  it("a full batch runs every required run once per seed, on the whole data", () => {
+    const full = (name: string, seed: number) => r(name, { seed, subset: false });
+    expect(batchProblems([full("idea", 1), full("idea", 2), full("baseline", 1), full("baseline", 2)], contract(), "full")).toEqual([]);
+    expect(batchProblems([full("idea", 1), full("idea", 1), full("baseline", 1), r("ablate", { kind: "ablation" })], contract(), "full")).toEqual([
+      "batch.runs[3].name 'ablate' is not a run of the contract (baseline, idea)",
+      "the full batch runs on the whole data: set subset to false for every run",
+      "the full batch needs 2 run(s) of baseline, each with its own seed (it has 1)",
+      "the full batch needs 2 run(s) of idea, each with its own seed (it has 2)",
+    ]);
+  });
+});
+
+describe("verdictOf", () => {
+  it("aggregates each run's seeds, with their spread", () => {
+    expect(aggregated(contract(), [run("idea", 0.9, 1), run("idea", 0.8, 2), run("baseline", 0.7)])).toEqual({
+      idea: { acc: { value: expect.closeTo(0.85, 10), n: 2, sd: expect.closeTo(0.0707, 3) } },
+      baseline: { acc: { value: 0.7, n: 1, sd: 0 } },
+    });
+    expect(aggregated(contract({ aggregate: "median" }), [run("idea", 0.9, 1), run("idea", 0.1, 2), run("idea", 0.8, 3)]).idea!.acc!.value).toBe(0.8);
+  });
+
+  it("supported when every supports clause holds and the refutes rule does not", () => {
+    const v = verdictOf(contract({ seeds: 1 }), [run("idea", 0.9), run("baseline", 0.7)], { batch, pilot: false, at });
+    expect(v).toEqual({ result: "supported", reasons: ["idea.acc > baseline.acc + 0.05: holds (0.9000 vs 0.7000)"], pilot: false, batch: "B3", at });
+  });
+
+  it("refuted when the refutes rule holds; inconclusive in between, or when seeds or scores are missing", () => {
+    expect(verdictOf(contract({ seeds: 1 }), [run("idea", 0.7), run("baseline", 0.7)], { batch, pilot: false, at }).result).toBe("refuted");
+    const between = verdictOf(contract({ seeds: 1 }), [run("idea", 0.72), run("baseline", 0.7)], { batch, pilot: false, at });
+    expect(between).toMatchObject({ result: "inconclusive", reasons: ["neither rule holds (idea.acc > baseline.acc + 0.05; idea.acc <= baseline.acc fails)"] });
+    const short = verdictOf(contract(), [run("idea", 0.9), run("baseline", null)], { batch, pilot: false, at });
+    expect(short).toMatchObject({ result: "inconclusive" });
+    expect(short.reasons).toEqual(["baseline: 0 of 2 seed(s) scored", "idea: 1 of 2 seed(s) scored", "no score for idea.acc > baseline.acc + 0.05", "no score for idea.acc <= baseline.acc"]);
+    // A pilot is not held to the seeds.
+    expect(verdictOf(contract(), [run("idea", 0.9), run("baseline", 0.7)], { batch, pilot: true, at })).toMatchObject({ result: "supported", pilot: true });
+  });
+
+  it("both rules holding is inconclusive", () => {
+    const c = contract({ seeds: 1, refutes: [{ of: "idea", metric: "acc", op: "<", value: 1, vs: null, margin: null }] });
+    expect(verdictOf(c, [run("idea", 0.9), run("baseline", 0.7)], { batch, pilot: false, at })).toMatchObject({ result: "inconclusive", reasons: ["both the supports and the refutes rule hold"] });
+  });
+});
+
+describe("evalCheckProblems", () => {
+  it("the sample gives every metric, and the wrong output, standing for every run, does not satisfy supports", () => {
+    expect(evalCheckProblems(contract(), { acc: 0.8 }, { acc: 0 })).toEqual([]);
+    expect(evalCheckProblems(contract(), { f1: 1 }, null)).toEqual(["the evaluator's metrics on the sample lack acc", "the evaluator gave no metrics on the wrong output"]);
+  });
+
+  it("an absolute supports rule a wrong output satisfies is refused, though equal scores also make a relative refutes rule hold", () => {
+    const loose = contract({ supports: [{ of: "idea", metric: "acc", op: ">", value: 0.5, vs: null, margin: null }] });
+    expect(evalCheckProblems(loose, { acc: 0.8 }, { acc: 0.9 })).toEqual(["the wrong output satisfies the supports rule: the rule or the evaluator lets a wrong result through"]);
+    expect(evalCheckProblems(loose, { acc: 0.8 }, { acc: 0.1 })).toEqual([]);
+  });
+});

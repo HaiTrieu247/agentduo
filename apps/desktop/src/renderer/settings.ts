@@ -237,6 +237,11 @@ const RESEARCH_LABELS: Record<string, string> = {
   "research.limits.max_idea_rounds": "Idea rounds",
   "research.limits.max_plan_rounds": "Plan versions",
   "research.limits.max_duels": "Close pairs judged again",
+  "research.limits.max_contract_rounds": "Contract versions",
+  "research.limits.max_fix_rounds": "Fix rounds",
+  "research.limits.max_parallel_runs": "Runs at once",
+  "research.limits.max_compute_hours": "Compute hours",
+  "research.limits.max_paper_rounds": "Paper versions",
   "research.sources.resolvers": "Source lookups",
   "research.sources.openalex_key_env": "OpenAlex key variable",
 };
@@ -282,6 +287,13 @@ export function settingHelp(key: string): string {
     "research.limits.max_idea_rounds": "Rounds of ideas, the first included: another one runs while fewer than three ideas survive the checks.",
     "research.limits.max_plan_rounds": "Versions of a plan, the first included. A plan still blocked at the last one goes into the dossier as contested.",
     "research.limits.max_duels": "Pairs near the shortlist's cut that the critics judge once more. 0: none.",
+    "research.limits.max_contract_rounds": "Versions of an experiment's contract, the first included. One a critic still blocks at the last, or whose evaluator " +
+      "check fails, ends that experiment without runs.",
+    "research.limits.max_fix_rounds": "Times the engineer fixes an experiment a review of its runs sent back. 0: none.",
+    "research.limits.max_parallel_runs": "Approved runs that run at once on this machine.",
+    "research.limits.max_compute_hours": "Hours of runs on this machine in all, when the run setup you approve names none. Reaching it stops the run; " +
+      "/resume goes on, with as many hours more.",
+    "research.limits.max_paper_rounds": "Versions of the paper, the first included: each is reviewed, and AgentDuo keeps the best.",
     "research.sources.resolvers": "Where AgentDuo checks each source the agents cite; it sends only an identifier or a title. None: every source " +
       "stays unchecked. OpenAlex is asked only with a key.",
     "research.sources.openalex_key_env": "The name of the environment variable that holds your OpenAlex key; the key itself is never saved here. " +
@@ -395,6 +407,9 @@ export const CONFIG_GROUPS: Array<{ id: string; title: string; description: stri
       { title: null, keys: ["research.max_parallel"] },
       { title: "Rounds", keys: ["research.limits.max_topics", "research.limits.max_ideas", "research.limits.shortlist", "research.limits.max_idea_rounds",
         "research.limits.max_plan_rounds", "research.limits.max_duels"] },
+      { title: "Experiments", keys: ["research.limits.max_contract_rounds", "research.limits.max_fix_rounds", "research.limits.max_parallel_runs",
+        "research.limits.max_compute_hours"] },
+      { title: "Paper", keys: ["research.limits.max_paper_rounds"] },
       { title: "Sources", keys: ["research.sources.resolvers", "research.sources.openalex_key_env"] },
     ],
   },

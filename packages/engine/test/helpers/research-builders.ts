@@ -1,5 +1,6 @@
 // Research runs' records, for tests: a state with every list empty, and the pieces a scenario fills it with.
 import type { Claim, Gap, Idea, IdeaPlan, PlanBody, ResearchBrief, ResearchState, Source, Topic } from "../../src/research/model.js";
+import { laterStages } from "../../src/research/state.js";
 
 export const AT = "2026-11-20T10:00:00.000Z";
 
@@ -9,7 +10,7 @@ export function emptyResearch(over: Partial<ResearchState> = {}): ResearchState 
     briefs: [], approvedBrief: null, topics: [], sources: [], claims: [], gaps: [], ideas: [], ideaRounds: 0, proposals: [], ideasIntroduced: false, sourcesRetried: false, rankings: [], duels: [],
     chosen: null, plans: [], summary: null, decisions: [], members: [], searchable: {}, searchNotes: {}, blocked: null, outcome: null, written: null, messages: [],
     advisorSeen: 0, sessions: {}, clarifications: [], waiting: null,
-    usage: { calls: 0, unpricedCalls: 0, costUsd: 0, tokens: 0, workSec: 0, byMember: {} }, budget: null, warnings: [], seq: 0, jobs: [], phases: [], report: null, ...over,
+    usage: { calls: 0, unpricedCalls: 0, costUsd: 0, tokens: 0, workSec: 0, byMember: {} }, budget: null, warnings: [], seq: 0, jobs: [], phases: [], report: null, ...laterStages(), ...over,
   };
 }
 
@@ -80,7 +81,51 @@ export const researchOut = {
     changeBrief: (over: Record<string, unknown> = {}) => ({ message: "A new question.", action: { kind: "change_brief" as const, brief: briefOut({ title: "A new study", ...over }) } }),
     summary: (text = "One idea is worth trying [C1].") => ({ message: "The dossier is ready.", action: { kind: "summary" as const, summary: text } }),
     report: (text = "The survey found one idea worth testing [C1]; its plan was frozen at version 2.") => ({ message: "The report is ready.", action: { kind: "report" as const, report: text } }),
+    runSetup: (ideas: string[] = ["I1"], over: Record<string, unknown> = {}) => ({ message: "Here is how the experiments would run.", action: { kind: "run_setup" as const, run_setup: {
+      local: { hardware: "a laptop, CPU only", environment: "a venv the engineer makes in code/", notes: null },
+      elsewhere: { kind: "none", how: null, hardware: null },
+      ideas: ideas.map((idea) => ({ idea, pilot: "local", full: "local", form: "scripts" })),
+      data: "Downloaded into data/ of each experiment", max_run_minutes: 10, max_compute_hours: null, notes: null, ...over,
+    } } }),
+    paperSetup: (over: Record<string, unknown> = {}) => ({ message: "Here is how the paper would be written.", action: { kind: "paper_setup" as const, paper_setup: {
+      template: null, documentclass: null, language: "English", pages: null, anonymous: true, compile: false, notes: null, ...over,
+    } } }),
   },
+  /** An experiment's contract: accuracy (higher is better) of `idea` against `baseline`, two seeds; the evaluator is score.mjs. */
+  contract: (over: Record<string, unknown> = {}) => ({
+    contract: {
+      metrics: [{ key: "acc", description: "Accuracy on the test pairs", better: "higher" }],
+      runs: [{ name: "baseline", kind: "baseline", purpose: "Single order" }, { name: "idea", kind: "idea", purpose: "Swap and average" }],
+      seeds: 2, aggregate: "mean",
+      supports: [{ of: "idea", metric: "acc", op: ">", value: null, vs: "baseline", margin: 0.05 }],
+      refutes: [{ of: "idea", metric: "acc", op: "<=", value: null, vs: "baseline", margin: 0 }],
+      eval: { command: "node score.mjs {outputs} {metrics}", sample: "sample", wrong: "wrong" }, notes: null, ...over,
+    },
+    answers: [], note: null,
+  }),
+  contractCheck: (verdict: "pass" | "revise" = "pass") => ({
+    verdict, issues: verdict === "pass" ? [] : [{ key: "k1", severity: "high", kind: "rule", issue: "The rule is looser than the plan" }],
+  }),
+  engineer: (runs: Array<Record<string, unknown>> = [
+    { name: "baseline", kind: "baseline", purpose: "Single order", command: "node run.mjs baseline {out}", seed: 1, subset: true, minutes: 1 },
+    { name: "idea", kind: "idea", purpose: "Swap and average", command: "node run.mjs idea {out}", seed: 1, subset: true, minutes: 1 },
+  ], over: Record<string, unknown> = {}) => ({ summary: "run.mjs writes predictions", files: ["code/run.mjs"], batch: { runs }, answers: [], note: null, ...over }),
+  runReview: (verdict: "good" | "fix" | "bad" = "good", findings: Array<Record<string, unknown>> = verdict === "good" ? [] : [
+    { key: "f1", severity: "high", issue: "The baseline reads the test labels", evidence: "code/run.mjs:3" },
+  ]) => ({ verdict, findings, note: null }),
+  paper: (over: Record<string, unknown> = {}) => ({
+    title: "Swapping twice halves position bias", abstract: "Swapping and averaging changes accuracy to \\res{I1.idea.acc.mean} \\ev{R3}.",
+    sections: [
+      { kind: "introduction", title: "Introduction", latex: "LLM judges prefer the first answer \\cite{S1}." },
+      { kind: "results", title: "Results", latex: "The idea reaches \\res{I1.idea.acc.mean} against \\res{I1.baseline.acc.mean} for the baseline \\ev{R3}." },
+      { kind: "conclusion", title: "Conclusion", latex: "The hypothesis is \\res{I1.verdict} \\ev{R3}." },
+    ],
+    answers: [], note: null, ...over,
+  }),
+  paperReview: (overall = 6, over: Record<string, unknown> = {}) => ({
+    scores: { soundness: overall, evidence: overall, honesty: overall, clarity: overall }, overall,
+    issues: [{ key: "p1", severity: "medium", issue: "The related work is thin", where: "Introduction", evidence: "one citation" }], summary: "Sound but thin.", ...over,
+  }),
   topics: (scouts = ["scout-1", "scout-2"]) => ({
     topics: scouts.map((scout, i) => ({ title: `Topic ${i + 1}`, questions: ["What is measured?"], scout })), note: null,
   }),

@@ -840,6 +840,29 @@ describe("a research run in the view", () => {
     ]);
   });
 
+  it("prints an experiment run as its state changes (not while it waits for approval), and where the phase stands when that changes", () => {
+    const r = {
+      id: "R3", idea: "I1", batch: "B2", name: "idea", kind: "idea" as const, purpose: "", command: "node run.mjs idea ../runs/R3/outputs 1", cwd: "c", seed: 1, subset: true,
+      minutes: 1, where: "local" as const, state: "proposed" as const, dir: "d", pid: null, startedAt: null, endedAt: null, exit: null, error: null, outputsDigest: null,
+      metrics: null, scoredWith: null, scoreError: null,
+    };
+    const s = play([started,
+      { type: "research.run", runId: "r1", run: r },
+      { type: "research.run", runId: "r1", run: { ...r, state: "running", pid: 42 } },
+      { type: "research.progress", runId: "r1", text: "I1: pilot B2 (0/2 ended)" },
+      { type: "research.progress", runId: "r1", text: "I1: pilot B2 (0/2 ended)" },
+      { type: "research.run", runId: "r1", run: { ...r, state: "running", pid: 42, startedAt: "x" } },
+      { type: "research.run", runId: "r1", run: { ...r, state: "done", exit: 0, metrics: { acc: 0.91 } } },
+      { type: "research.run", runId: "r1", run: { ...r, id: "R4", name: "baseline", state: "timed_out", error: "it ran past 60 min" } },
+    ]);
+    expect(s.items.filter((i) => i.kind === "note").map((i) => (i as { text: string }).text)).toEqual([
+      "▸ run R3 I1 idea seed 1: `node run.mjs idea ../runs/R3/outputs 1`",
+      "· I1: pilot B2 (0/2 ended)",
+      "✓ run R3 I1 idea seed 1: acc 0.91",
+      "✗ run R4 I1 baseline seed 1: timed out: it ran past 60 min",
+    ]);
+  });
+
   it("ends a done run with its line, and forgets the run's questions once it is done", () => {
     const request = { id: "q1", source: "research", callId: "c", agent: "codex", researchRunId: "r1", member: "advisor", at: "x",
       questions: [{ id: "decision", header: "Brief", question: "Approve?", multiSelect: false, options: [{ id: "approve", label: "Approve", description: "" }, { id: "change", label: "Change", description: "" }] }] } as const;

@@ -518,7 +518,7 @@ export function slugify(text: string, maxLen = 40): string {
   return slug.slice(0, maxLen).replace(/-+$/, "") || "task";
 }
 
-export function atomicWrite(path: string, text: string): void {
+export function atomicWrite(path: string, text: string | Uint8Array): void {
   mkdirSync(dirname(path), { recursive: true });
   const tmp = join(dirname(path), `.${basename(path)}.tmp`);
   writeFileSync(tmp, text);

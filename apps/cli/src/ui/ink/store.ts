@@ -120,6 +120,10 @@ export interface ViewState {
   team: TeamView | null;
   /** A research run's jobs, by id: the state each was last printed in (a job is printed as it starts and as it ends). */
   jobs?: Record<string, string>;
+  /** An experiment's runs, by id: the state each was last printed in (the batch's approval lists the proposed ones). */
+  expRuns?: Record<string, string>;
+  /** The last line printed of where research phase 2 or 3 stands. */
+  progress?: string;
 }
 
 export type ViewAction =
@@ -349,6 +353,21 @@ function onEvent(s: ViewState, e: DuoEvent, now: number): ViewState {
             : `■ ${j.member}: ${j.title} stopped (${took})`;
       return { ...push(s, { kind: "note", text }), jobs };
     }
+    case "research.run": {
+      const r = e.run;
+      if (r.state === "proposed" || s.expRuns?.[r.id] === r.state) return s;
+      const expRuns = { ...s.expRuns, [r.id]: r.state };
+      const what = `${r.id} ${r.idea} ${r.kind === "eval" ? `evaluator on ${r.name}` : r.name}${r.seed !== null ? ` seed ${r.seed}` : ""}`;
+      const metrics = r.metrics ? `: ${Object.entries(r.metrics).map(([k, v]) => `${k} ${Number(v.toPrecision(4))}`).join(", ")}` : "";
+      const text = r.state === "running" ? `▸ run ${what}: \`${r.command}\``
+        : r.state === "done" ? `✓ run ${what}${metrics}`
+          : r.state === "queued" || r.state === "waiting" ? `· run ${what}: ${r.state === "queued" ? "queued" : "waiting for its outputs"}`
+            : r.state === "skipped" ? `■ run ${what}: skipped`
+              : `✗ run ${what}: ${r.state.replace("_", " ")}${r.error ? `: ${r.error}` : ""}`;
+      return { ...push(s, { kind: "note", text }), expRuns };
+    }
+    case "research.progress":
+      return s.progress === e.text ? s : { ...push(s, { kind: "note", text: `· ${e.text}` }), progress: e.text };
     case "research.message":
       // Your own words are on the screen already; a decision's words come with its answer.
       return e.from === "advisor" ? push(s, { kind: "pm", text: e.text, who: "Advisor" }) : s;

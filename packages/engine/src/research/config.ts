@@ -1,10 +1,10 @@
-// Research mode's configuration (`research:` in config.yaml): who plays the four roles, on which CLI and level (levels
+// Research mode's configuration (`research:` in config.yaml): who plays the five roles, on which CLI and level (levels
 // are `team.levels`), how many calls run at once, the run's limits, and which services agentduo looks sources up in.
 import { CLAUDE_EFFORTS, CODEX_EFFORTS } from "../chat/commands.js";
 import type { CallProfile, TeamConfig } from "../team/config.js";
 import type { Cli, Resolver, ResearchRole } from "./model.js";
 
-export const RESEARCH_ROLES: readonly ResearchRole[] = ["advisor", "pi", "scout", "critic"];
+export const RESEARCH_ROLES: readonly ResearchRole[] = ["advisor", "pi", "scout", "critic", "engineer"];
 export const RESOLVERS: readonly Resolver[] = ["arxiv", "crossref", "openalex"];
 
 export interface ResearchMemberEntry {
@@ -32,6 +32,16 @@ export interface ResearchLimits {
   max_plan_rounds: number;
   /** Contested pairs judged once more. */
   max_duels: number;
+  /** Versions of an experiment's contract, the first included (phase 2). */
+  max_contract_rounds: number;
+  /** Times the engineer fixes an experiment a review sent back. */
+  max_fix_rounds: number;
+  /** Runs at once on this machine. */
+  max_parallel_runs: number;
+  /** Versions of the paper, the first included (phase 3). */
+  max_paper_rounds: number;
+  /** Hours of runs on this machine in all, when the run setup names none. */
+  max_compute_hours: number;
 }
 
 export interface ResearchConfig {
@@ -55,9 +65,14 @@ export const RESEARCH_DEFAULTS: ResearchConfig = {
     { role: "scout", level: "mid", cli: "codex" },
     { role: "critic", level: "senior", cli: "codex" },
     { role: "critic", level: "senior", cli: "claude" },
+    { role: "engineer", level: "mid", cli: "claude" },
+    { role: "engineer", level: "mid", cli: "codex" },
   ],
   max_parallel: 3,
-  limits: { max_topics: 5, max_ideas: 12, shortlist: 5, max_idea_rounds: 2, max_plan_rounds: 3, max_duels: 2 },
+  limits: {
+    max_topics: 5, max_ideas: 12, shortlist: 5, max_idea_rounds: 2, max_plan_rounds: 3, max_duels: 2,
+    max_contract_rounds: 2, max_fix_rounds: 2, max_parallel_runs: 1, max_paper_rounds: 3, max_compute_hours: 24,
+  },
   sources: { resolvers: ["arxiv", "crossref"], openalex_key_env: null },
 };
 
@@ -108,6 +123,12 @@ export function researchMembers(cfg: ResearchConfig, levels: TeamConfig["levels"
   });
 }
 
+/** Who writes an experiment's code: the engineers, else (a team configured before phase 2 existed) the scouts. */
+export const engineersOf = (members: readonly ResearchMember[]): ResearchMember[] => {
+  const engineers = members.filter((m) => m.role === "engineer");
+  return engineers.length ? engineers : members.filter((m) => m.role === "scout");
+};
+
 /** What a member's call runs with on its CLI. */
 export const researchProfile = (m: ResearchMember): CallProfile => ({ model: m.model, effort: m.effort, args: [...m.args] });
 
@@ -118,13 +139,14 @@ export function researchConfigErrors(cfg: ResearchConfig, levels: TeamConfig["le
   if (!isPosInt(cfg.max_parallel)) errors.push("research.max_parallel must be a positive integer");
   if (!isPlainObject(cfg.limits)) errors.push("research.limits must be a mapping");
   else {
-    for (const key of ["max_topics", "max_ideas", "shortlist", "max_idea_rounds", "max_plan_rounds"] as const) {
+    for (const key of ["max_topics", "max_ideas", "shortlist", "max_idea_rounds", "max_plan_rounds", "max_contract_rounds", "max_parallel_runs", "max_paper_rounds", "max_compute_hours"] as const) {
       if (!isPosInt(cfg.limits[key])) errors.push(`research.limits.${key} must be a positive integer`);
     }
     if (isPosInt(cfg.limits.shortlist) && cfg.limits.shortlist > 5) {
       errors.push("research.limits.shortlist must be between 1 and 5 (a question shows at most 6 options, one of them 'none')");
     }
     if (!Number.isInteger(cfg.limits.max_duels) || cfg.limits.max_duels < 0) errors.push("research.limits.max_duels must be a whole number, 0 or more");
+    if (!Number.isInteger(cfg.limits.max_fix_rounds) || cfg.limits.max_fix_rounds < 0) errors.push("research.limits.max_fix_rounds must be a whole number, 0 or more");
   }
   if (!isPlainObject(cfg.sources)) errors.push("research.sources must be a mapping");
   else {

@@ -25,16 +25,20 @@ import { slugify } from "../workflow/state.js";
 import { gapsDone, ideasChecked, liveIdea, rankable, researchJobKey, researchJobs, surveyDone, toCheck, toFix, type ResearchJob } from "./board.js";
 import { addClaims, recheckClaims, rewriteMarkers } from "./claims.js";
 import { researchMembers, researchProfile, type ResearchMember } from "./config.js";
+import { ROLE_IDENTITIES } from "./defaults.js";
 import { checkTable, renderDossier } from "./dossier.js";
 import { researchIdentities, researchIdentityDirs, type ResearchIdentities } from "./identity.js";
 import { ADVISOR_TITLE, countActivity, jobError, jobResult, jobTitle } from "./jobs.js";
 import { finalAnswer, processRecord, renderReport } from "./report.js";
 import type { Cli, Gap, Idea, ResearchBrief, ResearchJobRecord, ResearchPhase, ResearchState, ResearchWaiting, Topic } from "./model.js";
+import { RESEARCH_ROLES } from "./config.js";
 import { aggregate } from "./ranking.js";
 import {
   advisorActions, advisorPrompt, briefSection, critiquePrompt, dossierSection, gapCheckPrompt, gapsPrompt, ideasPrompt, noveltyPrompt, planPrompt, rankedSection,
   rankingPrompt, searchSection, supportPrompt, surveyPrompt, topicsPrompt, type AdvisorOccasion, type JobFailure, type ResearchParts,
 } from "./prompts.js";
+import { Experiments, killRuns, latestSetup, stepLine, type StageHost } from "./experiments/stage.js";
+import { PaperStage } from "./paper/stage.js";
 import { addSources, resolveSources } from "./sources.js";
 import { approvedBrief, latestBrief, nextSeq, nowIso, ResearchStore } from "./state.js";
 import {
@@ -60,18 +64,41 @@ export interface ResearchRunOptions {
   /** How agentduo reaches arXiv and Crossref (tests give recorded answers). */
   fetch?: typeof fetch;
   sleep?: (ms: number) => Promise<void>;
+  /** How often a wait for a run on this machine looks again (ms; tests make it short). */
+  pollMs?: number;
+  /** Whether latexmk is on this machine (tests say). */
+  latexmk?: (env: NodeJS.ProcessEnv) => boolean;
 }
 
 type Job = { kind: "advisor"; occasion: AdvisorOccasion } | ResearchJob;
 
 const APPROVE = "approve";
 const CHANGE = "change";
+/** The option of a gate that ends the run. */
+const STOP = "stop";
 /** The option of the ideas' question that chooses none of them. */
 const NONE = "none";
 /** What a message of files alone says. */
 const FILES_ALONE = "Look at the attached file(s).";
 
 const jobKey = (job: Job): string => (job.kind === "advisor" ? "advisor::" : researchJobKey(job));
+/** Jobs that are not members' calls (the advisor's, agentduo's own): they do not count against max_parallel. */
+const OWN_JOB = /^(advisor|resolve|watch|score):/;
+
+/** What a run waits for, in a few words ("for your …"). */
+export function waitingText(kind: ResearchWaiting["kind"]): string {
+  switch (kind) {
+    case "questions": return "answers";
+    case "dossier": return "signature on the dossier";
+    case "ideas": return "choice of ideas";
+    case "brief": return "approval of the brief";
+    case "gate": return "decision to go on to the next phase";
+    case "run_setup": return "approval of the run setup";
+    case "batch": return "approval of a batch of runs";
+    case "upload": return "outputs of a batch run elsewhere";
+    case "paper_setup": return "approval of the paper setup";
+  }
+}
 
 const RESEARCH_FILES = "The user attached these files to their messages to the team. agentduo keeps a copy of each at the path given, outside " +
   "your folder. The images your CLI can take are also attached to this message as images; read any other file (text, PDF…) at its path. If you " +
@@ -97,6 +124,8 @@ export class ResearchRun {
   /** A job that failed twice in this process, and whether the advisor's turn about it has started. */
   private failure: { failure: JobFailure; told: boolean } | null = null;
   private readonly env: NodeJS.ProcessEnv;
+  private readonly experiments: Experiments;
+  private readonly paper: PaperStage;
 
   constructor(private readonly o: ResearchRunOptions) {
     this.env = o.env ?? process.env;
@@ -111,6 +140,37 @@ export class ResearchRun {
       failed: (job, member, e, n) => this.jobFailed(job, member, e, n),
     });
     this.approvals = new Approvals({ bus: o.bus, decider: o.decider, wake: () => this.loop.wake() });
+    const host = this.stageHost();
+    this.experiments = new Experiments(host);
+    this.paper = new PaperStage(host, o.latexmk ? { latexmk: o.latexmk } : {});
+  }
+
+  /** What phases 2 and 3 get of the run. */
+  private stageHost(): StageHost {
+    // eslint-disable-next-line @typescript-eslint/no-this-alias
+    const run = this;
+    return {
+      get state() {
+        return run.state;
+      },
+      cfg: this.o.cfg, members: this.members, workspace: this.o.workspace, storeDir: this.o.store.dir, bus: this.o.bus, env: this.env, pollMs: this.o.pollMs ?? 1000,
+      get signal() {
+        return run.loop.signal;
+      },
+      call: (m, kind, schemaName, build, o) => this.call(m, kind, schemaName, build, o),
+      parts: (m) => this.parts(m),
+      save: () => this.save(),
+      ask: (kind, question, subject) => this.ask(kind, question, subject),
+      userWords: (text) => this.userWords(text),
+      say: (text) => this.say(text),
+      warn: (text) => {
+        this.state.warnings.push(text);
+        this.o.bus.emit({ type: "warning", text });
+      },
+      writeDossierFile: (path, content) => this.writeDossierFile(path, content),
+      refreshReport: () => this.writeReportFile(),
+      busy: (member) => this.loop.busy.has(member),
+    };
   }
 
   /**
@@ -178,15 +238,39 @@ export class ResearchRun {
     this.loop.stop();
   }
 
-  /** Ends the run for good. */
+  /** Ends the run for good: its runs on this machine are stopped too. */
   abortRun(): void {
+    this.experiments.abort();
+    this.save();
     this.loop.abortRun();
+  }
+
+  /**
+   * /research continue: a run that ended at a gate (or ended phase 1 before phases 2 and 3 existed) asks the gate again.
+   * Returns why it cannot, or null (a run not over simply goes on).
+   */
+  continueStage(): string | null {
+    const s = this.state;
+    if (s.phase === "ABORTED") return "it was aborted";
+    if (s.phase !== "DONE") return null;
+    if (s.stage === 3) return "its paper is written: the run is done";
+    const from = s.stage;
+    if (!this.gateable(from)) {
+      return from === 1 ? "no plan of it was frozen, or its dossier is no longer in your folder" : "none of its experiments has a verdict, or its dossier is no longer in your folder";
+    }
+    this.setPhase(from === 1 ? "DOSSIER" : "EXPERIMENTS");
+    this.save();
+    return null;
   }
 
   /** A reached budget limit raised by one more allowance (the user decided to go on). */
   raiseBudget(): string[] {
     const budget = this.state.budget;
-    if (!budget) return [];
+    if (!budget) {
+      const compute = this.experiments.raiseCompute();
+      if (compute) this.save();
+      return compute ? [compute] : [];
+    }
     const used = this.used();
     const allowance = configLimits(this.o.cfg);
     const changes: string[] = [];
@@ -195,6 +279,8 @@ export class ResearchRun {
       budget.limits[key] = add === null ? null : Math.ceil((used[key] + add) * (key === "cost" ? 100 : 1)) / (key === "cost" ? 100 : 1);
       changes.push(add === null ? `${key}: no limit` : `${key} limit raised to ${budget.limits[key]}`);
     }
+    const compute = this.experiments.raiseCompute();
+    if (compute) changes.push(compute);
     this.save();
     return changes;
   }
@@ -241,6 +327,10 @@ export class ResearchRun {
           }
           if (this.budgetReached) {
             this.o.bus.emit({ type: "warning", text: `The research run stopped: ${this.budgetReached}. /resume goes on${this.state.budget && reachedLimits(this.state.budget, this.used()).length ? " (and raises the limit)" : ""}.` });
+            return this.finish("waiting");
+          }
+          if (this.experiments.heldByCompute()) {
+            this.o.bus.emit({ type: "warning", text: `The research run stopped: ${this.experiments.computeStop()}. /resume goes on (and raises the limit).` });
             return this.finish("waiting");
           }
           if (this.state.blocked?.told) {
@@ -295,6 +385,13 @@ export class ResearchRun {
     if (this.identities) return;
     try {
       this.identities = this.o.store.readJson<ResearchIdentities>("identities.json");
+      // A run saved before a role existed (the engineer) takes that role's identity as it is now, once.
+      const missing = RESEARCH_ROLES.filter((r) => !this.identities!.roles[r]);
+      if (missing.length) {
+        const now = researchIdentities(researchIdentityDirs(this.o.workspace, this.env));
+        for (const r of missing) this.identities.roles[r] = now.roles[r] ?? { text: ROLE_IDENTITIES[r], source: "default" };
+        this.o.store.writeJson("identities.json", this.identities);
+      }
     } catch {
       this.identities = researchIdentities(researchIdentityDirs(this.o.workspace, this.env));
       this.o.store.writeJson("identities.json", this.identities);
@@ -306,6 +403,7 @@ export class ResearchRun {
   /** One step agentduo takes by itself (an approval to ask, a phase change); true when it took one. */
   private async advance(): Promise<boolean> {
     const s = this.state;
+    if (s.stage >= 2) return this.advanceLater();
     const b = latestBrief(s);
     if (b && !b.declined && b.version !== s.approvedBrief && !s.waiting && !this.loop.busy.has(this.advisor.name)) return this.ask("brief");
     if (s.approvedBrief === null) return false;
@@ -344,7 +442,98 @@ export class ResearchRun {
       return true;
     }
     if (s.phase === "DOSSIER" && s.sourcesRetried && s.summary !== null && !s.waiting && !s.written && !this.loop.running.size) return this.ask("dossier");
+    // Signed and reported: the gate to the experiments, when a plan is frozen and the dossier is in your folder; else done.
+    if (s.phase === "DOSSIER" && s.written && s.report && !s.waiting && !this.loop.running.size) return this.gateOrDone(1);
     return false;
+  }
+
+  /** Phases 2 and 3: their own steps, then the phase's end (its last answer), then the gate to the next one, or done. */
+  private advanceLater(): boolean {
+    const s = this.state;
+    const advisorBusy = this.loop.busy.has(this.advisor.name);
+    if (s.stage === 2) {
+      if (this.experiments.advance(advisorBusy)) return true;
+      if (this.loop.running.size) return false;
+      if (this.experiments.finish()) {
+        this.save();
+        return true;
+      }
+      return s.answered.includes(2) && !s.waiting ? this.gateOrDone(2) : false;
+    }
+    if (this.paper.advance(advisorBusy)) return true;
+    if (!this.loop.running.size && this.paper.finish()) {
+      this.setPhase("DONE");
+      this.save();
+      return true;
+    }
+    return false;
+  }
+
+  // ------------------------------------------------------------------ the gates between the phases
+
+  /** What may go on after phase `from`: the frozen plans (1), the experiments with a verdict (2); empty when the dossier is gone. */
+  private gateChoices(from: 1 | 2): Array<{ id: string; label: string; description: string }> {
+    const s = this.state;
+    if (!s.written || !existsSync(join(this.o.workspace, s.written.dir))) return [];
+    const title = (id: string) => s.ideas.find((i) => i.id === id)?.title ?? "";
+    if (from === 1) {
+      return s.plans.filter((p) => p.status === "frozen").map((p) => ({
+        id: p.idea, label: `${p.idea} · ${title(p.idea)}`.slice(0, 200), description: `Its plan was frozen at version ${p.frozen!.version}: test it`.slice(0, 1000),
+      }));
+    }
+    return s.experiments.filter((e) => e.verdict).map((e) => ({
+      id: e.idea, label: `${e.idea} · ${e.verdict!.result}${e.verdict!.pilot ? " (on the pilot)" : ""}`.slice(0, 200),
+      description: `${title(e.idea)}${e.verdict!.reasons[0] ? ` — ${e.verdict!.reasons[0]}` : ""}`.slice(0, 1000),
+    }));
+  }
+
+  private gateable(from: 1 | 2): boolean {
+    return this.gateChoices(from).length > 0;
+  }
+
+  /** Asks the gate after phase `from`, unless you already went on through it; with nothing to go on with, the run is done. */
+  private gateOrDone(from: 1 | 2): boolean {
+    const s = this.state;
+    const last = s.gates.filter((g) => g.from === from).at(-1);
+    if (last?.go) return false;
+    if (this.gateable(from)) {
+      const choices = this.gateChoices(from).slice(0, 5);
+      this.ask("gate", {
+        id: "decision", header: "Next phase", multiSelect: true,
+        question: from === 1
+          ? "Go on to the experiments? Choose the frozen plans to test: each gets a contract and an evaluator fixed before any result, code, and batches of " +
+            "runs you approve one by one, on this machine or elsewhere. Or stop here: the dossier stays as it is, and /research continue asks again."
+          : "Go on to the paper? Choose the results it reports (a refuted result is a result too): the PI writes it in LaTeX from the ledgers, and a critic on " +
+            "the other CLI reviews each version. Or stop here: the experiments stay as they are, and /research continue asks again.",
+        options: [...choices, { id: STOP, label: "Stop here", description: from === 1 ? "The run ends with the dossier" : "The run ends with the experiments" }],
+      }, String(from + 1));
+      return true;
+    }
+    this.setPhase("DONE");
+    this.save();
+    return true;
+  }
+
+  private gateDecided(from: 1 | 2, ids: string[], words: string | null): void {
+    const s = this.state;
+    const allowed = new Set(this.gateChoices(from).map((c) => c.id));
+    const ideas = ids.filter((id) => id !== STOP && allowed.has(id));
+    const go = ideas.length > 0 && !ids.includes(STOP);
+    s.gates.push({ from, at: nowIso(), go, ideas: go ? ideas : [] });
+    const next = from === 1 ? "the experiments" : "the paper";
+    s.decisions.push({ kind: "gate", at: nowIso(), text: go ? `went on to ${next} with ${ideas.join(", ")}${words ? `: ${words}` : ""}` : `stopped before ${next}${words ? `: ${words}` : ""}` });
+    if (!go) {
+      this.setPhase("DONE");
+      return;
+    }
+    if (words) this.userWords(`(going on to ${next}) ${words}`);
+    if (from === 1) {
+      this.experiments.start(ideas);
+      this.setPhase("EXPERIMENTS");
+    } else {
+      this.paper.start(ideas);
+      this.setPhase("PAPER");
+    }
   }
 
   /** An unclear gap is surveyed again, then checked again; a finished gap map opens the ideas. */
@@ -486,12 +675,12 @@ export class ResearchRun {
   }
 
   /** Opens an approval with the decider; its answer comes back through `decided`. */
-  private ask(kind: "brief" | "ideas" | "dossier"): boolean {
-    const request = this.request(kind, [this.approvalQuestion(kind)]);
+  private ask(kind: ResearchWaiting["kind"], question?: ClarificationQuestion, subject?: string): boolean {
+    const request = this.request(kind, [question ?? this.approvalQuestion(kind as "brief" | "ideas" | "dossier")]);
     ledgerOpen(this.state.clarifications, request);
-    this.state.waiting = { kind, requestId: request.id };
+    this.state.waiting = { kind, requestId: request.id, ...(subject ? { subject } : {}) };
     this.save();
-    this.approvals.listen(request, (response) => this.decided(kind, request, response));
+    this.approvals.listen(request, (response) => this.decided(kind, request, response, subject));
     return true;
   }
 
@@ -502,10 +691,10 @@ export class ResearchRun {
     const request = Approvals.pending(this.state.clarifications, w.requestId);
     if (!request) return;
     if (w.kind === "questions") this.approvals.listen(request, (response) => this.answered(request, response));
-    else this.approvals.listen(request, (response) => this.decided(w.kind as "brief" | "ideas" | "dossier", request, response));
+    else this.approvals.listen(request, (response) => this.decided(w.kind, request, response, w.subject));
   }
 
-  private decided(kind: "brief" | "ideas" | "dossier", request: ClarificationRequest, response: ClarificationResponse): void {
+  private decided(kind: ResearchWaiting["kind"], request: ClarificationRequest, response: ClarificationResponse, subject?: string): void {
     const s = this.state;
     if (response.kind !== "answered") {
       ledgerClose(s.clarifications, request.id, "cancelled", nowIso(), request.callId);
@@ -523,7 +712,10 @@ export class ResearchRun {
     const approve = a.optionIds.includes(APPROVE);
     const words = a.otherText?.trim() || null;
     s.waiting = null;
-    if (kind === "dossier") {
+    if (kind === "gate") this.gateDecided(subject === "3" ? 2 : 1, a.optionIds, words);
+    else if (kind === "run_setup" || kind === "batch" || kind === "upload") this.experiments.decide(kind, subject, a);
+    else if (kind === "paper_setup") this.paper.decide(kind, a);
+    else if (kind === "dossier") {
       if (approve) {
         this.writeIntoWorkspace();
         s.decisions.push({ kind: "dossier", at: nowIso(), text: `signed the dossier (written into ${s.written!.dir})` });
@@ -648,6 +840,8 @@ export class ResearchRun {
     if (s.phase === "ABORTED" || s.phase === "DONE") return null;
     if (s.messages.length > s.advisorSeen && s.messages.at(-1)!.from === "user") return { kind: "conversation" };
     if (s.blocked?.reason === "search" && !s.blocked.told) return { kind: "search" };
+    if (s.stage === 2) return !s.runSetups.length && !s.waiting ? { kind: "run_setup" } : null;
+    if (s.stage === 3) return !s.paperSetups.length && !s.waiting ? { kind: "paper_setup" } : null;
     if (s.phase === "IDEAS" && s.chosen === null && !s.ideasIntroduced && rankable(s).length && ideasChecked(s, this.members.filter((m) => m.role === "scout").map((m) => m.name)) &&
       (rankable(s).length < 2 || this.rankingSettled()) && !(rankable(s).length < 3 && s.ideaRounds < this.o.cfg.research.limits.max_idea_rounds)) {
       return { kind: "ideas" };
@@ -675,11 +869,14 @@ export class ResearchRun {
     }
     if (this.state.blocked) return;
     // The advisor's turns and agentduo's own lookups do not count against max_parallel.
-    const agents = () => [...this.loop.running.keys()].filter((k) => !/^(advisor|resolve):/.test(k)).length;
-    const jobs = researchJobs(this.state, this.boardContext(this.loop.busy, new Set(this.loop.running.keys())));
+    const agents = () => [...this.loop.running.keys()].filter((k) => !OWN_JOB.test(k)).length;
+    const running = new Set(this.loop.running.keys());
+    const s = this.state;
+    const jobs = s.stage === 2 ? this.experiments.jobs(this.loop.busy, running) : s.stage === 3 ? this.paper.jobs(this.loop.busy, running)
+      : researchJobs(s, this.boardContext(this.loop.busy, running));
     for (const job of jobs) {
       if (this.loop.failuresOf(jobKey(job)) >= 2) continue;
-      if (job.kind !== "resolve" && agents() >= this.o.cfg.research.max_parallel) continue;
+      if (!OWN_JOB.test(jobKey(job)) && agents() >= this.o.cfg.research.max_parallel) continue;
       if ("member" in job && this.loop.busy.has(job.member)) continue;
       this.loop.start(job, () => this.timed(job, () => this.execute(job)));
     }
@@ -709,6 +906,8 @@ export class ResearchRun {
         this.state.sourcesRetried = true;
         this.save();
       });
+      case "contract": case "contract_check": case "code": case "run_review": case "watch": case "score": return this.experiments.execute(job);
+      case "paper": case "paper_review": return this.paper.execute(job);
     }
   }
 
@@ -765,7 +964,7 @@ export class ResearchRun {
    * and what came of it, in agentduo's words (`title`: what it was asked, else `jobTitle`).
    */
   private async call<T>(m: ResearchMember, kind: string, schemaName: SchemaName, build: (session: SessionPrompt) => string,
-    o: { unit: string | null; check?: (data: T) => string[]; onActivity?: (a: Activity) => void; purpose?: string; title?: string }): Promise<T> {
+    o: { unit: string | null; check?: (data: T) => string[]; onActivity?: (a: Activity) => void; purpose?: string; title?: string; cwd?: string }): Promise<T> {
     const s = this.state;
     const before = { ...(s.usage.byMember[m.name] ?? { calls: 0, costUsd: 0, tokens: 0 }) };
     const unpriced = s.usage.unpricedCalls;
@@ -797,7 +996,7 @@ export class ResearchRun {
     try {
       const { data } = await callMember<T>(this.crewHost(), {
         member: { name: m.name, backend: m.backend, profile: researchProfile(m) }, kind, schemaName, task: o.unit,
-        sessionKey: o.unit ? `${m.name}@${o.unit}${o.purpose ? `:${o.purpose}` : ""}` : m.name, cwd: this.o.workspace,
+        sessionKey: o.unit ? `${m.name}@${o.unit}${o.purpose ? `:${o.purpose}` : ""}` : m.name, cwd: o.cwd ?? this.o.workspace,
         identity: this.identities!.roles[m.role].text, build, ...(o.check ? { check: o.check } : {}), crew: "research",
         onActivity: (a) => {
           o.onActivity?.(a);
@@ -856,12 +1055,16 @@ export class ResearchRun {
     const extra = occasion.kind === "search" ? searchSection(s, this.members.filter((m) => m.role === "scout")) : ranked ? rankedSection(ranked.rows, ranked.contested)
       : occasion.kind === "summary" ? [dossierSection(s, this.status()), this.dossierChanges()].filter(Boolean).join("\n\n")
         : occasion.kind === "report" ? [processRecord(s, nowIso()), dossierSection(s, this.status()), s.summary ? `## Your summary of the dossier\n${s.summary}` : ""].filter(Boolean).join("\n\n")
-          : "";
+          : s.stage === 2 ? this.experimentsSection() : s.stage === 3 ? this.paperSection() : "";
     const turn = () => this.call<AdvisorOut>(a, "advisor", "research_advisor", (session) => advisorPrompt({
       ...this.parts(a), ...session, occasion, seenMessages: session.identity ? 0 : seen, status: this.status(), extra,
     }), {
       unit: null, title: ADVISOR_TITLE[occasion.kind] ?? "The advisor's turn",
-      check: (d) => [...advisorProblems(d, actions, s), ...(occasion.kind === "failure" && !d.message?.trim() ? ["message is empty: tell the user what failed and what they can do"] : [])],
+      check: (d) => [
+        ...advisorProblems(d, actions, s), ...(occasion.kind === "failure" && !d.message?.trim() ? ["message is empty: tell the user what failed and what they can do"] : []),
+        ...(d.action.kind === "run_setup" && actions.includes("run_setup") ? this.experiments.setupProblems(d.action.run_setup) : []),
+        ...(d.action.kind === "paper_setup" && actions.includes("paper_setup") ? this.paper.setupProblems(d.action.paper_setup) : []),
+      ],
     });
     let out: AdvisorOut;
     try {
@@ -890,9 +1093,41 @@ export class ResearchRun {
       case "report":
         this.writeReport(act.report.trim(), null);
         break;
+      case "run_setup":
+        this.experiments.newSetup(act.run_setup);
+        break;
+      case "paper_setup":
+        this.paper.newSetup(act.paper_setup);
+        break;
       case "none": break;
     }
     this.save();
+  }
+
+  /** What the advisor is told of the experiments: the chosen plans, each experiment's step, the run setup. */
+  private experimentsSection(): string {
+    const s = this.state;
+    const setup = latestSetup(s);
+    return [
+      "## The experiments",
+      ...s.experiments.map((e) => {
+        const p = s.plans.find((x) => x.idea === e.idea);
+        const body = p?.frozen ? p.versions[p.frozen.version - 1] : null;
+        return `- ${e.idea} · ${s.ideas.find((i) => i.id === e.idea)?.title ?? ""}: ${e.step}${e.verdict ? ` (${e.verdict.result})` : ""}${body ? `; the plan's data: ${body.data.join("; ")}; its compute: ${body.compute}` : ""}`;
+      }),
+      setup ? `Run setup v${setup.version}: ${setup.version === s.approvedRunSetup ? "approved" : setup.declined ? "the user asked for changes" : "waits for the user's approval"}.` : "No run setup yet.",
+    ].join("\n");
+  }
+
+  /** What the advisor is told of the paper: the results it reports, and where it stands. */
+  private paperSection(): string {
+    const s = this.state;
+    const p = s.paper;
+    return [
+      "## The paper",
+      `On: ${(p?.ideas ?? []).map((id) => `${id} (${s.experiments.find((e) => e.idea === id)?.verdict?.result ?? "no verdict"})`).join(", ")}.`,
+      p ? `Versions: ${p.versions.length}; reviews: ${p.reviews.map((r) => `v${r.version} ${r.overall}/10`).join(", ") || "none"}; ${p.status}.` : "",
+    ].filter(Boolean).join("\n");
   }
 
   /** Posts the advisor's words to the chat. */
@@ -1268,21 +1503,37 @@ ${asked.join("\n")}` : "";
   private writeReport(text: string | null, missing: string | null): void {
     const s = this.state;
     s.report = { text, missing, at: nowIso() };
-    const doc = renderReport(s);
-    this.o.store.writeDossier({ "REPORT.md": doc });
-    if (s.written && existsSync(join(this.o.workspace, s.written.dir))) {
-      writeFileSync(join(this.o.workspace, s.written.dir, "REPORT.md"), doc);
-      s.written.files = [...s.written.files.filter((f) => f.path !== "REPORT.md"), { path: "REPORT.md", digest: digest(doc) }];
-    }
+    this.writeReportFile();
     if (missing) this.o.bus.emit({ type: "warning", text: `The advisor's report is missing (${missing}): REPORT.md holds agentduo's numbers only.` });
     this.say(finalAnswer(s));
-    this.setPhase("DONE");
+    // Next: the gate to the experiments, or done (advance).
+  }
+
+  /** REPORT.md as the run stands (phase 2 and 3 add their numbers), into the run's dossier and the workspace's. */
+  private writeReportFile(): void {
+    this.writeDossierFile("REPORT.md", renderReport(this.state));
+  }
+
+  /**
+   * A file of the dossier: into the run's copy and, unless /research undo removed it, the dossier's folder in the
+   * workspace, with its digest (undo checks it).
+   */
+  private writeDossierFile(path: string, content: string | Uint8Array): void {
+    const s = this.state;
+    this.o.store.writeDossier({ [path]: content });
+    if (!s.written || !existsSync(join(this.o.workspace, s.written.dir))) return;
+    const abs = join(this.o.workspace, s.written.dir, ...path.split("/"));
+    mkdirSync(dirname(abs), { recursive: true });
+    writeFileSync(abs, content);
+    const text = typeof content === "string" ? content : Buffer.from(content).toString("utf8");
+    s.written.files = [...s.written.files.filter((f) => f.path !== path), { path, digest: digest(text) }];
   }
 }
 
 /**
  * Removes the dossier a research run wrote into the workspace, when no file of it changed since (a file you deleted is
- * left deleted); refuses otherwise, and leaves files of your own in its folder. Returns what it did.
+ * left deleted); refuses otherwise, and leaves files of your own in its folder. experiments/ stays: its code and outputs
+ * are the agents' and the runs', not files agentduo wrote. Returns what it did.
  */
 export function undoResearch(runsDir: string, id: string, workspace: string): string {
   const store = ResearchStore.open(runsDir, id);
@@ -1300,7 +1551,23 @@ export function undoResearch(runsDir: string, id: string, workspace: string): st
   }
   state.written = null;
   store.save(state);
-  return `removed ${w.dir} (${w.files.length} files)`;
+  const kept = existsSync(join(workspace, w.dir, "experiments")) ? `; ${join(w.dir, "experiments")} stays (the experiments' code and runs)` : "";
+  return `removed ${w.dir} (${w.files.length} files)${kept}`;
+}
+
+/** Aborts a saved research run whose process is gone (a paused one): its runs still running on this machine are stopped. */
+export function abortResearch(runsDir: string, id: string): void {
+  const store = ResearchStore.open(runsDir, id);
+  const state = store.load();
+  killRuns(state);
+  state.phase = "ABORTED";
+  state.phases.push({ phase: "ABORTED", at: nowIso() });
+  store.save(state);
+}
+
+/** This conversation's latest research run, finished or not (what /research continue goes on with). */
+export function conversationLatestResearch(runsDir: string, conversationId: string): ResearchState | null {
+  return ResearchStore.list(runsDir).filter((s) => s.conversationId === conversationId).at(-1) ?? null;
 }
 
 /** The latest research run conversation `conversationId` started that is not over, or null. */
@@ -1313,7 +1580,7 @@ export function researchStatusText(s: ResearchState): string {
   const t = checkTable(s);
   const b = s.briefs.find((x) => x.version === s.approvedBrief) ?? s.briefs.at(-1);
   return [
-    `Research run ${s.id}: ${s.phase}${s.waiting ? ` (waiting for your ${s.waiting.kind === "questions" ? "answers" : s.waiting.kind === "dossier" ? "signature" : s.waiting.kind === "ideas" ? "choice of ideas" : "approval of the brief"})` : ""}.`,
+    `Research run ${s.id}: ${s.phase}${s.waiting ? ` (waiting for your ${waitingText(s.waiting.kind)})` : ""}.`,
     b ? `Question: ${b.question}` : `Request: ${s.request}`,
     s.topics.length ? `Topics: ${s.topics.map((x) => `${x.id} ${x.status} (${x.scout})`).join(", ")}.` : "",
     s.sources.length ? `Sources: ${t.sources.verified} verified, ${t.sources.mismatch} another work, ${t.sources.not_found} not found, ${t.sources.unchecked} unchecked.` : "",
@@ -1322,5 +1589,10 @@ export function researchStatusText(s: ResearchState): string {
     s.ideas.length ? `Ideas: ${s.ideas.length} (${s.ideas.filter(liveIdea).length} in the running)${s.chosen?.length ? `; chosen ${s.chosen.join(", ")}` : ""}.` : "",
     s.plans.length ? `Plans: ${s.plans.map((p) => `${p.idea} ${p.status}`).join(", ")}.` : "",
     s.written ? `The dossier is in ${s.written.dir}.` : "",
+    s.experiments.length ? `Experiments: ${s.experiments.map((e) => stepLine(s, e)).join("; ")}.` : "",
+    s.runs.length ? `Runs: ${s.runs.length} (${s.runs.filter((r) => r.state === "running").length} running, ${s.runs.filter((r) => r.state === "done").length} done, ` +
+      `${s.runs.filter((r) => r.state === "failed" || r.state === "lost" || r.state === "timed_out").length} failed or lost); ${(s.compute.sec / 3600).toFixed(2)} h on this machine.` : "",
+    s.paper ? `Paper: ${s.paper.status}; ${s.paper.versions.length} version(s)${s.paper.reviews.length ? `, scored ${s.paper.reviews.map((r) => `v${r.version} ${r.overall}/10`).join(", ")}` : ""}${s.paper.best ? `; v${s.paper.best} kept` : ""}.` : "",
+    s.phase === "DONE" && s.stage < 3 && s.gates.at(-1)?.go === false ? "It stopped at a gate: /research continue asks again." : "",
   ].filter(Boolean).join("\n");
 }

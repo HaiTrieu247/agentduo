@@ -557,6 +557,22 @@ describe("a research run in the view", () => {
     expect((row()[0] as { activities: Array<{ id: string }> }).activities.some((a) => a.id === "late")).toBe(false);
   });
 
+  it("keeps a row per experiment run, drawn anew as it changes, and where phase 2 stands", () => {
+    const r = {
+      id: "R3", idea: "I1", batch: "B2", name: "idea", kind: "idea" as const, purpose: "", command: "node run.mjs idea ../runs/R3/outputs", cwd: "research/x/experiments/I1/code",
+      seed: 1, subset: true, minutes: 1, where: "local" as const, state: "queued" as const, dir: "research/x/experiments/I1/runs/R3", pid: null, startedAt: null, endedAt: null,
+      exit: null, error: null, outputsDigest: null, metrics: null, scoredWith: null, scoreError: null,
+    };
+    const s = run({ ...initialState("active", "/repo"), status: "running" }, started,
+      ev({ type: "research.run", runId: "r1", run: r }),
+      ev({ type: "research.progress", runId: "r1", text: "I1: pilot B2 (0/2 ended)" }),
+      ev({ type: "research.run", runId: "r1", run: { ...r, state: "done", exit: 0, metrics: { acc: 0.91 } } }),
+      ev({ type: "research.document", runId: "r1", kind: "experiments", title: "EXPERIMENTS.md", text: "# Experiments" }));
+    expect(s.timeline.filter((i) => i.kind === "exprun")).toEqual([expect.objectContaining({ run: expect.objectContaining({ id: "R3", state: "done", metrics: { acc: 0.91 } }) })]);
+    expect(s.research?.progress).toBe("I1: pilot B2 (0/2 ended)");
+    expect(s.timeline.at(-1)).toMatchObject({ kind: "document", docKind: "experiments" });
+  });
+
   it("a finished run leaves the card, and adds no line of its own: the advisor's last answer says where the dossier is", () => {
     const before = run({ ...initialState("active", "/repo"), status: "running" }, started,
       ev({ type: "research.message", runId: "r1", from: "advisor", text: "One idea [C1].\n\nThe dossier is in research/judges.", seq: 9 }));

@@ -338,6 +338,225 @@
               "description": "The final report of the run for the user, from the run's record: what was done phase by phase, what failed and what it cost, what the user decided, what the ledgers and the ideas came to. agentduo appends its own numbers below it. Statements about the research carry their ledger ids, like [C12]"
             }
           }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "run_setup"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "run_setup"
+              ]
+            },
+            "run_setup": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "local",
+                "elsewhere",
+                "ideas",
+                "data",
+                "max_run_minutes",
+                "max_compute_hours",
+                "notes"
+              ],
+              "properties": {
+                "local": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "hardware",
+                    "environment",
+                    "notes"
+                  ],
+                  "properties": {
+                    "hardware": {
+                      "type": "string",
+                      "description": "This machine's hardware, as the user said"
+                    },
+                    "environment": {
+                      "type": "string",
+                      "description": "The environment to run in: an existing conda env, or a venv the engineer makes"
+                    },
+                    "notes": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  }
+                },
+                "elsewhere": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "kind",
+                    "how",
+                    "hardware"
+                  ],
+                  "properties": {
+                    "kind": {
+                      "type": "string",
+                      "enum": [
+                        "none",
+                        "colab",
+                        "server",
+                        "cluster"
+                      ]
+                    },
+                    "how": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "description": "How one runs there"
+                    },
+                    "hardware": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  }
+                },
+                "ideas": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "idea",
+                      "pilot",
+                      "full",
+                      "form"
+                    ],
+                    "properties": {
+                      "idea": {
+                        "type": "string",
+                        "description": "A chosen idea's id (I1)"
+                      },
+                      "pilot": {
+                        "type": "string",
+                        "enum": [
+                          "local",
+                          "elsewhere"
+                        ]
+                      },
+                      "full": {
+                        "type": "string",
+                        "enum": [
+                          "local",
+                          "elsewhere"
+                        ]
+                      },
+                      "form": {
+                        "type": "string",
+                        "enum": [
+                          "scripts",
+                          "notebook",
+                          "slurm"
+                        ]
+                      }
+                    }
+                  }
+                },
+                "data": {
+                  "type": "string",
+                  "description": "Where the data comes from and where it goes"
+                },
+                "max_run_minutes": {
+                  "type": "integer",
+                  "description": "A run on this machine is stopped after this long"
+                },
+                "max_compute_hours": {
+                  "type": [
+                    "number",
+                    "null"
+                  ],
+                  "description": "Hours of runs on this machine in all (null: the configured cap)"
+                },
+                "notes": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "paper_setup"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "paper_setup"
+              ]
+            },
+            "paper_setup": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "template",
+                "documentclass",
+                "language",
+                "pages",
+                "anonymous",
+                "compile",
+                "notes"
+              ],
+              "properties": {
+                "template": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "A folder or class file the user named (null: LaTeX's article)"
+                },
+                "documentclass": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "The document class (null: article, or the template's .cls)"
+                },
+                "language": {
+                  "type": "string"
+                },
+                "pages": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "description": "The page limit (null: none)"
+                },
+                "anonymous": {
+                  "type": "boolean"
+                },
+                "compile": {
+                  "type": "boolean",
+                  "description": "agentduo compiles it on this machine with latexmk"
+                },
+                "notes": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              }
+            }
+          }
         }
       ]
     }

@@ -1,0 +1,59 @@
+{
+  "title": "A critic's check of an experiment's contract",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "verdict",
+    "issues"
+  ],
+  "properties": {
+    "verdict": {
+      "type": "string",
+      "enum": [
+        "pass",
+        "revise"
+      ]
+    },
+    "issues": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "key",
+          "severity",
+          "kind",
+          "issue"
+        ],
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "Your own key; an issue you raised before keeps its id"
+          },
+          "severity": {
+            "type": "string",
+            "enum": [
+              "critical",
+              "high",
+              "medium",
+              "low"
+            ]
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "rule",
+              "metric",
+              "evaluator",
+              "runs",
+              "other"
+            ]
+          },
+          "issue": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}

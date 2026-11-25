@@ -6,8 +6,8 @@ import type { Attachment } from "../inputs/attachment-types.js";
 import type { MemberSession } from "../team/state.js";
 import type { RunBudget } from "../workflow/state.js";
 
-export type ResearchPhase = "BRIEF" | "SURVEY" | "GAPS" | "IDEAS" | "PLAN" | "DOSSIER" | "DONE" | "ABORTED";
-export type ResearchRole = "advisor" | "pi" | "scout" | "critic";
+export type ResearchPhase = "BRIEF" | "SURVEY" | "GAPS" | "IDEAS" | "PLAN" | "DOSSIER" | "EXPERIMENTS" | "PAPER" | "DONE" | "ABORTED";
+export type ResearchRole = "advisor" | "pi" | "scout" | "critic" | "engineer";
 export type Cli = "codex" | "claude";
 export type Resolver = "arxiv" | "crossref" | "openalex";
 
@@ -236,9 +236,9 @@ export interface IdeaPlan {
   frozen: { version: number; at: string; digest: string } | null;
 }
 
-/** A decision of the user's, for the dossier. */
+/** A decision of the user's, for the dossier and the report. */
 export interface Decision {
-  kind: "brief" | "ideas" | "dossier";
+  kind: "brief" | "ideas" | "dossier" | "gate" | "run_setup" | "batch" | "paper_setup" | "deviation";
   at: string;
   text: string;
 }
@@ -262,11 +262,12 @@ export interface ResearchMessage {
   attachments?: Attachment[];
 }
 
-/** What the run waits for from the user: one of the three approvals. */
+/** What the run waits for from the user: an approval, a gate, a batch, a batch's outputs, or the advisor's questions. */
 export interface ResearchWaiting {
-  /** One of the three approvals, or the advisor's questions. */
-  kind: "brief" | "ideas" | "dossier" | "questions";
+  kind: "brief" | "ideas" | "dossier" | "questions" | "gate" | "run_setup" | "batch" | "upload" | "paper_setup";
   requestId: string;
+  /** What it is about: a batch (B3) for `batch` and `upload`, the stage a gate leads to ("2", "3"). */
+  subject?: string;
 }
 
 export interface ResearchUsage {
@@ -320,6 +321,262 @@ export interface ResearchReport {
   /** Why the advisor's text is missing. */
   missing: string | null;
   at: string;
+}
+
+// ------------------------------------------------------------------ phase 2: experiments (2026-11-25-agentduo-research-experiments-paper-design.md)
+
+export type RunPlace = "local" | "elsewhere";
+
+/** How and where the experiments run, as the advisor wrote it and the user approved it (by version). */
+export interface RunSetup {
+  version: number;
+  /** The user asked for changes instead of approving it. */
+  declined?: boolean;
+  /** This machine: its hardware, the environment to run in, notes. */
+  local: { hardware: string; environment: string; notes: string | null };
+  /** Somewhere the user runs things themselves; kind "none": nowhere. */
+  elsewhere: { kind: "none" | "colab" | "server" | "cluster"; how: string | null; hardware: string | null };
+  /** Per idea: where its pilot and full batches run by default, and the form of its code. */
+  ideas: Array<{ idea: string; pilot: RunPlace; full: RunPlace; form: "scripts" | "notebook" | "slurm" }>;
+  /** Where the data comes from and where it goes. */
+  data: string;
+  /** A run on this machine is stopped after this long. */
+  max_run_minutes: number;
+  /** Hours of runs on this machine in all (null: research.limits.max_compute_hours). */
+  max_compute_hours: number | null;
+  notes: string | null;
+}
+
+export interface MetricDef {
+  /** Its key in metrics.json. */
+  key: string;
+  description: string;
+  better: "higher" | "lower";
+}
+
+export interface RequiredRun {
+  /** A name the batches use (baseline, idea, idea-no-swap). */
+  name: string;
+  kind: "baseline" | "idea" | "ablation";
+  purpose: string;
+}
+
+/** `of`'s metric (aggregated over seeds) compared with `value`, or with `vs`'s same metric plus `margin`. */
+export interface RuleClause {
+  of: string;
+  metric: string;
+  op: "<" | "<=" | ">" | ">=";
+  value: number | null;
+  vs: string | null;
+  margin: number | null;
+}
+
+/** What an experiment is held to, fixed before any result: the PI's, checked by a critic, frozen with its evaluator. */
+export interface ContractBody {
+  metrics: MetricDef[];
+  runs: RequiredRun[];
+  /** Runs of each required run in the full batch (one per seed). */
+  seeds: number;
+  aggregate: "mean" | "median";
+  /** Every clause holds: supported. */
+  supports: RuleClause[];
+  /** Every clause holds: refuted. */
+  refutes: RuleClause[];
+  /** The evaluator: its command (run in the frozen copy of eval/; {outputs}, {metrics}), and two output folders of eval/. */
+  eval: { command: string; sample: string; wrong: string };
+  notes: string | null;
+}
+
+export interface ContractCheck {
+  version: number;
+  by: string;
+  sameCli: boolean;
+  verdict: "pass" | "revise";
+  issues: Array<{ id: string; severity: IssueSeverity; kind: "rule" | "metric" | "evaluator" | "runs" | "other"; issue: string }>;
+}
+
+export interface RunFinding {
+  id: string;
+  severity: IssueSeverity;
+  issue: string;
+  /** A file of the experiment (path[:line], relative to its folder) or a log line. */
+  evidence: string;
+}
+
+/** A critic's review of a batch: of a pilot (go on?) or an audit of the full batch (is the process sound?). */
+export interface RunReview {
+  kind: "pilot" | "audit";
+  batch: string;
+  by: string;
+  sameCli: boolean;
+  verdict: "good" | "fix" | "bad";
+  findings: RunFinding[];
+  note: string | null;
+  at: string;
+  /** The engineer's answers to its findings, once its fix was proposed. */
+  answered?: Array<{ finding: string; answer: string }>;
+}
+
+export type VerdictResult = "supported" | "refuted" | "inconclusive";
+
+/** agentduo's verdict on an experiment: the contract's rule applied to the runs' metrics. */
+export interface Verdict {
+  result: VerdictResult;
+  reasons: string[];
+  /** Taken on the pilot (the experiment stopped there). */
+  pilot: boolean;
+  batch: string | null;
+  at: string;
+}
+
+export type ExperimentStep = "contract" | "check" | "eval" | "code" | "pilot" | "pilot_review" | "full" | "audit" | "done";
+
+export interface Experiment {
+  idea: string;
+  /** Its folder, relative to the workspace (research/<slug>/experiments/I1). */
+  dir: string;
+  engineer: string;
+  step: ExperimentStep;
+  contracts: ContractBody[];
+  /** The PI's answers to the check each contract version follows (by version, from 1). */
+  answers?: Array<Array<{ issue: string; answer: string }>>;
+  checks: ContractCheck[];
+  /** Why the evaluator check failed, for the PI's next turn (null: it did not). */
+  evalFailure: string | null;
+  frozen: { version: number; at: string; digest: string; evalDigest: string } | null;
+  fixRounds: number;
+  /** The batch its step works on (null: none proposed yet in this step). */
+  batch: string | null;
+  /** agentduo warned that eval/ changed after the freeze. */
+  evalEdited?: boolean;
+  reviews: RunReview[];
+  verdict: Verdict | null;
+  /** Why it ended before a verdict on a full batch (a contested contract, too many fixes, a skipped batch). */
+  ended: string | null;
+  /** The engineer's notes of its last turn. */
+  notes: string | null;
+  /** What you asked to change instead of approving its last batch, for the next turn of its author. */
+  asked?: string | null;
+}
+
+export type ExpRunState = "proposed" | "queued" | "running" | "waiting" | "done" | "failed" | "lost" | "timed_out" | "skipped";
+
+/** A run of the ledger: one command of an approved batch, or one run of the evaluator on its own outputs. */
+export interface ExpRun {
+  /** R12: agentduo's. */
+  id: string;
+  idea: string;
+  batch: string;
+  name: string;
+  kind: "baseline" | "idea" | "ablation" | "eval";
+  purpose: string;
+  /** As approved; {out} stands for its output folder. */
+  command: string;
+  /** Where it runs from, relative to the workspace (an evaluator check: the frozen copy's folder, absolute). */
+  cwd: string;
+  seed: number | null;
+  subset: boolean;
+  /** The engineer's estimate. */
+  minutes: number | null;
+  where: RunPlace | null;
+  state: ExpRunState;
+  /** Its folder, relative to the workspace (…/runs/R12). */
+  dir: string;
+  /** The wrapper's process id while it runs on this machine. */
+  pid: number | null;
+  startedAt: string | null;
+  endedAt: string | null;
+  exit: number | null;
+  error: string | null;
+  /** The digest of its outputs (names and contents), once it ended. */
+  outputsDigest: string | null;
+  metrics: Record<string, number> | null;
+  /** The digest of the frozen evaluator that scored it. */
+  scoredWith: string | null;
+  scoreError: string | null;
+}
+
+/** A batch of runs the user approves at once. */
+export interface Batch {
+  /** B3: agentduo's. */
+  id: string;
+  idea: string;
+  kind: "eval" | "pilot" | "full";
+  runs: string[];
+  /** The engineer that proposed it, or "agentduo" (the evaluator check). */
+  by: string;
+  at: string;
+  /** The user's decision (null: not yet). */
+  decision: RunPlace | "skip" | null;
+  decidedAt: string | null;
+}
+
+/** A change of a frozen contract the user granted: the paper must mention it. */
+export interface Deviation {
+  id: string;
+  idea: string;
+  text: string;
+  at: string;
+}
+
+// ------------------------------------------------------------------ phase 3: the paper
+
+export interface PaperSetup {
+  version: number;
+  declined?: boolean;
+  /** A folder or class file the user named (relative to the workspace, or absolute); null: LaTeX's article. */
+  template: string | null;
+  /** The document class to use (null: article, or the template's own .cls). */
+  documentclass: string | null;
+  language: string;
+  /** The page limit (null: none). */
+  pages: number | null;
+  anonymous: boolean;
+  /** agentduo compiles it here with latexmk. */
+  compile: boolean;
+  notes: string | null;
+}
+
+export type SectionKind = "introduction" | "related_work" | "method" | "setup" | "results" | "discussion" | "limitations" | "conclusion" | "other";
+
+export interface PaperBody {
+  title: string;
+  abstract: string;
+  sections: Array<{ kind: SectionKind; title: string; latex: string }>;
+  /** The PI's answers to the review it follows (empty for the first version). */
+  answers: Array<{ issue: string; answer: string }>;
+}
+
+export interface PaperReview {
+  version: number;
+  by: string;
+  sameCli: boolean;
+  scores: { soundness: number; evidence: number; honesty: number; clarity: number };
+  overall: number;
+  issues: Array<{ id: string; severity: IssueSeverity; issue: string; where: string; evidence: string }>;
+  summary: string;
+  at: string;
+}
+
+export interface Paper {
+  ideas: string[];
+  versions: PaperBody[];
+  reviews: PaperReview[];
+  /** The version kept: the best reviewed so far (null: none reviewed yet). */
+  best: number | null;
+  /** What the last compile of the latest version found wrong, for the PI's next turn (null: nothing, or not compiled). */
+  compileErrors: string | null;
+  /** Compile failures of the latest version so far. */
+  compileFailures: number;
+  /** The best version's page count, once compiled. */
+  pages: number | null;
+  status: "writing" | "reviewing" | "done";
+  /** Why the review rounds ended. */
+  stopped: string | null;
+  /** main.pdf of the best version was made. */
+  compiled: boolean;
+  /** Why agentduo does not compile it (no latexmk on this machine; the setup said not to: null). */
+  compileNote: string | null;
 }
 
 /** Whether a member can search: seen in one of its turns ("yes"), refused ("no"), or not known yet (absent). */
@@ -385,4 +642,21 @@ export interface ResearchState {
   phases: Array<{ phase: ResearchPhase; at: string }>;
   /** The final report, once written (null: not yet). */
   report: ResearchReport | null;
+  /** The phase of the work the run is in: 1 (to the dossier), 2 (experiments), 3 (the paper). */
+  stage: 1 | 2 | 3;
+  /** The user's answers at the gates between the phases (the ideas that go on; none: stop). */
+  gates: Array<{ from: 1 | 2; at: string; go: boolean; ideas: string[] }>;
+  runSetups: RunSetup[];
+  approvedRunSetup: number | null;
+  experiments: Experiment[];
+  batches: Batch[];
+  runs: ExpRun[];
+  /** Seconds of runs on this machine, and the hours they may take in all (raised by /resume once reached). */
+  compute: { sec: number; limitHours: number | null };
+  deviations: Deviation[];
+  paperSetups: PaperSetup[];
+  approvedPaperSetup: number | null;
+  paper: Paper | null;
+  /** The phases whose last answer the advisor gave (2, 3). */
+  answered: number[];
 }

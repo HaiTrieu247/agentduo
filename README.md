@@ -407,8 +407,9 @@ files into the project. Team runs live in
 ## Research mode
 
 `/research <question>` in the chat (or `duo research "<question>"`, or **Research** in the composer's menu in VS Code and
-the desktop app) hands a research question to a team of agents, and from then on you talk to its advisor only. It ends
-with a dossier in your folder; it runs no experiment and writes no paper.
+the desktop app) hands a research question to a team of agents, and from then on you talk to its advisor only. Phase 1
+ends with a dossier in your folder. Two more phases can follow, each only when you say so: experiments on the plans
+(phase 2) and a paper on their results (phase 3).
 
 - **The advisor** asks until the question, the scope, what counts as evidence and how to choose between ideas are
   clear, writes a brief, and asks you to approve it.
@@ -443,21 +444,58 @@ with a dossier in your folder; it runs no experiment and writes no paper.
   numbers alone and says so. The chat then ends with the advisor's last answer: its summary of the dossier you signed,
   and links to the dossier and to `REPORT.md`.
 
+### Experiments and a paper
+
+After the report, a run with a frozen plan asks **"Next phase"**: the plans to test (choose any), or *Stop here*, which
+ends the run and keeps everything. Every gate between two phases asks the same way; `/research continue` asks it again
+for this conversation's run (also one that ended phase 1 before these phases existed).
+
+- **Run setup.** The advisor asks how and where the runs go (this machine, or elsewhere: Colab, a cluster, a notebook),
+  the hardware, the data, the time per run and in all, and writes a setup you approve.
+- **The contract**, before any result: the PI writes each experiment's metrics, the runs it needs (the idea, a baseline,
+  ablations), the seeds, the rule that would support and the one that would refute the hypothesis, and an evaluator
+  (`eval/` of the experiment, with a sample output and a deliberately wrong one). A critic on the other CLI checks it;
+  agentduo then runs the evaluator on both outputs, and freezes it (a copy and a digest) only when the sample gives every
+  metric and the wrong output does not satisfy the rule. Every run is scored with that frozen copy.
+- **Code and batches.** An engineer writes the code (`code/`) and proposes a pilot batch on a subset, then the full
+  batch (every run, once per seed). Each batch is a question that lists every command exactly as it runs: *Run on this
+  machine*, *I'll run them elsewhere* (you bring each run's outputs back into its folder and agentduo scores them), or
+  *Skip*. Your own words instead send the batch back to its engineer. Nothing else runs. A run on this machine runs
+  detached under a small wrapper of agentduo's (its `stdout.log`, `stderr.log` and `exit.json` in `runs/R…/`), stops
+  after its time limit, and outlives Esc and a closed app: the next `/resume` reads how it ended.
+- **Reviews and the verdict.** A critic reviews the pilot (go on, fix, or it cannot test the plan) and audits the full
+  batch against the code, the logs and the outputs. agentduo computes the verdict itself from the contract's rule on the
+  runs' metrics: *supported*, *refuted* or *inconclusive*. `EXPERIMENTS.md` in the dossier lists every batch, command,
+  run, metric, review and verdict.
+- **The paper**, after a second gate (the experiments with a verdict, a refuted one too): the advisor asks for the venue's
+  template or class, the language, the page limit and anonymity, and writes a paper setup you approve. The PI writes the
+  sections in LaTeX; agentduo writes `main.tex` around them, `refs.bib` from the source ledger (`\cite{S12}`),
+  `results.tex` from the run ledger (`\res{I1.idea.acc.mean}`), and `data/<idea>.csv`, and refuses a draft that cites a
+  source the ledger lacks, types a number by hand, or has a sentence of its results with no pointer to its evidence.
+  With `latexmk` on your PATH it compiles it. A critic on the other CLI reviews each version in a fresh session with the
+  process at hand, and agentduo keeps a revision only when its score rises. `paper/` (and `REVIEW.md`, the rounds) go
+  into the dossier; agentduo never writes an author's name.
+
 Every call of a member is a **job**, a row in the chat: open it for who runs it, on which CLI and model, whether it is
 running, retrying, done, failed or stopped, since when and when it last showed output, its attempts and why each was
 made again, its searches, pages and files, its tokens and cost, and a line of agentduo's on what came of it. The research
-card's members at work are buttons to their job's row, and `duo` prints a line as each job starts and ends. Claude Code's
+card's members at work are buttons to their job's row, and `duo` prints a line as each job starts and ends. Each run of an
+experiment is a row too (its command, where it ran, how it ended, its metrics), and the card says where phase 2 or 3
+stands. Claude Code's
 own retries of its API show in a job as failed steps. When a job fails twice the run stops starting work, and the advisor
 first tells you what failed and what you can do (`/resume` tries it again).
 
 While it works the advisor answers you, `/research status` shows where it stands, and Esc stops it (`/resume` goes on).
 The team is `research:` in config.yaml (members on `team.levels`; `max_parallel`; `limits`: `max_topics`, `max_ideas`,
-`shortlist`, `max_idea_rounds`, `max_plan_rounds`, `max_duels`; `sources`). The desktop app's Settings → Configuration →
+`shortlist`, `max_idea_rounds`, `max_plan_rounds`, `max_duels`, and for phases 2 and 3 `max_contract_rounds`,
+`max_fix_rounds`, `max_parallel_runs`, `max_compute_hours`, `max_paper_rounds`; `sources`). The desktop app's Settings → Configuration →
 Research sets all of it but the members, for every project, this project or until the app closes; a change reaches the
 research runs started after it (a run that is going or resumed keeps its own). Each role's identity is
 `.agentduo/research/roles/<role>/IDENTITY.md` (else the user config's `research/roles/…`, else agentduo's). Research runs
 live in `<runs>/research/<id>/` and need no git repository. The design is in
-[docs/superpowers/specs/2026-11-20-agentduo-research-design.md](docs/superpowers/specs/2026-11-20-agentduo-research-design.md).
+[docs/superpowers/specs/2026-11-20-agentduo-research-design.md](docs/superpowers/specs/2026-11-20-agentduo-research-design.md),
+and phases 2 and 3 in
+[docs/superpowers/specs/2026-11-25-agentduo-research-experiments-paper-design.md](docs/superpowers/specs/2026-11-25-agentduo-research-experiments-paper-design.md).
 
 ## VS Code extension
 

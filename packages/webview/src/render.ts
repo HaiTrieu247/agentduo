@@ -25,6 +25,7 @@ import {
 } from "@agentduo/host/viewState";
 import { foldButton, QuestionFolds, waitingText } from "./questionFold.js";
 import { duration } from "@agentduo/engine/research/jobs";
+import type { ExpRun } from "@agentduo/engine/research/model";
 import { JobFolds, jobFacts, jobMeta, jobTone, quietFor, runningJobOf, type JobItem, type JobTone } from "./jobRow.js";
 import { FileQueue } from "./uploads.js";
 
@@ -433,8 +434,36 @@ function jobRow(item: JobItem, actions: Actions): HTMLElement {
 const RESEARCH_JOBS: Record<string, string> = {
   advisor: "talking", topics: "splitting the survey", survey: "surveying", fix: "fixing statements", support: "checking statements", gaps: "mapping the gaps",
   gap_check: "trying to close gaps", ideas: "proposing ideas", novelty: "checking novelty", ranking: "ranking ideas", duel: "judging a pair", plan: "planning",
-  critique: "criticising a plan",
+  critique: "criticising a plan", contract: "writing a contract", contract_check: "checking a contract", code: "writing the code", run_review: "reviewing runs",
+  paper: "writing the paper", paper_review: "reviewing the paper",
 };
+
+const RUN_ICON: Record<ExpRun["state"], [string, JobTone]> = {
+  proposed: ["circle-outline", "stopped"], queued: ["clock", "stopped"], waiting: ["cloud-upload", "stopped"], running: ["circle-filled", "running"], done: ["check", "done"],
+  failed: ["error", "failed"], lost: ["error", "failed"], timed_out: ["watch", "failed"], skipped: ["debug-pause", "stopped"],
+};
+const RUN_STATE: Record<ExpRun["state"], string> = {
+  proposed: "waiting for your approval", queued: "queued", waiting: "waiting for its outputs", running: "running", done: "done", failed: "failed", lost: "lost",
+  timed_out: "timed out", skipped: "skipped",
+};
+
+/** A run of a research experiment: folded, what it is and how it stands (its metrics once scored); open, its command and where. */
+function expRunRow(r: ExpRun): HTMLElement {
+  const [ic, tone] = RUN_ICON[r.state];
+  const metrics = r.metrics ? Object.entries(r.metrics).map(([k, v]) => `${k} ${Number(v.toPrecision(4))}`).join(", ") : null;
+  const what = `${r.idea} ${r.kind === "eval" ? `evaluator on ${r.name}` : r.name}${r.seed !== null ? ` seed ${r.seed}` : ""}${r.subset ? " (subset)" : ""}`;
+  const facts: Array<[string, string]> = [
+    ["Command", r.command], ["Runs in", r.cwd], ["Its folder", r.dir], ["Batch", r.batch],
+    ...(r.where ? [["Where", r.where === "local" ? "this machine" : "elsewhere"] as [string, string]] : []),
+    ...(r.exit !== null ? [["Exit code", String(r.exit)] as [string, string]] : []),
+    ...(r.error ? [["Why", r.error] as [string, string]] : []),
+    ...(r.scoreError ? [["Scoring", r.scoreError] as [string, string]] : []),
+  ];
+  return h("details", { class: `job-row job-${tone}`, attrs: { "data-run": r.id } },
+    h("summary", {}, icon(ic, "note-icon job-icon"), h("strong", {}, r.id), h("span", { class: "job-title" }, what),
+      h("span", { class: "muted small job-meta" }, `${RUN_STATE[r.state]}${metrics ? ` · ${metrics}` : ""}`)),
+    h("dl", { class: "job-facts" }, ...facts.flatMap(([k, v]) => [h("dt", {}, k), h("dd", {}, v)])));
+}
 
 /** A research run: its phase, who works on what (each a button to its job's row), and what the ledgers hold so far. */
 function researchCard(r: ResearchCard, now: number, openJob: (member: string) => boolean): HTMLElement {
@@ -443,6 +472,7 @@ function researchCard(r: ResearchCard, now: number, openJob: (member: string) =>
     h("div", { class: "team-head" }, icon("search", "card-icon"), h("strong", {}, "Research"), h("span", { class: "team-phase" }, r.phase.toLowerCase()),
       c ? h("span", { class: "muted small" }, `${c.sources.verified} source(s) verified · ${c.claims.supported} statement(s) supported`) : null,
       r.outcome ? h("span", { class: "muted small" }, r.outcome) : null),
+    r.progress ? h("p", { class: "small" }, r.progress) : null,
     r.working.length
       ? h("ul", { class: "team-working" }, ...r.working.map((w) => {
         const b = h("button", { class: "job-link", title: "Show this job", attrs: { type: "button" } }, h("strong", {}, w.member), " ",
@@ -452,6 +482,10 @@ function researchCard(r: ResearchCard, now: number, openJob: (member: string) =>
       }))
       : h("p", { class: "muted small" }, r.outcome ? "Stopped: /resume continues the research." : "Waiting for you."));
 }
+
+const DOC_ICON: Partial<Record<Extract<TimelineItem, { kind: "document" }>["docKind"], string>> = {
+  plan: "checklist", batch: "checklist", acceptance: "pass", dossier: "pass", experiments: "beaker", paper: "book",
+};
 
 function timelineItem(item: TimelineItem, actions: Actions): HTMLElement {
   switch (item.kind) {
@@ -487,10 +521,12 @@ function timelineItem(item: TimelineItem, actions: Actions): HTMLElement {
       return h("div", { class: "pm-msg" }, h("div", { class: "pm-head" }, icon("person", "note-icon"), item.who ?? "PM"), markdownBody(item.text, actions, { itemId: item.id, part: "text" }));
     case "document":
       return h("details", { class: "team-doc", attrs: { open: "" } },
-        h("summary", {}, icon(item.docKind === "plan" ? "checklist" : item.docKind === "acceptance" || item.docKind === "dossier" ? "pass" : "note", "note-icon"), item.title),
+        h("summary", {}, icon(DOC_ICON[item.docKind] ?? "note", "note-icon"), item.title),
         h("pre", { class: "text" }, item.text));
     case "job":
       return jobRow(item, actions);
+    case "exprun":
+      return expRunRow(item.run);
     case "finish": {
       const f = FINISH[item.phase] ?? { icon: "circle-outline", tone: "warn", text: item.phase };
       return h("div", { class: `finish finish-${f.tone}`, role: "status" },

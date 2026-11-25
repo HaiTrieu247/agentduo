@@ -7,6 +7,7 @@ import { parseInput } from "../../src/chat/commands.js";
 import { EventBus, type DuoEvent, type ModelMap } from "../../src/events.js";
 import { testConfig } from "../helpers/config.js";
 import { FakeClis } from "../helpers/fake-clis.js";
+import type { ClarificationRequest, ClarificationResponse } from "../../src/clarification/clarification.js";
 import { pickFirst, ScriptedClarifier, ScriptedDecider } from "../helpers/harness.js";
 import { outClaim, outSource, researchOut } from "../helpers/research-builders.js";
 import { tempDir } from "../helpers/tmp.js";
@@ -54,13 +55,20 @@ const arxiv = readFileSync(join(import.meta.dirname, "..", "fixtures", "research
 const recorded = (async (input: string | URL | Request) =>
   (String(input instanceof Request ? input.url : input).includes("export.arxiv.org") ? new Response(arxiv) : new Response("not recorded", { status: 503 }))) as typeof fetch;
 
+/** The first option of every question, except at a gate between two phases: "Stop here". */
+const stopAtGates = (r: ClarificationRequest): ClarificationResponse => {
+  const q = r.questions[0]!;
+  return q.header !== "Next phase" ? pickFirst(r) : { kind: "answered", answers: [{ questionId: q.id, optionIds: [q.options.at(-1)!.id], otherText: null }] };
+};
+let clarifier: ScriptedClarifier;
+
 const newChat = () => {
   const cfg = testConfig(fake, { gates: [] });
   cfg.research.max_parallel = 1;
   cfg.research.limits.max_idea_rounds = 1;
   const chat = new Chat({
     cfg, workspace, runsDir, configFile: join(workspace, ".agentduo", "config.yaml"), userConfigFile: join(t.path, "xdg", "agentduo", "config.yaml"),
-    bus, decider: new ScriptedDecider(), ui, clarifier: new ScriptedClarifier([pickFirst]), researchFetch: recorded,
+    bus, decider: new ScriptedDecider(), ui, clarifier: (clarifier = new ScriptedClarifier([stopAtGates])), researchFetch: recorded,
   });
   chats.push(chat);
   return chat;
@@ -99,6 +107,8 @@ describe("/research in the chat", () => {
     expect(parseInput("/research status")).toEqual({ kind: "research", action: "status" });
     expect(parseInput("/research abort")).toEqual({ kind: "research", action: "abort" });
     expect(parseInput("/research undo")).toEqual({ kind: "research", action: "undo", runId: null });
+    expect(parseInput("/research continue")).toEqual({ kind: "research", action: "continue", runId: null });
+    expect(parseInput("/research continue 20261125-101500-x")).toEqual({ kind: "research", action: "continue", runId: "20261125-101500-x" });
     expect(parseInput("/research status of LLM judges")).toEqual({ kind: "research", action: "start", question: "status of LLM judges" });
     expect(parseInput("/research")).toMatchObject({ kind: "usage" });
   });
@@ -121,6 +131,14 @@ describe("/research in the chat", () => {
     expect(last.text).toContain("(research/position-bias-in-llm-judges/README.md)");
     await chat.submit("/research status");
     expect(ui.lines.at(-1)).toContain("DONE");
+    // You stopped at the gate to the experiments: /research continue asks it again.
+    expect(clarifier.seen.filter((r) => r.questions[0]!.header === "Next phase")).toHaveLength(1);
+    await chat.submit("/research continue");
+    expect(ui.lines.some((l) => l.includes("goes on. Your messages go to the advisor"))).toBe(true);
+    await chat.idle();
+    expect(clarifier.seen.filter((r) => r.questions[0]!.header === "Next phase")).toHaveLength(2);
+    await chat.submit("/research continue 20990101-000000-none");
+    expect(ui.lines.at(-1)).toBe("No research run 20990101-000000-none.");
     await chat.submit("/research undo");
     expect(ui.lines.at(-1)).toContain("removed");
     expect(existsSync(dir)).toBe(false);
