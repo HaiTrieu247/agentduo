@@ -13,8 +13,8 @@ import { checkSettingValue, settingKey } from "@agentduo/engine/config/settings"
 import { CLAUDE_MODELS } from "@agentduo/engine/chat/commands";
 import { addableOptions, argumentRows, argumentTokens } from "../src/renderer/argumentOptions.js";
 import {
-  ABOUT_LINKS, aboutFacts, CHOICES, cliAccount, cliStateWord, editorKind, effortChoices, formatValue, groupOf, modelChoices, parseEditorValue, settingLabel, settingUnit, sourceText,
-  stepRows,
+  ABOUT_LINKS, aboutFacts, CHOICES, cliAccount, cliStateWord, CONFIG_GROUPS, editorKind, effortChoices, formatValue, groupOf, modelChoices, parseEditorValue, RESOLVER_NAMES,
+  resolversAfter, settingHelp, settingLabel, settingUnit, sourceText, stepRows,
 } from "../src/renderer/settings.js";
 import { accountRefreshTitle, projectBusy } from "../src/renderer/sidebar.js";
 import { turnEnded, UsageStore } from "../src/renderer/usage.js";
@@ -106,6 +106,37 @@ describe("settings editors", () => {
     expect(value).toBe(5);
     expect(checkSettingValue(settingKey("claude.max_budget_usd")!, value)).toBeNull();
     expect(parseEditorValue(editorKind(budget), "", true)).toBeNull();
+  });
+  it("puts research mode's keys in a Research tab of their own, each in a card, labelled as what it does", () => {
+    const research = readConfiguration({ workspace: null, env: { HOME: "/nowhere", XDG_CONFIG_HOME: "/nowhere/config" } }).entries.filter((e) => e.key.startsWith("research."));
+    expect(research.length).toBeGreaterThan(0);
+    const group = CONFIG_GROUPS.find((g) => g.id === "research")!;
+    expect(group.title).toBe("Research");
+    const placed = group.cards.flatMap((c) => c.keys);
+    for (const e of research) {
+      expect(groupOf(e.key), e.key).toBe("research");
+      expect(placed, e.key).toContain(e.key);
+      // A label of its own (not the key's last word), and a line on what it does.
+      expect(settingLabel(e.key), e.key).not.toMatch(/^Max /);
+      expect(settingHelp(e.key), e.key).not.toBe("");
+    }
+    expect(Object.fromEntries(research.map((e) => [e.key, editorKind(e)]))).toMatchObject({
+      "research.max_parallel": "number", "research.limits.shortlist": "number", "research.limits.max_duels": "number",
+      "research.sources.resolvers": "checks", "research.sources.openalex_key_env": "text",
+    });
+    expect(research.find((e) => e.key === "research.limits.shortlist")).toMatchObject({ max: 5 });
+    expect(settingLabel("research.limits.shortlist")).toBe("Ideas you choose from");
+    expect(RESOLVER_NAMES).toEqual({ arxiv: "arXiv", crossref: "Crossref", openalex: "OpenAlex" });
+    // The key itself is never in the file, and an app opened from a launcher gets only PATH from the shell.
+    expect(settingHelp("research.sources.openalex_key_env")).toMatch(/never saved/);
+    expect(settingHelp("research.sources.openalex_key_env")).toMatch(/terminal/);
+    expect(group.description).toMatch(/started after/);
+    expect(group.description).toMatch(/research\.members/);
+    // Ticking a service adds it after the others, unticking takes it out, and the order the file had stays.
+    expect(resolversAfter(["crossref", "arxiv"], "openalex", true)).toEqual(["crossref", "arxiv", "openalex"]);
+    expect(resolversAfter(["crossref", "arxiv"], "crossref", false)).toEqual(["arxiv"]);
+    expect(resolversAfter(["arxiv"], "arxiv", true)).toEqual(["arxiv"]);
+    expect(resolversAfter([], "arxiv", false)).toEqual([]);
   });
   it("groups keys and shows values as words", () => {
     expect(groupOf("claude.model")).toBe("claude");

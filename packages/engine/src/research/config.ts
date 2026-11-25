@@ -77,7 +77,8 @@ const EFFORTS: Record<Cli, readonly string[]> = { claude: CLAUDE_EFFORTS, codex:
 const isPlainObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const isPosInt = (v: unknown): boolean => Number.isInteger(v) && (v as number) >= 1;
 const isModel = (v: unknown): boolean => typeof v === "string" && !!v.trim() && v.length <= 200 && !/[\s\u0000-\u001f]/.test(v);
-const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+/** The name of an environment variable (the OpenAlex key's). */
+export const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const SINGLE: ReadonlySet<ResearchRole> = new Set(["advisor", "pi"]);
 
 /** The names each entry makes: its own, else its role's (advisor, pi), numbered for scouts and critics (scout-1…). */

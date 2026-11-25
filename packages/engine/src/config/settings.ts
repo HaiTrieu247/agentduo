@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import YAML from "yaml";
 import { CLAUDE_EFFORTS, CODEX_EFFORTS, type CodexPermission, type PermissionMode, type SettingCommand } from "../chat/commands.js";
 import { AGENT_ROLES, ConfigError, configFromFiles, EFFORTS, isModelName, PROFILES, type AgentRole, type Backend, type ConfigData } from "./config.js";
+import { ENV_NAME, RESEARCH_DEFAULTS, RESOLVERS } from "../research/config.js";
 import { atomicWrite } from "../workflow/state.js";
 
 export { CLAUDE_EFFORTS, CODEX_EFFORTS, type CodexPermission, type PermissionMode };
@@ -224,7 +225,10 @@ export function withChange(changes: SettingChange[], change: SettingChange): Set
 }
 
 // ------------------------------------------------------------------ the keys the desktop's Settings change
-export type SettingKind = "bin" | "model" | "effort" | "args" | "budget" | "prompts" | "toggle" | "backend" | "profile" | "positive" | "count" | "limit";
+export type SettingKind =
+  | "bin" | "model" | "effort" | "args" | "budget" | "prompts" | "toggle" | "backend" | "profile" | "positive" | "count" | "limit"
+  // research.sources: the services agentduo looks sources up in, and the name of the variable holding OpenAlex's key.
+  | "resolvers" | "env";
 
 /** A config key a Settings field sets: where it is, what it takes, and when work already going gets it. */
 export interface SettingKey {
@@ -234,6 +238,8 @@ export interface SettingKey {
   live: SettingLive;
   /** It may be absent from a config (a role's args, model or effort): removing it is a value of its own, not "inherit". */
   removable: boolean;
+  /** The largest value a `positive` key takes (research.limits.shortlist); absent: no limit of its own. */
+  max?: number;
 }
 
 const LIMIT_KEYS: Array<[keyof ConfigData["limits"], "positive" | "count" | "limit" | "budget"]> = [
@@ -241,6 +247,12 @@ const LIMIT_KEYS: Array<[keyof ConfigData["limits"], "positive" | "count" | "lim
   ["max_consecutive_gate_failures", "positive"], ["agent_timeout_sec", "positive"], ["agent_idle_timeout_sec", "count"], ["gate_timeout_sec", "positive"],
   ["max_diff_chars", "positive"], ["max_gate_output_chars", "positive"],
   ["max_run_tokens", "limit"], ["max_run_cost_usd", "budget"], ["max_run_agent_calls", "limit"], ["max_run_minutes", "limit"],
+];
+
+// A question shows at most 6 options, one of them "none": the shortlist is 5 at most, as research: says.
+const RESEARCH_LIMIT_KEYS: Array<[keyof typeof RESEARCH_DEFAULTS.limits, "positive" | "count", number | null]> = [
+  ["max_topics", "positive", null], ["max_ideas", "positive", null], ["shortlist", "positive", 5], ["max_idea_rounds", "positive", null],
+  ["max_plan_rounds", "positive", null], ["max_duels", "count", null],
 ];
 
 /**
@@ -267,6 +279,14 @@ export const SETTING_KEYS: SettingKey[] = [
   { key: "pipeline.profile", path: ["pipeline", "profile"], kind: "profile", live: "next-run", removable: false },
   ...AGENT_ROLES.map((role): SettingKey => ({ key: `agents.${role}`, path: ["agents", role], kind: "backend", live: "next-run", removable: false })),
   ...LIMIT_KEYS.map(([name, kind]): SettingKey => ({ key: `limits.${name}`, path: ["limits", name], kind, live: "next-run", removable: false })),
+  // Research mode: a run keeps the configuration it started with (its config.json, also on resume), so these reach the
+  // runs started after them. Who plays which role (research.members) is edited in the files only.
+  { key: "research.max_parallel", path: ["research", "max_parallel"], kind: "positive", live: "next-run", removable: false },
+  ...RESEARCH_LIMIT_KEYS.map(([name, kind, max]): SettingKey => ({
+    key: `research.limits.${name}`, path: ["research", "limits", name], kind, live: "next-run", removable: false, ...(max ? { max } : {}),
+  })),
+  { key: "research.sources.resolvers", path: ["research", "sources", "resolvers"], kind: "resolvers", live: "next-run", removable: false },
+  { key: "research.sources.openalex_key_env", path: ["research", "sources", "openalex_key_env"], kind: "env", live: "next-run", removable: false },
 ];
 
 export function settingKey(key: string): SettingKey | null {
@@ -301,11 +321,17 @@ export function checkSettingValue(k: SettingKey, value: unknown): string | null 
     case "profile":
       return (PROFILES as readonly unknown[]).includes(value) ? null : `${k.key} must be one of ${PROFILES.join(", ")}`;
     case "positive":
+      if (k.max) return Number.isInteger(value) && (value as number) >= 1 && (value as number) <= k.max ? null : `${k.key} must be an integer between 1 and ${k.max}`;
       return Number.isInteger(value) && (value as number) >= 1 && (value as number) <= 1e9 ? null : `${k.key} must be a positive integer`;
     case "count":
       return Number.isInteger(value) && (value as number) >= 0 && (value as number) <= 1e9 ? null : `${k.key} must be an integer >= 0`;
     case "limit":
       return value === null || (Number.isInteger(value) && (value as number) >= 1 && (value as number) <= 1e12) ? null : `${k.key} must be a positive integer or null`;
+    case "resolvers":
+      return Array.isArray(value) && value.length <= RESOLVERS.length * 2 && value.every((r) => (RESOLVERS as readonly unknown[]).includes(r))
+        ? null : `${k.key} must be a list of ${RESOLVERS.join(", ")}`;
+    case "env":
+      return value === null || (typeof value === "string" && value.length <= 200 && ENV_NAME.test(value)) ? null : `${k.key} must be the name of an environment variable, or null`;
   }
 }
 

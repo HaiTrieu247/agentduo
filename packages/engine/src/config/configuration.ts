@@ -36,6 +36,8 @@ export interface ConfigEntry {
   live: SettingLive;
   /** A role's args: absent means "none of its own"; shown and set as null. */
   removable: boolean;
+  /** The largest value a `positive` key takes; null: none of its own. */
+  max: number | null;
   defaultValue: unknown;
   global: LayerValue;
   project: LayerValue;
@@ -223,7 +225,7 @@ function view(o: ConfigurationOptions, loaded: Loaded): ConfigurationView {
     const own = session ? valueAt(session, k.path) : files;
     const s = session && !isDeepStrictEqual(own, files) ? { value: shown(k, own) } : null;
     return {
-      key: k.key, kind: k.kind, live: k.live, removable: k.removable, defaultValue: shown(k, valueAt(defaults, k.path)),
+      key: k.key, kind: k.kind, live: k.live, removable: k.removable, max: k.max ?? null, defaultValue: shown(k, valueAt(defaults, k.path)),
       global: g && { value: shown(k, g.value) }, project: p && { value: shown(k, p.value) }, session: s,
       effective: shown(k, s ? own : files), source: s ? "session" : p ? "project" : g ? "global" : "default", projectOverridesGlobal: !!(g && p),
       errors: errors.filter(belongs(k)),

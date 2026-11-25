@@ -173,6 +173,7 @@ pre.diag { max-height: 40vh; max-width: 100%; overflow: auto; }
 .team-page select.w-effort { justify-self: start; min-width: 14em; max-width: 100%; }
 .team-page :is(select, input[type="text"]) { max-width: 100%; }
 .check-label { display: inline-flex; align-items: center; gap: var(--space-2); font-size: var(--text-sm); }
+.check-list { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-4); }
 .team-preview { display: flex; align-items: flex-start; gap: var(--space-2); margin: var(--space-4) 0 var(--space-3); padding: var(--space-2) var(--space-3); border: 1px solid var(--line); border-radius: var(--r-md); background: var(--bg-elev); overflow-wrap: anywhere; }
 .team-preview > .codicon { margin-top: 2px; }
 .team-preview .what { color: var(--fg-muted); font-size: var(--text-sm); margin-top: 2px; }

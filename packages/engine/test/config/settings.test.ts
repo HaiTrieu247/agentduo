@@ -9,6 +9,7 @@ import {
   changeFor, checkSettingValue, clearSettings, describeSettings, permissionMode, saveGlobalSetting, saveSettings, SETTING_KEYS, settingKey, settings, supersedes,
   withChange,
 } from "../../src/config/settings.js";
+import { RESEARCH_DEFAULTS, researchConfigErrors } from "../../src/research/config.js";
 import { tempDir } from "../helpers/tmp.js";
 
 const dirs: Array<{ cleanup(): void }> = [];
@@ -185,6 +186,41 @@ describe("settings", () => {
     // The workspace lock lives in the runs directory: Settings never moves it.
     expect(settingKey("paths.runs_dir")).toBeNull();
     expect(SETTING_KEYS.filter((k) => k.key.startsWith("limits."))).toHaveLength(Object.keys(defaultConfig().limits).length);
+  });
+
+  it("changes research mode's team size, limits and source lookups from the next run, checked as research: is", () => {
+    const research = SETTING_KEYS.filter((k) => k.key.startsWith("research."));
+    expect(research.map((k) => k.key)).toEqual([
+      "research.max_parallel", ...Object.keys(RESEARCH_DEFAULTS.limits).map((name) => `research.limits.${name}`), "research.sources.resolvers", "research.sources.openalex_key_env",
+    ]);
+    for (const k of research) expect(k.live, k.key).toBe("next-run");
+    // Who plays which role is not a Settings key: research.members stays in the files.
+    expect(settingKey("research.members")).toBeNull();
+    const cfg = defaultConfig();
+    settings.value("research.max_parallel", 2).apply(cfg);
+    settings.value("research.limits.shortlist", 3).apply(cfg);
+    settings.value("research.limits.max_duels", 0).apply(cfg);
+    settings.value("research.sources.resolvers", ["crossref", "openalex"]).apply(cfg);
+    settings.value("research.sources.openalex_key_env", "OPENALEX_API_KEY").apply(cfg);
+    expect(cfg.research).toMatchObject({
+      max_parallel: 2, limits: { ...RESEARCH_DEFAULTS.limits, shortlist: 3, max_duels: 0 }, sources: { resolvers: ["crossref", "openalex"], openalex_key_env: "OPENALEX_API_KEY" },
+    });
+    settings.value("research.sources.resolvers", []).apply(cfg);
+    settings.value("research.sources.openalex_key_env", null).apply(cfg);
+    expect(cfg.research.sources).toEqual({ resolvers: [], openalex_key_env: null });
+    expect(researchConfigErrors(cfg.research, cfg.team.levels)).toEqual([]);
+    expect(checkSettingValue(settingKey("research.limits.shortlist")!, 5)).toBeNull();
+    expect(checkSettingValue(settingKey("research.limits.shortlist")!, 6)).toBe("research.limits.shortlist must be an integer between 1 and 5");
+    expect(checkSettingValue(settingKey("research.sources.resolvers")!, ["scholar"])).toBe("research.sources.resolvers must be a list of arxiv, crossref, openalex");
+    expect(checkSettingValue(settingKey("research.sources.openalex_key_env")!, "my key"))
+      .toBe("research.sources.openalex_key_env must be the name of an environment variable, or null");
+    for (const [key, value] of [
+      ["research.limits.shortlist", 0], ["research.max_parallel", 0], ["research.limits.max_topics", 1.5], ["research.limits.max_duels", -1],
+      ["research.sources.resolvers", "arxiv"], ["research.sources.resolvers", [1]], ["research.sources.openalex_key_env", ""], ["research.sources.openalex_key_env", 3],
+    ] as const) expect(() => settings.value(key, value), `${key}=${JSON.stringify(value)}`).toThrow(ConfigError);
+    // Every value Settings accepts is one research: accepts, and the other way round.
+    for (const shortlist of [1, 5]) expect(researchConfigErrors({ ...cfg.research, limits: { ...cfg.research.limits, shortlist } }, cfg.team.levels), String(shortlist)).toEqual([]);
+    expect(researchConfigErrors({ ...cfg.research, limits: { ...cfg.research.limits, shortlist: 6 } }, cfg.team.levels)).not.toEqual([]);
   });
 
   it("sets a key whole, in place, and checks its value as the config does", () => {

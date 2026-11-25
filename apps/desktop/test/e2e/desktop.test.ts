@@ -95,7 +95,7 @@ async function openSettings(section: string): Promise<void> {
 
 const closeSettings = () => page.locator(".settings-head button", { hasText: "Done" }).click();
 
-const GROUP_TABS: Record<string, string> = { claude: "Claude Code", codex: "Codex", agents: "Workflow roles", limits: "Rounds & limits" };
+const GROUP_TABS: Record<string, string> = { claude: "Claude Code", codex: "Codex", agents: "Workflow roles", limits: "Rounds & limits", research: "Research" };
 
 /** What new work gets for `key` now, as Settings reads the configuration of the active project (or of none). */
 async function effective(key: string): Promise<unknown> {
@@ -981,6 +981,40 @@ describe("agentduo desktop", () => {
     expect((await team()).members.find((m) => m.name === "dev-1")?.model).toBe("haiku");
     await expect.poll(() => settings.locator(".team-member", { hasText: "dev-1" }).textContent(), { timeout: 5000 }).toContain("haiku");
     expect(readFileSync(join(scratch.path, "plain project", ".agentduo", "config.yaml"), "utf8")).not.toContain("members:");
+    await closeSettings();
+    await quit();
+  });
+
+  it("sets research mode's limits and source lookups for this project in Settings → Configuration → Research, and refuses a shortlist over 5", async () => {
+    await launch();
+    await page.locator(`${SHOWN} .composer-input`).waitFor({ timeout: 30_000 });
+    const { projectId } = await activeConversation();
+    const view = await invoke<{ files: Array<{ scope: string; path: string }> }>({ method: "settings.read", projectId });
+    const file = view.files.find((f) => f.scope === "project")!.path;
+    const research = () => (YAML.parse(readFileSync(file, "utf8")) as { research?: { limits?: Record<string, number>; sources?: Record<string, unknown> } }).research;
+    await openSettings("Configuration");
+    await setEntry("This project", "research.limits.max_topics", "2");
+    expect(research()?.limits).toEqual({ max_topics: 2 });
+    // The shortlist's field stops at 5; a 6 typed anyway is refused with the reason, and nothing is written.
+    const shortlist = (await settingRow("This project", "research.limits.shortlist")).locator("#cfg-research-limits-shortlist");
+    expect(await shortlist.getAttribute("max")).toBe("5");
+    const before = readFileSync(file, "utf8");
+    await shortlist.fill("6");
+    await shortlist.press("Enter");
+    const status = page.locator('.settings .setting-row[data-key="research.limits.shortlist"] .setting-status');
+    await expect.poll(() => status.textContent(), { timeout: 10_000 }).toContain("between 1 and 5");
+    expect(readFileSync(file, "utf8")).toBe(before);
+    // Source lookups: one box per service; unticking Crossref keeps arXiv.
+    const lookups = await settingRow("This project", "research.sources.resolvers");
+    expect(await lookups.locator(".check-label").allTextContents()).toEqual(["arXiv", "Crossref", "OpenAlex"]);
+    await lookups.getByRole("checkbox", { name: "Crossref" }).uncheck();
+    await expect.poll(async () => JSON.stringify(await effective("research.sources.resolvers")), { timeout: 10_000 }).toBe('["arxiv"]');
+    await setEntry("This project", "research.sources.openalex_key_env", "OPENALEX_API_KEY");
+    expect(research()?.sources).toEqual({ resolvers: ["arxiv"], openalex_key_env: "OPENALEX_API_KEY" });
+    // Back to what is inherited: the keys leave the file.
+    for (const key of ["research.limits.max_topics", "research.sources.resolvers", "research.sources.openalex_key_env"]) await resetEntry("This project", key);
+    await expect.poll(async () => JSON.stringify(await effective("research.sources.resolvers")), { timeout: 10_000 }).toBe('["arxiv","crossref"]');
+    expect(await effective("research.limits.max_topics")).toBe(5);
     await closeSettings();
     await quit();
   });

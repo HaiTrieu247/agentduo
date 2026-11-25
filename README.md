@@ -439,7 +439,9 @@ with a dossier in your folder; it runs no experiment and writes no paper.
 
 While it works the advisor answers you, `/research status` shows where it stands, and Esc stops it (`/resume` goes on).
 The team is `research:` in config.yaml (members on `team.levels`; `max_parallel`; `limits`: `max_topics`, `max_ideas`,
-`shortlist`, `max_idea_rounds`, `max_plan_rounds`, `max_duels`; `sources`), and each role's identity is
+`shortlist`, `max_idea_rounds`, `max_plan_rounds`, `max_duels`; `sources`). The desktop app's Settings → Configuration →
+Research sets all of it but the members, for every project, this project or until the app closes; a change reaches the
+research runs started after it (a run that is going or resumed keeps its own). Each role's identity is
 `.agentduo/research/roles/<role>/IDENTITY.md` (else the user config's `research/roles/…`, else agentduo's). Research runs
 live in `<runs>/research/<id>/` and need no git repository. The design is in
 [docs/superpowers/specs/2026-11-20-agentduo-research-design.md](docs/superpowers/specs/2026-11-20-agentduo-research-design.md).

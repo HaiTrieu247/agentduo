@@ -9,6 +9,9 @@ import type { AppSnapshot, CliStatus, ConfigScope, LauncherInfo, LinkName, Prefe
 import { busy, button, call, el, errorText, icon, meter } from "./bridge.js";
 import { FONT_RANGE } from "./theme.js";
 import { commitOnChange, optionsEditor } from "./argumentOptions.js";
+import { checkbox } from "./form-controls.js";
+import { RESOLVERS } from "@agentduo/engine/research/config";
+import type { Resolver } from "@agentduo/engine/research/model";
 import { limitRows, updatedText, type AccountRow } from "@agentduo/webview/account";
 import { providerMark } from "@agentduo/webview/dom";
 import type { UsageState } from "@agentduo/engine/system/usage";
@@ -145,7 +148,7 @@ export function formatValue(v: unknown): string {
   return String(v);
 }
 
-export type EditorKind = "number" | "list" | "text" | "choice";
+export type EditorKind = "number" | "list" | "text" | "choice" | "checks";
 
 /** The values a choice setting takes, as config validation allows them. */
 export const CHOICES: Partial<Record<ConfigEntry["kind"], readonly string[]>> = {
@@ -182,8 +185,20 @@ export function editorKind(e: Pick<ConfigEntry, "kind">): EditorKind {
       return "choice";
     case "bin":
     case "model":
+    case "env":
       return "text";
+    case "resolvers":
+      return "checks";
   }
+}
+
+/** The services research mode looks sources up in, by name. */
+export const RESOLVER_NAMES: Record<Resolver, string> = { arxiv: "arXiv", crossref: "Crossref", openalex: "OpenAlex" };
+
+/** The services after one is ticked or unticked: a new one goes last, and the order the file had stays. */
+export function resolversAfter(current: readonly string[], resolver: Resolver, on: boolean): string[] {
+  if (!on) return current.filter((r) => r !== resolver);
+  return current.includes(resolver) ? [...current] : [...current, resolver];
 }
 
 /** A step's own model or effort on a CLI (claude.role_models.implementer…), shown with who plays that step. */
@@ -193,7 +208,7 @@ export function groupOf(key: string): string {
   const head = key.split(".")[0]!;
   // The pipeline's profile, and each step's model and effort, sit with who plays each step: they shape the workflow.
   if (head === "pipeline" || head === "clarification" || isStepKey(key)) return "agents";
-  return ["claude", "codex", "agents", "limits"].includes(head) ? head : "other";
+  return ["claude", "codex", "agents", "limits", "research"].includes(head) ? head : "other";
 }
 
 /** Labels describe tasks; config keys remain available in the label's tooltip. */
@@ -203,6 +218,7 @@ export function settingLabel(key: string): string {
   if (parts[1] === "role_models") return "Model";
   if (parts[1] === "role_efforts") return parts[0] === "codex" ? "Reasoning effort" : "Effort";
   if (parts[0] === "agents") return words(parts[1]!);
+  if (parts[0] === "research") return RESEARCH_LABELS[key] ?? words(parts.at(-1)!);
   const labels: Record<string, string> = {
     bin: "CLI executable", model: "Model", args: "Options", max_budget_usd: "Budget per call", permission_prompts: "Permission requests", profile: "Pipeline profile", enabled: "Questions from the agents",
     max_planning_rounds: "Planning rounds", max_review_rounds: "Review rounds", max_discussion_rounds: "Discussion rounds",
@@ -212,6 +228,18 @@ export function settingLabel(key: string): string {
   };
   return labels[parts[1]!] ?? words(parts.at(-1)!);
 }
+
+const RESEARCH_LABELS: Record<string, string> = {
+  "research.max_parallel": "Calls at once",
+  "research.limits.max_topics": "Survey topics",
+  "research.limits.max_ideas": "Ideas per round",
+  "research.limits.shortlist": "Ideas you choose from",
+  "research.limits.max_idea_rounds": "Idea rounds",
+  "research.limits.max_plan_rounds": "Plan versions",
+  "research.limits.max_duels": "Close pairs judged again",
+  "research.sources.resolvers": "Source lookups",
+  "research.sources.openalex_key_env": "OpenAlex key variable",
+};
 
 /** What a setting does, under its label. */
 export function settingHelp(key: string): string {
@@ -247,6 +275,18 @@ export function settingHelp(key: string): string {
     "limits.max_run_cost_usd": "Cost a pipeline may report in all before it asks you. Claude stops a call at what is left; Codex reports no cost, so its calls are not counted. Empty: no limit.",
     "limits.max_run_agent_calls": "Agent calls a pipeline may make, retries included, before it asks you. Empty: no limit.",
     "limits.max_run_minutes": "Time a pipeline may work, not counting waits for you, before it asks you. A call already running finishes. Empty: no limit.",
+    "research.max_parallel": "Member calls that run at the same time. The advisor's turns do not count: you wait for them.",
+    "research.limits.max_topics": "The most topics the PI may split the survey into.",
+    "research.limits.max_ideas": "Ideas asked for in one round, split evenly among the scouts (rounded up).",
+    "research.limits.shortlist": "Ranked ideas you choose from, 1 to 5.",
+    "research.limits.max_idea_rounds": "Rounds of ideas, the first included: another one runs while fewer than three ideas survive the checks.",
+    "research.limits.max_plan_rounds": "Versions of a plan, the first included. A plan still blocked at the last one goes into the dossier as contested.",
+    "research.limits.max_duels": "Pairs near the shortlist's cut that the critics judge once more. 0: none.",
+    "research.sources.resolvers": "Where AgentDuo checks each source the agents cite; it sends only an identifier or a title. None: every source " +
+      "stays unchecked. OpenAlex is asked only with a key.",
+    "research.sources.openalex_key_env": "The name of the environment variable that holds your OpenAlex key; the key itself is never saved here. " +
+      "An app opened from a launcher gets only PATH from your shell, so a variable set in your shell's startup files reaches it only when you " +
+      "start the app from a terminal. Empty: OpenAlex is not asked.",
   };
   if (name === "bin") return `The command or path AgentDuo runs for ${cli}.`;
   if (name === "args") return `Added to every ${cli} call. Pick them from the list; AgentDuo writes the flags.`;
@@ -323,7 +363,7 @@ function words(value: string): string {
 
 const controlId = (key: string) => `cfg-${key.replace(/[^a-z0-9]/gi, "-")}`;
 
-const GROUPS: Array<{ id: string; title: string; description: string; cards: Array<{ title: string | null; keys: string[] }> }> = [
+export const CONFIG_GROUPS: Array<{ id: string; title: string; description: string; cards: Array<{ title: string | null; keys: string[] }> }> = [
   {
     id: "claude", title: "Claude Code", description: "How AgentDuo runs Claude Code. A change reaches its next call, also in a pipeline that is running.",
     cards: [{ title: null, keys: ["claude.model", "claude.permission_prompts", "claude.max_budget_usd"] }, { title: null, keys: ["claude.args"] }],
@@ -345,6 +385,17 @@ const GROUPS: Array<{ id: string; title: string; description: string; cards: Arr
       { title: "Time", keys: ["limits.agent_timeout_sec", "limits.agent_idle_timeout_sec", "limits.gate_timeout_sec"] },
       { title: "Size", keys: ["limits.max_diff_chars", "limits.max_gate_output_chars"] },
       { title: "Budget per pipeline run", keys: ["limits.max_run_tokens", "limits.max_run_cost_usd", "limits.max_run_agent_calls", "limits.max_run_minutes"] },
+    ],
+  },
+  {
+    id: "research", title: "Research",
+    description: "How far a /research run goes and where AgentDuo checks its sources. A change applies to research runs started after it; " +
+      "one that is going or resumed keeps its own. Who plays each role (research.members) is set in the config file.",
+    cards: [
+      { title: null, keys: ["research.max_parallel"] },
+      { title: "Rounds", keys: ["research.limits.max_topics", "research.limits.max_ideas", "research.limits.shortlist", "research.limits.max_idea_rounds",
+        "research.limits.max_plan_rounds", "research.limits.max_duels"] },
+      { title: "Sources", keys: ["research.sources.resolvers", "research.sources.openalex_key_env"] },
     ],
   },
 ];
@@ -583,7 +634,7 @@ export class SettingsPanel {
       el("div", { class: "scope-text" }, el("strong", { text: "Apply changes to" }), el("p", { class: "muted small", text: SCOPE_HELP[this.scope] })), scopes);
     this.drawNotices();
 
-    const groups = GROUPS.filter((g) => view.entries.some((e) => groupOf(e.key) === g.id));
+    const groups = CONFIG_GROUPS.filter((g) => view.entries.some((e) => groupOf(e.key) === g.id));
     if (!groups.some((g) => g.id === this.configGroup)) this.configGroup = groups[0]?.id ?? "claude";
     const tabs = el("div", { class: "config-tabs", attrs: { role: "tablist", "aria-label": "Configuration groups" } }, ...groups.map((g) => {
       const tab = el("button", { class: `config-tab${this.configGroup === g.id ? " active" : ""}`, text: g.title, attrs: { type: "button", role: "tab", "aria-selected": String(this.configGroup === g.id) } });
@@ -625,7 +676,7 @@ export class SettingsPanel {
 
   private groupContent(): HTMLElement {
     const view = this.view!;
-    const group = GROUPS.find((g) => g.id === this.configGroup)!;
+    const group = CONFIG_GROUPS.find((g) => g.id === this.configGroup)!;
     const entries = view.entries.filter((e) => groupOf(e.key) === group.id);
     // Workflow roles: a card per step, with who plays it, then that CLI's model and effort for it.
     const steps = group.id === "agents" ? entries.filter((e) => e.key.startsWith("agents.")).map((e) => stepRows(entries, e.key.slice("agents.".length), this.scope)) : [];
@@ -695,6 +746,14 @@ export class SettingsPanel {
       select.addEventListener("change", () => save(select.value === "on"));
       return select;
     }
+    if (kind === "checks") {
+      let chosen = Array.isArray(current) ? (current as string[]) : [];
+      const boxes = RESOLVERS.map((r) => checkbox(chosen.includes(r), (on) => {
+        chosen = resolversAfter(chosen, r, on);
+        save(chosen);
+      }, RESOLVER_NAMES[r], RESOLVER_NAMES[r]));
+      return el("div", { class: "check-list", attrs: { id, role: "group", "aria-label": settingLabel(e.key) } }, ...boxes);
+    }
     if (kind === "choice") {
       const words: Record<string, string> = { ask: "Ask me", deny: "Deny automatically", claude: "Claude Code", codex: "Codex" };
       const select = el("select", { attrs: { id } }, ...(CHOICES[e.kind] ?? []).map((c) => el("option", { text: words[c] ?? c, attrs: { value: c } })));
@@ -705,7 +764,7 @@ export class SettingsPanel {
     const input = el("input", {
       class: kind === "number" ? "num" : "text", attrs: {
         id, type: kind === "number" ? "number" : "text", spellcheck: "false", placeholder: e.kind === "budget" || e.kind === "limit" ? "No limit" : nullable ? "(none)" : "",
-        ...(kind === "number" ? { step: e.kind === "budget" ? "any" : "1", min: e.kind === "positive" || e.kind === "limit" ? "1" : "0" } : {}),
+        ...(kind === "number" ? { step: e.kind === "budget" ? "any" : "1", min: e.kind === "positive" || e.kind === "limit" ? "1" : "0", ...(e.max ? { max: String(e.max) } : {}) } : {}),
       },
     });
     input.value = current === null || current === undefined ? "" : String(current);

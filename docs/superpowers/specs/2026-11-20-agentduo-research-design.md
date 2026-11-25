@@ -13,7 +13,9 @@ were skipped at the user's request (implementation started right after the spec 
 scouts, one turn per scout and round; the PI writes the gaps and the plans. The novelty check of each author's ideas is
 shown every idea of the round, so a critic can name a duplicate across scouts. A statement of a plan is checked by
 agentduo's own pointers only, not by a critic (the critique judges the plan). The PI's statements in the gap map are
-checked like a scout's, without a fix turn.
+checked like a scout's, without a fix turn. After phase 1, the desktop's Settings got a Research tab for everything but
+the members; the spec had said that a member's model, effort and args reach a running run, but a run reads its own
+`config.json`, also on resume, so they reach the next run, as every other key.
 
 ## Problem
 
@@ -315,9 +317,12 @@ research:
   sources: { resolvers: [arxiv, crossref], openalex_key_env: null }
 ```
 
-A member is as a team's (`count`, `model`, `effort`, `args`). The structure is `next-run`; a member's model, effort
-and args are `next-call`. Identities are whole texts, resolved as a team's: `.agentduo/research/roles/<role>/IDENTITY.md`,
-else the user config's, else `research/defaults.ts`. The run keeps the configuration and identities it started with.
+A member is as a team's (`count`, `model`, `effort`, `args`). Identities are whole texts, resolved as a team's:
+`.agentduo/research/roles/<role>/IDENTITY.md`, else the user config's, else `research/defaults.ts`. The run keeps the
+configuration and identities it started with (its `config.json`, also on resume), so every `research.*` key is
+`next-run`, a member's model, effort and args included. The desktop's Settings → Configuration → Research sets
+`max_parallel`, the limits and the sources (`SETTING_KEYS`; the shortlist's field stops at 5); `research.members` is
+edited in the file.
 
 ## Failures
 
@@ -413,7 +418,7 @@ is resolved like a scout's.
 ## Not in phase 1
 
 Experiments (phase 2: a ledger of runs, long resumable jobs, an evaluator run from the frozen plan's tree). Writing a
-paper (phase 3). Groups, roles of the user's own, RULES.md, worktrees. A Settings page for `research:` on the desktop.
+paper (phase 3). Groups, roles of the user's own, RULES.md, worktrees. An editor of `research.members` on the desktop.
 A `.bib` export. A memory of findings across runs. Searches run by agentduo itself.
 
 ## Tests

@@ -409,6 +409,32 @@ describe("configuration service (the desktop's Settings)", () => {
     expect(file(join(dir, ".agentduo", "config.yaml"))).toBe(before);
   });
 
+  it("writes research mode's limits and source lookups into a file, and refuses a value research: cannot have", () => {
+    const { dir, env } = setup("research:\n  # fewer calls on a first try\n  max_parallel: 2\n");
+    const o = { workspace: dir, env };
+    const path = join(dir, ".agentduo", "config.yaml");
+    expect(entry(read(o), "research.limits.shortlist")).toMatchObject({ kind: "positive", max: 5, live: "next-run", effective: 5, source: "default" });
+    expect(entry(read(o), "research.max_parallel")).toMatchObject({ max: null, effective: 2, source: "project" });
+    let v = updateConfiguration(o, "project", "research.limits.max_topics", 2);
+    expect(entry(v, "research.limits.max_topics")).toMatchObject({ effective: 2, source: "project" });
+    v = updateConfiguration(o, "project", "research.sources.resolvers", ["arxiv"]);
+    expect(entry(v, "research.sources.resolvers")).toMatchObject({ kind: "resolvers", effective: ["arxiv"], defaultValue: ["arxiv", "crossref"] });
+    v = updateConfiguration(o, "project", "research.sources.openalex_key_env", "OPENALEX_API_KEY");
+    expect(entry(v, "research.sources.openalex_key_env")).toMatchObject({ kind: "env", effective: "OPENALEX_API_KEY" });
+    // The other limits and the comment stay as they were.
+    expect(loadConfig({ dir, env }).data.research).toMatchObject({
+      max_parallel: 2, limits: { max_topics: 2, max_ideas: 12, shortlist: 5 }, sources: { resolvers: ["arxiv"], openalex_key_env: "OPENALEX_API_KEY" },
+    });
+    expect(file(path)).toContain("# fewer calls on a first try");
+    const before = file(path);
+    expect(() => updateConfiguration(o, "project", "research.limits.shortlist", 6)).toThrow("research.limits.shortlist must be an integer between 1 and 5");
+    expect(() => updateConfiguration(o, "project", "research.sources.resolvers", ["scholar"])).toThrow("research.sources.resolvers must be a list of");
+    expect(() => updateConfiguration(o, "project", "research.members", [])).toThrow("not a setting");
+    expect(file(path)).toBe(before);
+    v = clearConfiguration(o, "project", "research.limits.max_topics");
+    expect(entry(v, "research.limits.max_topics")).toMatchObject({ effective: 5, source: "default" });
+  });
+
   it("says when another process holds the workspace, and where the runs directory comes from", () => {
     const { dir, env } = setup("paths:\n  runs_dir: .runs\n");
     const runsDir = join(dir, ".runs");
