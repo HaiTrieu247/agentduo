@@ -1368,7 +1368,7 @@ export class Chat {
       }
       const st = run.state;
       if (outcome === "done") {
-        this.o.ui.info(`The dossier is in ${st.written?.dir ?? "the run's folder"}${st.outcome === "no_idea" ? " (no idea to plan)" : ""}. /research undo takes it back out.`);
+        // The advisor's last answer says where the dossier is and how to take it back out.
         conversation.addEarlier({ task: firstLine(question, 200), outcome: `researched; dossier in ${st.written?.dir ?? "the run"}`, runId: run.id });
       } else if (outcome === "aborted") {
         this.o.ui.info(`Research run ${run.id} is aborted; nothing of it went into your folder.`);

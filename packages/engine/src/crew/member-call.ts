@@ -70,6 +70,8 @@ export interface CrewCall<T> {
   /** The crew whose events the call's activity goes to. */
   crew?: "team" | "research";
   onActivity?(activity: Activity): void;
+  /** The call's id (its logs' prefix), as it starts. */
+  onStart?(callId: string): void;
   skipGitRepoCheck?: boolean;
 }
 
@@ -103,7 +105,9 @@ export async function callMember<T>(host: CrewHost, c: CrewCall<T>): Promise<{ d
   // Claude's permission mode as you set it (/mode, Shift+Tab, --accept-edits) holds for its members as for the
   // implementer and the chat; a member's own args come after it and win.
   const profile = { ...m.profile, args: m.backend === "claude" ? [...implementerPermissionArgs(host.cfg.claude), ...m.profile.args] : [...m.profile.args] };
-  const callId = `${String(++s.seq).padStart(3, "0")}-${c.kind}-${m.name}${c.task ? `-${c.task}` : ""}`;
+  // A file name on every OS: a unit like a pair of ideas (I1|I3) has characters Windows refuses.
+  const callId = `${String(++s.seq).padStart(3, "0")}-${c.kind}-${m.name}${c.task ? `-${c.task.replace(/[^A-Za-z0-9._-]+/g, "-")}` : ""}`;
+  c.onStart?.(callId);
   const res = await host.runner.call({
     member: { name: m.name, task: c.task, backend: m.backend, profile, cwd: c.cwd, ...(c.crew ? { crew: c.crew } : {}), ...(c.onActivity ? { onActivity: c.onActivity } : {}) },
     prompt: full, schemaName: c.schemaName, logPrefix: callId,

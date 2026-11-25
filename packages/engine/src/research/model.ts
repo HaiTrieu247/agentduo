@@ -279,6 +279,49 @@ export interface ResearchUsage {
   byMember: Record<string, { calls: number; costUsd: number; tokens: number }>;
 }
 
+/** One member call of the run (a job), as the screens and the final report show it (packages/engine/src/research/jobs.ts). */
+export interface ResearchJobRecord {
+  /** The call's id, its logs' prefix: 047-plan-pi-I1. */
+  id: string;
+  /** survey, plan, advisor… */
+  kind: string;
+  member: string;
+  cli: Cli;
+  /** The model the member is configured with, until the CLI names the one it runs (null: the CLI's default). */
+  model: string | null;
+  unit: string | null;
+  /** What it was asked to do, in a line of agentduo's. */
+  title: string;
+  state: "running" | "done" | "failed" | "stopped";
+  startedAt: string;
+  endedAt: string | null;
+  /** The attempt it is on (or ended on), of `maxAttempts` (null: not known yet). */
+  attempt: number;
+  maxAttempts: number | null;
+  /** Why each attempt after the first was made. */
+  retries: Array<{ attempt: number; reason: string }>;
+  /** Why it failed or stopped (a line). */
+  error: string | null;
+  /** What came of it, in a line of agentduo's (null: nothing yet, or it failed). */
+  result: string | null;
+  tokens: number;
+  /** What the CLI reported it cost (null: Codex, which reports none). */
+  costUsd: number | null;
+  /** Searches of the web, pages fetched and files read in its turn. */
+  searches: number;
+  fetches: number;
+  reads: number;
+}
+
+/** The final report, written by the advisor after the dossier is signed (REPORT.md). */
+export interface ResearchReport {
+  /** The advisor's text (null: its turn failed, so the report holds agentduo's numbers only). */
+  text: string | null;
+  /** Why the advisor's text is missing. */
+  missing: string | null;
+  at: string;
+}
+
 /** Whether a member can search: seen in one of its turns ("yes"), refused ("no"), or not known yet (absent). */
 export type Searchable = "yes" | "no";
 
@@ -336,4 +379,10 @@ export interface ResearchState {
   budget: RunBudget | null;
   warnings: string[];
   seq: number;
+  /** Every member call, in the order they started (absent in a run saved before jobs were recorded). */
+  jobs: ResearchJobRecord[];
+  /** When the run entered each phase (a phase it went back to appears again). */
+  phases: Array<{ phase: ResearchPhase; at: string }>;
+  /** The final report, once written (null: not yet). */
+  report: ResearchReport | null;
 }

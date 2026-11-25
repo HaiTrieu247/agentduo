@@ -436,6 +436,19 @@ with a dossier in your folder; it runs no experiment and writes no paper.
   `README.md` (the outcome, the table of what was checked and how far, who did what), `brief.md`, `survey.md`,
   `gaps.md`, `ideas.md`, `plans/<idea>.md`, `sources.md`, and the two ledgers as JSON. `/research undo` takes it back out
   while no file of it changed.
+- **The report.** Once you sign, the advisor writes a report of the whole run from agentduo's record of it (the phases
+  and their times, every job and what came of it, what failed and what that cost, your decisions, the ledgers, the ideas
+  and plans, the usage per member), adding no claim of its own; agentduo appends its own tables of numbers, and writes it
+  as `REPORT.md` beside the dossier (undo removes it too). When the advisor cannot write it, `REPORT.md` holds the
+  numbers alone and says so. The chat then ends with the advisor's last answer: its summary of the dossier you signed,
+  and links to the dossier and to `REPORT.md`.
+
+Every call of a member is a **job**, a row in the chat: open it for who runs it, on which CLI and model, whether it is
+running, retrying, done, failed or stopped, since when and when it last showed output, its attempts and why each was
+made again, its searches, pages and files, its tokens and cost, and a line of agentduo's on what came of it. The research
+card's members at work are buttons to their job's row, and `duo` prints a line as each job starts and ends. Claude Code's
+own retries of its API show in a job as failed steps. When a job fails twice the run stops starting work, and the advisor
+first tells you what failed and what you can do (`/resume` tries it again).
 
 While it works the advisor answers you, `/research status` shows where it stands, and Esc stops it (`/resume` goes on).
 The team is `research:` in config.yaml (members on `team.levels`; `max_parallel`; `limits`: `max_topics`, `max_ideas`,

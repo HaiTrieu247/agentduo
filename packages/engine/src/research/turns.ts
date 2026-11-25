@@ -27,7 +27,8 @@ export type AdvisorOut = {
     | { kind: "questions"; questions: RawQuestion[] }
     | { kind: "brief"; brief: BriefOut }
     | { kind: "change_brief"; brief: BriefOut }
-    | { kind: "summary"; summary: string };
+    | { kind: "summary"; summary: string }
+    | { kind: "report"; report: string };
 };
 
 export const toQuestions = (raw: RawQuestion[]) => parseQuestions(raw.map((q) => ({ header: q.header, question: q.question, multiSelect: q.multi_select, options: q.options })));
@@ -60,6 +61,10 @@ export function advisorProblems(d: AdvisorOut, actions: readonly string[], s: Re
   if (a.kind === "summary") {
     if (!a.summary.trim()) return ["action.summary is empty"];
     return markerProblems(a.summary, { local: new Set(), sources: s.sources, claims: s.claims }, "action.summary");
+  }
+  if (a.kind === "report") {
+    if (!a.report.trim()) return ["action.report is empty"];
+    return markerProblems(a.report, { local: new Set(), sources: s.sources, claims: s.claims }, "action.report");
   }
   return [];
 }

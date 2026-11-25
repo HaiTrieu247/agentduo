@@ -2,7 +2,7 @@ import { EventEmitter } from "node:events";
 import type { ClarificationAnswer, ClarificationRequest, ClarificationResponse, ClarificationStatus } from "./clarification/clarification.js";
 import type { ProfileName } from "./config/config.js";
 import type { CheckTable } from "./research/dossier.js";
-import type { ResearchPhase, ResearchRole } from "./research/model.js";
+import type { ResearchJobRecord, ResearchPhase, ResearchRole } from "./research/model.js";
 import type { TeamMemberView, TeamPhase, TeamTaskView } from "./team/model.js";
 
 export type Phase =
@@ -225,6 +225,8 @@ export type DuoEvent =
   | { type: "research.message"; runId: string; from: "advisor" | "user"; text: string; seq: number }
   /** Something the advisor shows beside its message: the brief, the ranked ideas, the dossier's summary. */
   | { type: "research.document"; runId: string; kind: "brief" | "ideas" | "dossier"; title: string; text: string }
+  /** A member call of the run, whole, each time it changes (started, its model known, retried, ended). */
+  | { type: "research.job"; runId: string; job: ResearchJobRecord }
   /** The ledgers' counts, after a change: what was checked so far. */
   | { type: "research.ledger"; runId: string; counts: CheckTable }
   | { type: "research.finished"; runId: string; phase: ResearchPhase; outcome: "done" | "waiting" | "stopped" | "aborted" | "error"; summary: string | null; dossier: string | null }

@@ -86,16 +86,31 @@ const messageLine = (m: ResearchMessage) => `- ${m.from === "user" ? "The user" 
 
 // ------------------------------------------------------------------ the advisor
 
-export type AdvisorOccasion = { kind: "conversation" } | { kind: "ideas" } | { kind: "summary" } | { kind: "search" };
+/** A job that failed twice, which stops the run: what the advisor tells the user about it. */
+export interface JobFailure {
+  /** The job's kind (survey, plan…) and what it was about (a topic, an idea; null: the whole run). */
+  job: string;
+  unit: string | null;
+  member: string | null;
+  error: string;
+  /** Seconds the failed attempts took. */
+  spentSec: number;
+}
+
+export type AdvisorOccasion = { kind: "conversation" } | { kind: "ideas" } | { kind: "summary" } | { kind: "search" } | { kind: "failure"; failure: JobFailure }
+  | { kind: "report" };
 
 /** The actions the advisor may take now. */
 export function advisorActions(s: ResearchState, occasion: AdvisorOccasion): string[] {
   if (occasion.kind === "summary") return ["summary"];
-  if (occasion.kind === "ideas" || occasion.kind === "search") return ["none"];
+  if (occasion.kind === "report") return ["report"];
+  if (occasion.kind === "ideas" || occasion.kind === "search" || occasion.kind === "failure") return ["none"];
   return s.approvedBrief === null ? ["none", "questions", "brief"] : ["none", "questions", "change_brief"];
 }
 
-const OCCASION_TASK: Record<AdvisorOccasion["kind"], (s: ResearchState) => string> = {
+const minutes = (sec: number): string => (sec < 90 ? `${Math.round(sec)} s` : `${Math.round(sec / 60)} min`);
+
+const OCCASION_TASK: { [K in AdvisorOccasion["kind"]]: (s: ResearchState, o: Extract<AdvisorOccasion, { kind: K }>) => string } = {
   conversation: (s) => (s.approvedBrief === null
     ? s.briefs.length && s.briefs.at(-1)!.declined
       ? "The user asked for changes to your brief (their words are above). Revise it (action brief), or ask what you need to know first (action questions)."
@@ -106,10 +121,21 @@ const OCCASION_TASK: Record<AdvisorOccasion["kind"], (s: ResearchState) => strin
   ideas: () => "The ideas are ranked (above). Write the message that introduces them to the user: what the ranking rests on, where the two critics " +
     "disagree, and what the flags mean. Do not choose for the user: agentduo asks them to choose next, with each idea's pitch.",
   summary: () => "The dossier is ready (above). Write its summary for the user (action summary): what the team found, what it thinks is worth doing, " +
-    "and how far each part can be trusted (count what was checked against full texts, against abstracts only, or not at all). Mark statements you " +
-    "rely on with their ids ([C…]); add no new claim of your own.",
+    "and how far each part can be trusted (count what was checked against full texts, against abstracts only, or not at all). Mark each sentence " +
+    "with the ids of the statements it rests on, as the ledger writes them (for example [C12], or [C3, C7] for two); add no new claim of your own.",
   search: () => "The scouts could not search the web, so the survey cannot go on. Tell the user what was seen (above) and what they can do: allow " +
     "web search (and page fetching) in the CLI's own configuration, or answer with the sources to survey (the brief can name them as seeds).",
+  report: () => "The user signed the dossier. Write the final report of the run (action report), from the run's record above: what was done, " +
+    "phase by phase, and how long each took; which jobs failed, retried or took long, and what that cost; what the user decided; what the ledgers " +
+    "hold (how much was checked against full texts, against abstracts only, or not at all); what came of the ideas (proposed, duplicates, judged known, " +
+    "chosen) and of the plans (frozen or contested); and who used what. Report only what the record and the dossier show: add no new claim, and mark a " +
+    "statement about the research with the ledger ids it rests on, as the ledger writes them ([C12]). agentduo appends its own table of numbers below " +
+    "your text, so do not copy the tables; write in the user's language. message: null (the report is a file: agentduo ends the chat with your " +
+    "summary of the dossier and where the dossier and the report are).",
+  failure: (_s, { failure: f }) => `${f.member ?? "agentduo"}'s ${f.job} job${f.unit ? ` (${f.unit})` : ""} failed twice, after ${minutes(f.spentSec)} ` +
+    `of attempts, so the run stops starting work now. The last error: ${f.error}\nTell the user plainly (message) what failed, how far the run got ` +
+    "(above), and what they can do: /resume tries the job again (once a CLI, network or account problem is fixed, say), and /research abort ends " +
+    "the run. Do not guess at a cause the error does not show.",
 };
 
 export function advisorPrompt(p: ResearchParts & { occasion: AdvisorOccasion; seenMessages: number; status: string; extra: string }): string {
@@ -122,7 +148,7 @@ export function advisorPrompt(p: ResearchParts & { occasion: AdvisorOccasion; se
     fresh.length ? `## ${p.seenMessages ? "New in the conversation" : "The conversation"}\n${fresh.map(messageLine).join("\n")}` : "",
     `## Where the run stands\n${p.status}`,
     p.extra,
-    `## What to do now\n${OCCASION_TASK[p.occasion.kind](s)}\nActions you may take now: ${advisorActions(s, p.occasion).join(", ")}. ` +
+    `## What to do now\n${(OCCASION_TASK[p.occasion.kind] as (s: ResearchState, o: AdvisorOccasion) => string)(s, p.occasion)}\nActions you may take now: ${advisorActions(s, p.occasion).join(", ")}. ` +
       "message is what the user reads (null: nothing); write it in the user's language, plainly.",
     json,
   ], p);
@@ -133,7 +159,7 @@ export function advisorPrompt(p: ResearchParts & { occasion: AdvisorOccasion; se
 const EVIDENCE_RULES = [
   "## How to report what you found",
   "- Give every work you cite that the ledger does not list yet in `sources`, with your own key (s1, s2…), its identifier (an arXiv id, a DOI, " +
-    "or a URL) and its exact title: agentduo looks each one up itself, and a wrong identifier or title is found out. Cite a work the ledger lists by its id (S…).",
+    "or a URL) and its exact title: agentduo looks each one up itself, and a wrong identifier or title is found out. Cite a work the ledger lists by its id (S12, say).",
   "- Give each statement in `claims` with your own key (c1, c2…). A reported statement says what its sources say: name them, and quote the source's " +
     "own words when you can, with where they are. An inference is yours: name the statements it rests on (rests_on).",
   "- Mark every sentence of your prose with what it rests on: [c1], [s2], [C31], [S12].",

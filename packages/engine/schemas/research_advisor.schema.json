@@ -315,7 +315,27 @@
             },
             "summary": {
               "type": "string",
-              "description": "The dossier's summary for the user: what was found, what is worth doing, how far to trust it. Mark statements with [C…]"
+              "description": "The dossier's summary for the user: what was found, what is worth doing, how far to trust it. Mark each sentence with the ids of the statements it rests on, as the ledger writes them: [C12], or [C3, C7]"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "report"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "report"
+              ]
+            },
+            "report": {
+              "type": "string",
+              "description": "The final report of the run for the user, from the run's record: what was done phase by phase, what failed and what it cost, what the user decided, what the ledgers and the ideas came to. agentduo appends its own numbers below it. Statements about the research carry their ledger ids, like [C12]"
             }
           }
         }

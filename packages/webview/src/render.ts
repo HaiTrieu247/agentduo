@@ -24,6 +24,8 @@ import {
   type ResearchCard, type TeamCard, type TimelineItem, type TurnCard, type ViewState,
 } from "@agentduo/host/viewState";
 import { foldButton, QuestionFolds, waitingText } from "./questionFold.js";
+import { duration } from "@agentduo/engine/research/jobs";
+import { JobFolds, jobFacts, jobMeta, jobTone, quietFor, runningJobOf, type JobItem, type JobTone } from "./jobRow.js";
 import { FileQueue } from "./uploads.js";
 
 export interface Actions {
@@ -402,22 +404,52 @@ function teamCard(team: TeamCard, now: number): HTMLElement {
       : null);
 }
 
+/** The research job rows the reader opened: a row is drawn anew each time its job changes. */
+const jobFolds = new JobFolds();
+
+const JOB_ICON: Record<JobTone, string> = { running: "circle-filled", retrying: "sync", done: "check", failed: "error", stopped: "debug-pause" };
+
+/** A research run's member call: folded, who does what and how it stands; open, its facts and the latest of what it did. */
+function jobRow(item: JobItem, actions: Actions): HTMLElement {
+  const j = item.job;
+  const tone = jobTone(j);
+  const now = Date.now();
+  const quiet = quietFor(item, now);
+  const el = h("details", { class: `job-row job-${tone}`, attrs: { "data-job": j.id, ...(jobFolds.isOpen(j.id) ? { open: "" } : {}) } },
+    h("summary", {},
+      icon(JOB_ICON[tone], "note-icon job-icon"), h("strong", {}, j.member), h("span", { class: "job-title" }, j.title),
+      h("span", { class: "muted small job-meta", attrs: j.state === "running" ? { "data-job-live": j.id } : {} }, jobMeta(item, now))),
+    h("dl", { class: "job-facts" }, ...jobFacts(item, now).flatMap(([k, v]) => [h("dt", {}, k), h("dd", { attrs: k === "Last output" ? { "data-job-quiet": j.id } : {} }, v)])),
+    item.activities.length
+      ? h("ol", { class: "rail" },
+        ...(item.dropped ? [row("row-more", h("span", { class: "muted" }, `${item.dropped} earlier`))] : []),
+        ...item.activities.map((a) => activityRow(a, actions)))
+      : h("p", { class: "muted small" }, j.state === "running" ? "Nothing shown yet." : "It showed nothing."),
+    quiet !== null && quiet > 300 ? h("p", { class: "small warn-text" }, "No output for a while: the agent may be waiting on its API.") : null);
+  el.addEventListener("toggle", () => jobFolds.set(j.id, (el as HTMLDetailsElement).open));
+  return el;
+}
+
 const RESEARCH_JOBS: Record<string, string> = {
   advisor: "talking", topics: "splitting the survey", survey: "surveying", fix: "fixing statements", support: "checking statements", gaps: "mapping the gaps",
   gap_check: "trying to close gaps", ideas: "proposing ideas", novelty: "checking novelty", ranking: "ranking ideas", duel: "judging a pair", plan: "planning",
   critique: "criticising a plan",
 };
 
-/** A research run: its phase, who works on what, and what the ledgers hold so far. */
-function researchCard(r: ResearchCard, now: number): HTMLElement {
+/** A research run: its phase, who works on what (each a button to its job's row), and what the ledgers hold so far. */
+function researchCard(r: ResearchCard, now: number, openJob: (member: string) => boolean): HTMLElement {
   const c = r.counts;
   return h("section", { class: "card team-card", label: `Research run ${r.runId}` },
     h("div", { class: "team-head" }, icon("search", "card-icon"), h("strong", {}, "Research"), h("span", { class: "team-phase" }, r.phase.toLowerCase()),
       c ? h("span", { class: "muted small" }, `${c.sources.verified} source(s) verified · ${c.claims.supported} statement(s) supported`) : null,
       r.outcome ? h("span", { class: "muted small" }, r.outcome) : null),
     r.working.length
-      ? h("ul", { class: "team-working" }, ...r.working.map((w) => h("li", {}, h("strong", {}, w.member), " ",
-        `${RESEARCH_JOBS[w.job] ?? w.job}${w.unit ? ` ${w.unit}` : ""}`, h("span", { class: "muted small" }, ` · ${formatClock((now - w.since) / 1000)}${w.last ? ` · ${w.last}` : ""}`))))
+      ? h("ul", { class: "team-working" }, ...r.working.map((w) => {
+        const b = h("button", { class: "job-link", title: "Show this job", attrs: { type: "button" } }, h("strong", {}, w.member), " ",
+          `${RESEARCH_JOBS[w.job] ?? w.job}${w.unit ? ` ${w.unit}` : ""}`, h("span", { class: "muted small" }, ` · ${formatClock((now - w.since) / 1000)}${w.last ? ` · ${w.last}` : ""}`));
+        b.addEventListener("click", () => openJob(w.member));
+        return h("li", {}, b);
+      }))
       : h("p", { class: "muted small" }, r.outcome ? "Stopped: /resume continues the research." : "Waiting for you."));
 }
 
@@ -457,6 +489,8 @@ function timelineItem(item: TimelineItem, actions: Actions): HTMLElement {
       return h("details", { class: "team-doc", attrs: { open: "" } },
         h("summary", {}, icon(item.docKind === "plan" ? "checklist" : item.docKind === "acceptance" || item.docKind === "dossier" ? "pass" : "note", "note-icon"), item.title),
         h("pre", { class: "text" }, item.text));
+    case "job":
+      return jobRow(item, actions);
     case "finish": {
       const f = FINISH[item.phase] ?? { icon: "circle-outline", tone: "warn", text: item.phase };
       return h("div", { class: `finish finish-${f.tone}`, role: "status" },
@@ -1471,6 +1505,7 @@ export function createUi(root: HTMLElement, actions: Actions, initialDraft = "")
 
   function renderTimeline(s: ViewState): void {
     const keep = new Set(s.timeline.map((i) => i.id));
+    jobFolds.keep(s.timeline.flatMap((i) => (i.kind === "job" ? [i.job.id] : [])));
     for (const [id, entry] of items) {
       if (!keep.has(id)) {
         entry.el.remove();
@@ -1483,7 +1518,10 @@ export function createUi(root: HTMLElement, actions: Actions, initialDraft = "")
       let entry = items.get(item.id);
       if (!entry || entry.item !== item) {
         const el = timelineItem(item, actions);
+        // A running job's row is drawn anew with every event: the reader on its summary stays there.
+        const focused = item.kind === "job" && !!entry?.el.contains(document.activeElement);
         entry?.el.replaceWith(el);
+        if (focused) el.querySelector("summary")?.focus();
         entry = { item, el };
         items.set(item.id, entry);
       }
@@ -1498,12 +1536,39 @@ export function createUi(root: HTMLElement, actions: Actions, initialDraft = "")
     renderLive(s);
   }
 
+  /** Opens the row of the job `member` runs now and brings it into view; false when there is none. */
+  function openJob(member: string): boolean {
+    const item = state ? runningJobOf(state.timeline, member) : null;
+    const el = item ? items.get(item.id)?.el as HTMLDetailsElement | undefined : undefined;
+    if (!item || !el) return false;
+    jobFolds.set(item.job.id, true);
+    el.open = true;
+    el.scrollIntoView({ block: "nearest" });
+    el.querySelector("summary")?.focus();
+    return true;
+  }
+
+  /** The clocks of running jobs' rows, between the events that draw them anew. */
+  function tickJobs(s: ViewState): void {
+    const now = Date.now();
+    for (const el of timeline.querySelectorAll<HTMLElement>("[data-job-live], [data-job-quiet]")) {
+      const id = el.dataset.jobLive ?? el.dataset.jobQuiet!;
+      const item = s.timeline.findLast((i): i is JobItem => i.kind === "job" && i.job.id === id);
+      if (!item || item.job.state !== "running") continue;
+      if (el.dataset.jobLive) el.textContent = jobMeta(item, now);
+      else {
+        const quiet = quietFor(item, now);
+        if (quiet !== null) el.textContent = `${duration(quiet)} ago`;
+      }
+    }
+  }
+
   function renderLive(s: ViewState): void {
     const now = { now: Date.now() };
     const step = s.current && (s.current.activities.length || s.status === "running" || s.current.message) ? [stepCard(s.current, actions, now)] : [];
     const answering = s.discussion ? [discussionCard(s.discussion, actions, { ...now, turn: s.turn })] : s.turn ? [answerCard(s.turn, actions, now)] : [];
     const team = s.team ? [teamCard(s.team, now.now)] : [];
-    const research = s.research ? [researchCard(s.research, now.now)] : [];
+    const research = s.research ? [researchCard(s.research, now.now, openJob)] : [];
     live.replaceChildren(...team, ...research, ...step, ...answering);
   }
 
@@ -1643,10 +1708,12 @@ export function createUi(root: HTMLElement, actions: Actions, initialDraft = "")
       input.setSelectionRange(text.length, text.length);
     },
     tick(): void {
-      if (state?.current || state?.turn || state?.discussion) {
+      // The research card's clocks too, unless the reader is on one of its buttons (drawing it anew would take the focus).
+      if (state?.current || state?.turn || state?.discussion || (state?.research && !live.contains(document.activeElement))) {
         renderLive(state);
         if (pinned) timeline.scrollTop = timeline.scrollHeight;
       }
+      if (state?.research) tickJobs(state);
     },
   };
 }

@@ -16,10 +16,14 @@ export interface IncomingClaim {
   rests_on: string[];
 }
 
-const GROUP = /\[((?:[cCsS]\d+)(?:\s*,\s*[cCsS]\d+)*)\]/g;
-const TOKEN = /[cCsS]\d+/g;
+// A marker is an id ([c1], [S12], or a list: [c1, s2]); a pattern in an id's place ([C…], [C...], [Cx]) is a placeholder,
+// which points nowhere: a prompt's example copied as it was.
+const ITEM = String.raw`[cCsS](?:\d+|…|\.{2,}|[xXnN?#*_])`;
+const GROUP = new RegExp(String.raw`\[(${ITEM}(?:\s*,\s*${ITEM})*)\]`, "g");
+const TOKEN = new RegExp(ITEM, "g");
+const isId = (t: string) => /^[cCsS]\d+$/.test(t);
 
-/** The markers of a text ([c1], [S12], [c1, s2]), each once, in order. */
+/** The markers of a text ([c1], [S12], [c1, s2], and placeholders: [C…]), each once, in order. */
 function markers(text: string): string[] {
   const out: string[] = [];
   for (const [, group] of text.matchAll(GROUP)) for (const [t] of group!.matchAll(TOKEN)) if (!out.includes(t)) out.push(t);
@@ -35,16 +39,20 @@ export function rewriteMarkers(text: string, map: Record<string, string>): strin
 export function markerProblems(text: string, o: { local: ReadonlySet<string>; sources: readonly Source[]; claims: readonly Claim[] }, where: string): string[] {
   const problems: string[] = [];
   for (const t of markers(text)) {
-    if (t[0] === "c" || t[0] === "s") {
+    if (!isId(t)) {
+      const claim = t[0] === "c" || t[0] === "C";
+      const like = claim ? o.claims[0]?.id ?? "C12" : o.sources[0]?.id ?? "S3";
+      problems.push(`${where}: [${t}] is a placeholder, not an id; write the id of the ${claim ? "statement" : "source"} itself, like [${like}]`);
+    } else if (t[0] === "c" || t[0] === "s") {
       if (!o.local.has(t)) problems.push(`${where}: [${t}] names no ${t[0] === "c" ? "statement" : "source"} of your result`);
     } else if (!(t[0] === "S" ? o.sources.some((s) => s.id === t) : o.claims.some((c) => c.id === t))) problems.push(`${where}: [${t}] is not in the ledger`);
   }
   return problems;
 }
 
-/** Every marker of a text that no ledger holds (a result's key left behind counts too). */
+/** Every marker of a text that no ledger holds (a result's key left behind, and a placeholder, count too). */
 export function danglingMarkers(text: string, sources: readonly Source[], claims: readonly Claim[]): string[] {
-  return markers(text).filter((t) => (t[0] === "S" ? !sources.some((s) => s.id === t) : t[0] === "C" ? !claims.some((c) => c.id === t) : true));
+  return markers(text).filter((t) => !isId(t) || (t[0] === "S" ? !sources.some((s) => s.id === t) : t[0] === "C" ? !claims.some((c) => c.id === t) : true));
 }
 
 /** What to correct in a result's statements before agentduo takes them (empty: nothing). */

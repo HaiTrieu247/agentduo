@@ -203,6 +203,33 @@ describe("a research run: the survey", () => {
     expect(existsSync(join(run.store.dir, "dossier", "survey.md"))).toBe(true);
   });
 
+  it("records every member call as a job: who, on which CLI and model, what it did, what it searched, what came of it", async () => {
+    fake.setScenario(surveyStart());
+    const run = researchRun({ decider: decider() });
+    stopAt(run, "GAPS");
+    await run.run();
+    const jobs = run.state.jobs;
+    expect(jobs.map((j) => [j.kind, j.member, j.state])).toEqual([
+      ["advisor", "advisor", "done"], ["topics", "pi", "done"], ["survey", "scout-1", "done"], ["survey", "scout-2", "done"],
+      ["support", "critic-1", "done"], ["support", "critic-2", "done"],
+    ]);
+    const survey = jobs.find((j) => j.member === "scout-1")!;
+    // Its id is its logs' prefix, and every line of it is agentduo's.
+    expect(existsSync(join(run.store.dir, "logs", `${survey.id}.a1.prompt.md`))).toBe(true);
+    expect(survey).toMatchObject({
+      cli: "claude", model: "sonnet", unit: "T1", title: "Survey T1: Topic 1", attempt: 1, retries: [], error: null,
+      result: "1 source, 1 statement", searches: 1, fetches: 0,
+    });
+    expect(survey.endedAt).not.toBeNull();
+    expect(survey.costUsd).toBeCloseTo(0.01);
+    expect(jobs.find((j) => j.member === "scout-2")).toMatchObject({ cli: "codex", costUsd: null, searches: 1 });
+    expect(jobs[0]).toMatchObject({ title: "Talk with you", result: "wrote to you; wrote a brief: Position bias in LLM judges" });
+    // The screens get each job whole, as it starts and as it ends.
+    const told = events.filter((e) => e.type === "research.job" && e.job.id === survey.id).map((e) => (e as { job: { state: string } }).job.state);
+    expect(told[0]).toBe("running");
+    expect(told.at(-1)).toBe("done");
+  });
+
   it("a scout whose web tools are denied does not survey: its topic goes to a scout that can search", async () => {
     fake.setScenario(surveyStart({
       "research_survey:scout-1": [{ activities: [denied], output: researchOut.survey({ sources: [CO_SCIENTIST], claims: [outClaim("c1", "From memory [s1].", "s1")] }) }],
@@ -403,6 +430,7 @@ const plansStart = (over: Record<string, unknown[]> = {}) => ideasStart({
   research_plan: [{ output: researchOut.plan() }, { output: researchOut.plan({ answers: [{ issue: "p1", answer: "Added MT-Bench's judge as a baseline" }] }) }],
   research_critique: [{ output: researchOut.critique("revise") }, { output: researchOut.critique("pass") }],
   research_advisor_summary: [{ output: researchOut.advisor.summary("One idea is worth testing: debates remove position bias [C1].") }],
+  research_advisor_report: [{ output: researchOut.advisor.report() }],
   ...over,
 });
 
@@ -430,6 +458,54 @@ describe("a research run: plans and the dossier", () => {
     const sign = d.asked.find((r) => r.questions[0]!.header === "Dossier")!;
     expect(sign.questions[0]!.question).toContain("verified");
     expect(events.find((e) => e.type === "research.finished")).toMatchObject({ outcome: "done", dossier: s.written!.dir });
+    // After the signature, the advisor reports the whole run from agentduo's record, and agentduo adds its numbers.
+    const report = fake.calls("research_advisor_report")[0]!.prompt;
+    expect(report).toContain("## The run's record (agentduo's)");
+    expect(report).toMatch(/- \d{3}-plan-pi-I1 · pi \(Claude Code · opus\) · Plan I1, version 1/);
+    expect(report).toContain("signed the dossier");
+    const written = readFileSync(join(dir, "REPORT.md"), "utf8");
+    expect(written).toContain("# Report: Position bias in LLM judges");
+    expect(written).toContain("its plan was frozen at version 2.");
+    expect(written).toContain("## The numbers");
+    expect(written).toMatch(/\| plan \| 2 \| 2 \| 0 \| 0 \|/);
+    expect(s.written!.files.map((f) => f.path)).toContain("REPORT.md");
+    expect(readFileSync(join(run.store.dir, "dossier", "REPORT.md"), "utf8")).toBe(written);
+    // The chat ends with one answer of the advisor's: its signed summary, and where the dossier and the report are. The
+    // report is a file, not a box in the chat, and the report turn's own words are not posted.
+    expect(events.some((e) => e.type === "research.document" && (e.kind as string) === "report")).toBe(false);
+    const said = events.filter((e) => e.type === "research.message" && e.from === "advisor").map((e) => (e as { text: string }).text);
+    expect(said).not.toContain("The report is ready.");
+    expect(said.at(-1)).toBe("One idea is worth testing: debates remove position bias [C1].\n\n" +
+      "The dossier is in [research/position-bias-in-llm-judges](research/position-bias-in-llm-judges/README.md), and the run's report in " +
+      "[REPORT.md](research/position-bias-in-llm-judges/REPORT.md). `/research undo` takes it back out.");
+    expect(s.messages.at(-1)).toMatchObject({ from: "advisor", text: said.at(-1) });
+    const last = events.findLastIndex((e) => e.type === "research.message");
+    expect(events.slice(last + 1).map((e) => e.type)).not.toContain("research.message");
+    expect(s.report).toMatchObject({ missing: null });
+    expect(s.phases.map((p) => p.phase)).toEqual(["BRIEF", "SURVEY", "GAPS", "IDEAS", "PLAN", "DOSSIER", "DONE"]);
+    // The advisor counts what was read in full and what only in abstract from agentduo's numbers, not from its own reading.
+    expect(fake.calls("research_advisor_summary")[0]!.prompt).toMatch(/Statements checked against: \d+ full text, \d+ abstract only, \d+ not read/);
+  });
+
+  it("when the advisor cannot write the report, REPORT.md holds agentduo's numbers and says the text is missing", async () => {
+    fake.setScenario(plansStart({ research_advisor_report: [{ apiError: "API Error: 529 Overloaded" }] }));
+    const run = researchRun({ decider: decider({ Ideas: [{ option: [0] }] }) });
+    expect(await run.run()).toBe("done");
+    const written = readFileSync(join(workspace, run.state.written!.dir, "REPORT.md"), "utf8");
+    expect(written).toMatch(/The advisor's report is missing \(its turn failed: .*529/);
+    expect(written).toContain("## The numbers");
+    expect(run.state.jobs.at(-1)).toMatchObject({ kind: "advisor", state: "failed", title: "Write the final report" });
+    // The chat still ends with the advisor's signed summary and where the files are.
+    expect(run.state.messages.at(-1)).toMatchObject({ from: "advisor" });
+    expect(run.state.messages.at(-1)!.text).toMatch(/^One idea is worth testing.*\[REPORT\.md\]\(research\/position-bias-in-llm-judges\/REPORT\.md\)/s);
+  });
+
+  it("refuses a report with a placeholder for an id, and tells the advisor what to correct", async () => {
+    fake.setScenario(plansStart({ research_advisor_report: [{ output: researchOut.advisor.report("It found much [C…].") }, { output: researchOut.advisor.report("It found one idea [C1].") }] }));
+    const run = researchRun({ decider: decider({ Ideas: [{ option: [0] }] }) });
+    await run.run();
+    expect(fake.calls("research_advisor_report")[1]!.prompt).toContain("[C…] is a placeholder");
+    expect(run.state.report!.text).toBe("It found one idea [C1].");
   });
 
   it("a plan whose blocking issues come back unchanged is contested, not frozen", async () => {
@@ -474,5 +550,40 @@ describe("a research run: plans and the dossier", () => {
     const run = researchRun({ decider: decider({ Ideas: [{ option: [0] }] }) });
     await run.run();
     expect(run.state.written!.dir).toBe(join("research", "position-bias-in-llm-judges-2"));
+  });
+});
+
+describe("a research run: a job that fails", () => {
+  it("a job that fails twice stops the run, and the advisor first tells you what happened and what to do", async () => {
+    fake.setScenario({
+      research_advisor_conversation: [{ output: researchOut.advisor.brief() }],
+      research_topics: [{ apiError: "API Error: 529 Overloaded" }],
+      research_advisor_failure: [{ output: researchOut.advisor.none("Splitting the survey failed twice: the API was overloaded. /resume tries again.") }],
+    });
+    const run = researchRun({ decider: decider() });
+    expect(await run.run()).toBe("waiting");
+    const prompt = fake.calls("research_advisor_failure")[0]!.prompt;
+    expect(prompt).toContain("529 Overloaded");
+    expect(prompt).toContain("/resume");
+    expect(run.state.messages.at(-1)).toMatchObject({ from: "advisor", text: expect.stringContaining("/resume tries again") });
+    expect(events.filter((e) => e.type === "warning").map((e) => (e as { text: string }).text).at(-1)).toContain("The research run stopped");
+    // Each failed call is a job that shows it, with its attempts and why each was made again.
+    const topics = run.state.jobs.filter((j) => j.kind === "topics");
+    expect(topics.map((j) => j.state)).toEqual(["failed", "failed"]);
+    expect(topics[0]).toMatchObject({ attempt: 2, maxAttempts: 2, result: null });
+    expect(topics[0]!.error).toContain("529");
+    expect(topics[0]!.retries).toEqual([{ attempt: 2, reason: expect.stringContaining("529") }]);
+  });
+
+  it("the advisor must say something when a job failed twice", async () => {
+    fake.setScenario({
+      research_advisor_conversation: [{ output: researchOut.advisor.brief() }],
+      research_topics: [{ apiError: "API Error: 529 Overloaded" }],
+      research_advisor_failure: [{ output: researchOut.advisor.none(null) }, { output: researchOut.advisor.none("It failed twice; /resume tries again.") }],
+    });
+    const run = researchRun({ decider: decider() });
+    await run.run();
+    expect(fake.calls("research_advisor_failure")[1]!.prompt).toContain("message is empty");
+    expect(run.state.messages.at(-1)!.text).toBe("It failed twice; /resume tries again.");
   });
 });

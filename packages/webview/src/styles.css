@@ -772,3 +772,21 @@ body.vscode-high-contrast .file-chip, body.vscode-high-contrast-light .file-chip
 .team-board .task-id { font-family: var(--vscode-editor-font-family, monospace); font-weight: 600; }
 .team-board .task-merged { opacity: 0.7; }
 .team-board .task-escalated, .team-board .task-triage { color: var(--warn-text); }
+
+/* A research run's member call (a job): one row each, opened to its facts and what it did. */
+.job-row { border: 1px solid var(--border); border-radius: 6px; padding: 4px 8px; background: var(--card); font-size: 12px; }
+.job-row > summary { display: flex; gap: 6px; align-items: baseline; flex-wrap: wrap; cursor: pointer; list-style-position: inside; }
+.job-row .job-title { min-width: 0; overflow-wrap: anywhere; }
+.job-row .job-meta { overflow-wrap: anywhere; }
+.job-row .job-icon { align-self: center; }
+.job-running .job-icon { color: var(--accent); }
+.job-retrying .job-icon, .job-stopped .job-icon { color: var(--warn-text); }
+.job-done .job-icon { color: var(--ok-text); }
+.job-failed { border-color: var(--err); }
+.job-failed .job-icon, .job-failed .job-meta { color: var(--err-text); }
+.job-facts { display: grid; grid-template-columns: max-content 1fr; gap: 2px 10px; margin: 6px 0; }
+.job-facts dt { color: var(--muted); }
+.job-facts dd { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.team-working .job-link { background: none; border: none; padding: 0; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.team-working .job-link:hover strong { text-decoration: underline; }
+.team-working .job-link:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 2px; }

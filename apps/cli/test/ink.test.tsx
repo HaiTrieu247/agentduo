@@ -820,12 +820,33 @@ describe("a research run in the view", () => {
     expect(frame).toContain("The survey has started.");
   });
 
-  it("says where the dossier went, and forgets the run's questions once it is done", () => {
+  it("prints a line as each job starts and as it ends, never again while it runs", () => {
+    const job = {
+      id: "005-survey-scout-1-T1", kind: "survey", member: "scout-1", cli: "claude" as const, model: "sonnet", unit: "T1", title: "Survey T1: Judges",
+      state: "running" as const, startedAt: "2026-11-25T12:00:00.000Z", endedAt: null, attempt: 1, maxAttempts: 2, retries: [], error: null, result: null,
+      tokens: 0, costUsd: null, searches: 0, fetches: 0, reads: 0,
+    };
+    const s = play([started,
+      { type: "research.job", runId: "r1", job },
+      { type: "research.job", runId: "r1", job: { ...job, searches: 1 } },
+      { type: "research.job", runId: "r1", job: { ...job, state: "done", endedAt: "2026-11-25T12:03:00.000Z", result: "2 sources, 3 statements" } },
+      { type: "research.job", runId: "r1", job: { ...job, id: "009-plan-pi-I1", member: "pi", title: "Plan I1, version 2", state: "failed", attempt: 3,
+        endedAt: "2026-11-25T13:30:00.000Z", error: "the agent timed out after 1800 s" } },
+    ]);
+    expect(s.items.filter((i) => i.kind === "note").map((i) => (i as { text: string }).text)).toEqual([
+      "▸ scout-1 (Claude Code · sonnet): Survey T1: Judges",
+      "✓ scout-1: Survey T1: Judges: 2 sources, 3 statements (3 min)",
+      "✗ pi: Plan I1, version 2 failed (1 h 30 min, 3 attempts): the agent timed out after 1800 s",
+    ]);
+  });
+
+  it("ends a done run with its line, and forgets the run's questions once it is done", () => {
     const request = { id: "q1", source: "research", callId: "c", agent: "codex", researchRunId: "r1", member: "advisor", at: "x",
       questions: [{ id: "decision", header: "Brief", question: "Approve?", multiSelect: false, options: [{ id: "approve", label: "Approve", description: "" }, { id: "change", label: "Change", description: "" }] }] } as const;
     const s = play([started, { type: "clarification.requested", request: structuredClone(request) as never },
       { type: "research.finished", runId: "r1", phase: "DONE", outcome: "done", summary: "One idea.", dossier: "research/judges" }]);
-    expect(s.items.at(-1)).toMatchObject({ kind: "info", text: "── research run r1: done; the dossier is in research/judges ──" });
+    // Where the dossier went is the advisor's last answer.
+    expect(s.items.at(-1)).toMatchObject({ kind: "info", text: "── research run r1: done ──" });
     expect(s.questions).toEqual([]);
   });
 });

@@ -27,11 +27,13 @@ import { addClaims, recheckClaims, rewriteMarkers } from "./claims.js";
 import { researchMembers, researchProfile, type ResearchMember } from "./config.js";
 import { checkTable, renderDossier } from "./dossier.js";
 import { researchIdentities, researchIdentityDirs, type ResearchIdentities } from "./identity.js";
-import type { Cli, Gap, Idea, ResearchBrief, ResearchPhase, ResearchState, ResearchWaiting, Topic } from "./model.js";
+import { ADVISOR_TITLE, countActivity, jobError, jobResult, jobTitle } from "./jobs.js";
+import { finalAnswer, processRecord, renderReport } from "./report.js";
+import type { Cli, Gap, Idea, ResearchBrief, ResearchJobRecord, ResearchPhase, ResearchState, ResearchWaiting, Topic } from "./model.js";
 import { aggregate } from "./ranking.js";
 import {
   advisorActions, advisorPrompt, briefSection, critiquePrompt, dossierSection, gapCheckPrompt, gapsPrompt, ideasPrompt, noveltyPrompt, planPrompt, rankedSection,
-  rankingPrompt, searchSection, supportPrompt, surveyPrompt, topicsPrompt, type AdvisorOccasion, type ResearchParts,
+  rankingPrompt, searchSection, supportPrompt, surveyPrompt, topicsPrompt, type AdvisorOccasion, type JobFailure, type ResearchParts,
 } from "./prompts.js";
 import { addSources, resolveSources } from "./sources.js";
 import { approvedBrief, latestBrief, nextSeq, nowIso, ResearchStore } from "./state.js";
@@ -92,6 +94,8 @@ export class ResearchRun {
   private readonly approvals: Approvals;
   /** Why nothing more may start in this process: a budget limit reached, or the advisor failing again and again. */
   private budgetReached: string | null = null;
+  /** A job that failed twice in this process, and whether the advisor's turn about it has started. */
+  private failure: { failure: JobFailure; told: boolean } | null = null;
   private readonly env: NodeJS.ProcessEnv;
 
   constructor(private readonly o: ResearchRunOptions) {
@@ -199,6 +203,9 @@ export class ResearchRun {
 
   async run(): Promise<ResearchOutcome> {
     this.prepareIdentities();
+    // A job a process left running when it ended (a closed window, a crash) stopped with it.
+    const left = this.state.jobs.filter((job) => job.state === "running");
+    for (const job of left) Object.assign(job, { state: "stopped", endedAt: this.state.updatedAt, error: "agentduo stopped while it ran" });
     // A run that stopped because no scout could search tries again: something may have changed outside it.
     if (this.state.blocked?.reason === "search") {
       this.state.blocked = null;
@@ -211,6 +218,7 @@ export class ResearchRun {
       members: this.members.map((m) => ({ name: m.name, role: m.role, backend: m.backend })),
     });
     this.o.bus.emit({ type: "research.phase", runId: this.id, phase: this.state.phase });
+    for (const job of left) this.o.bus.emit({ type: "research.job", runId: this.id, job: structuredClone(job) });
     try {
       for (;;) {
         if (this.loop.aborting) {
@@ -225,6 +233,12 @@ export class ResearchRun {
         if (await this.advance()) continue;
         this.schedule();
         if (!this.loop.running.size) {
+          if (this.budgetReached && this.state.written && !this.state.report) {
+            // Signed, but nothing more may run: the report is agentduo's numbers alone.
+            this.writeReport(null, `the run stopped before it: ${this.budgetReached}`);
+            this.save();
+            continue;
+          }
           if (this.budgetReached) {
             this.o.bus.emit({ type: "warning", text: `The research run stopped: ${this.budgetReached}. /resume goes on${this.state.budget && reachedLimits(this.state.budget, this.used()).length ? " (and raises the limit)" : ""}.` });
             return this.finish("waiting");
@@ -263,6 +277,7 @@ export class ResearchRun {
   private setPhase(phase: ResearchPhase): void {
     if (this.state.phase === phase) return;
     this.state.phase = phase;
+    this.state.phases.push({ phase, at: nowIso() });
     this.o.bus.emit({ type: "research.phase", runId: this.id, phase });
   }
 
@@ -512,7 +527,7 @@ export class ResearchRun {
       if (approve) {
         this.writeIntoWorkspace();
         s.decisions.push({ kind: "dossier", at: nowIso(), text: `signed the dossier (written into ${s.written!.dir})` });
-        this.setPhase("DONE");
+        // The advisor's report of the run comes next (advisorOccasion); the run is done once it is written.
       } else {
         // The advisor answers, then writes its summary again: the dossier is asked again after it.
         s.summary = null;
@@ -637,13 +652,23 @@ export class ResearchRun {
       (rankable(s).length < 2 || this.rankingSettled()) && !(rankable(s).length < 3 && s.ideaRounds < this.o.cfg.research.limits.max_idea_rounds)) {
       return { kind: "ideas" };
     }
+    if (s.phase === "DOSSIER" && s.written && !s.report && !s.waiting && !this.loop.running.size) return { kind: "report" };
     if (s.phase === "DOSSIER" && s.sourcesRetried && s.summary === null && !s.waiting && !this.loop.running.size) return { kind: "summary" };
     return null;
   }
 
   private schedule(): void {
     this.reopen();
-    if (this.budgetReached) return;
+    if (this.budgetReached) {
+      // A job failed twice: the advisor tells the user what happened before the run stops (once; its own failure is only warned).
+      const f = this.failure;
+      if (f && !f.told && !this.loop.busy.has(this.advisor.name)) {
+        f.told = true;
+        const occasion: AdvisorOccasion = { kind: "failure", failure: f.failure };
+        this.loop.start({ kind: "advisor", occasion }, () => this.advisorTurn(occasion));
+      }
+      return;
+    }
     if (!this.loop.busy.has(this.advisor.name)) {
       const occasion = this.advisorOccasion();
       if (occasion) this.loop.start({ kind: "advisor", occasion }, () => this.advisorTurn(occasion));
@@ -656,7 +681,7 @@ export class ResearchRun {
       if (this.loop.failuresOf(jobKey(job)) >= 2) continue;
       if (job.kind !== "resolve" && agents() >= this.o.cfg.research.max_parallel) continue;
       if ("member" in job && this.loop.busy.has(job.member)) continue;
-      this.loop.start(job, () => this.execute(job));
+      this.loop.start(job, () => this.timed(job, () => this.execute(job)));
     }
   }
 
@@ -687,11 +712,32 @@ export class ResearchRun {
     }
   }
 
+  /** Seconds each job's attempts took in this process (by job key), for what a failure cost. */
+  private readonly spent = new Map<string, number>();
+
+  private async timed(job: Job, work: () => Promise<void>): Promise<void> {
+    const start = Date.now();
+    try {
+      await work();
+    } finally {
+      const key = jobKey(job);
+      this.spent.set(key, (this.spent.get(key) ?? 0) + (Date.now() - start) / 1000);
+    }
+  }
+
+  private failedSeconds(job: Job): number {
+    return this.spent.get(jobKey(job)) ?? 0;
+  }
+
   /** A job failed (`n`: its failures in this process): told; the second time, the run stops starting work and says why. */
   private jobFailed(job: Job, member: string | null, e: Error, n: number): void {
     const text = e.message.split("\n")[0]!;
     this.o.bus.emit({ type: "warning", text: `${member ?? "agentduo"} (${job.kind}) failed: ${e.message}` });
-    if (n >= 2) this.budgetReached = job.kind === "advisor" ? `the advisor failed twice (${text})` : `${member ?? "agentduo"} could not do its ${job.kind} job (${text})`;
+    if (n < 2) return;
+    this.budgetReached = job.kind === "advisor" ? `the advisor failed twice (${text})` : `${member ?? "agentduo"} could not do its ${job.kind} job (${text})`;
+    if (job.kind !== "advisor" && !this.failure) {
+      this.failure = { told: false, failure: { job: job.kind, unit: "unit" in job ? String(job.unit) : null, member, error: text, spentSec: this.failedSeconds(job) } };
+    }
   }
 
   // ------------------------------------------------------------------ member calls
@@ -713,17 +759,73 @@ export class ResearchRun {
     };
   }
 
-  /** One call of a member in its session for `unit` (null: the member's own thread), every Codex call outside a repository too. */
+  /**
+   * One call of a member in its session for `unit` (null: the member's own thread), every Codex call outside a repository
+   * too. It is recorded as a job (`state.jobs`, `research.job`): its model, attempts, what it searched and read, its usage,
+   * and what came of it, in agentduo's words (`title`: what it was asked, else `jobTitle`).
+   */
   private async call<T>(m: ResearchMember, kind: string, schemaName: SchemaName, build: (session: SessionPrompt) => string,
-    o: { unit: string | null; check?: (data: T) => string[]; onActivity?: (a: Activity) => void; purpose?: string }): Promise<T> {
-    const { data } = await callMember<T>(this.crewHost(), {
-      member: { name: m.name, backend: m.backend, profile: researchProfile(m) }, kind, schemaName, task: o.unit,
-      sessionKey: o.unit ? `${m.name}@${o.unit}${o.purpose ? `:${o.purpose}` : ""}` : m.name, cwd: this.o.workspace,
-      identity: this.identities!.roles[m.role].text, build, ...(o.check ? { check: o.check } : {}), crew: "research",
-      ...(o.onActivity ? { onActivity: o.onActivity } : {}), skipGitRepoCheck: true,
+    o: { unit: string | null; check?: (data: T) => string[]; onActivity?: (a: Activity) => void; purpose?: string; title?: string }): Promise<T> {
+    const s = this.state;
+    const before = { ...(s.usage.byMember[m.name] ?? { calls: 0, costUsd: 0, tokens: 0 }) };
+    const unpriced = s.usage.unpricedCalls;
+    let job: ResearchJobRecord | null = null;
+    const seen = new Set<string>();
+    const emit = () => job && this.o.bus.emit({ type: "research.job", runId: this.id, job: structuredClone(job) });
+    // The CLI's model and the runner's retries reach the bus by member: one job per member runs at a time.
+    const off = this.o.bus.on((e) => {
+      if (!job || job.state !== "running") return;
+      if (e.type === "research.model" && e.member === m.name && e.model !== job.model) {
+        job.model = e.model;
+        emit();
+      } else if (e.type === "research.retry" && e.member === m.name) {
+        job.attempt = e.attempt;
+        job.maxAttempts = e.max;
+        job.retries.push({ attempt: e.attempt, reason: jobError(e.reason || "no reason given") });
+        emit();
+      }
     });
-    this.save();
-    return data;
+    const end = (state: ResearchJobRecord["state"], over: Partial<ResearchJobRecord>) => {
+      if (!job) return;
+      const by = s.usage.byMember[m.name] ?? before;
+      Object.assign(job, {
+        state, endedAt: nowIso(), tokens: by.tokens - before.tokens,
+        costUsd: s.usage.unpricedCalls > unpriced ? (by.costUsd - before.costUsd || null) : by.costUsd - before.costUsd, ...over,
+      });
+      emit();
+    };
+    try {
+      const { data } = await callMember<T>(this.crewHost(), {
+        member: { name: m.name, backend: m.backend, profile: researchProfile(m) }, kind, schemaName, task: o.unit,
+        sessionKey: o.unit ? `${m.name}@${o.unit}${o.purpose ? `:${o.purpose}` : ""}` : m.name, cwd: this.o.workspace,
+        identity: this.identities!.roles[m.role].text, build, ...(o.check ? { check: o.check } : {}), crew: "research",
+        onActivity: (a) => {
+          o.onActivity?.(a);
+          if (job && countActivity(job, a, seen)) emit();
+        },
+        onStart: (callId) => {
+          job = {
+            id: callId, kind, member: m.name, cli: m.backend, model: m.model, unit: o.unit, title: o.title ?? jobTitle(s, kind, o.unit),
+            state: "running", startedAt: nowIso(), endedAt: null, attempt: 1, maxAttempts: this.o.cfg.limits.max_retries + 1, retries: [],
+            error: null, result: null, tokens: 0, costUsd: null, searches: 0, fetches: 0, reads: 0,
+          };
+          s.jobs.push(job);
+          this.save();
+          emit();
+        },
+        skipGitRepoCheck: true,
+      });
+      end("done", { result: jobResult(kind, data) });
+      this.save();
+      return data;
+    } catch (e) {
+      if (e instanceof Interrupted) end("stopped", { error: this.budgetReached ? jobError(this.budgetReached) : "stopped" });
+      else end("failed", { error: jobError((e as Error).message) });
+      this.save();
+      throw e;
+    } finally {
+      off();
+    }
   }
 
   private parts(m: ResearchMember): Omit<ResearchParts, keyof SessionPrompt> {
@@ -740,6 +842,7 @@ export class ResearchRun {
       s.plans.length ? `Plans: ${s.plans.map((x) => `${x.idea} ${x.status}`).join(", ")}.` : "",
       s.sources.length ? `Sources: ${s.sources.length} (${t.sources.verified} verified, ${t.sources.mismatch} another work, ${t.sources.not_found} not found, ${t.sources.unchecked} unchecked).` : "",
       s.claims.length ? `Statements: ${s.claims.length - t.withdrawn} in force (${t.claims.supported} supported, ${t.claims.partly} partly, ${t.claims.unsupported} unsupported, ${t.claims.unchecked} not checked yet).` : "",
+      s.claims.length ? `Statements checked against: ${t.basis.full_text} full text, ${t.basis.abstract} abstract only, ${t.basis.none} not read (no critic read a source of it).` : "",
     ].filter(Boolean).join("\n");
   }
 
@@ -751,19 +854,30 @@ export class ResearchRun {
     const actions = advisorActions(s, occasion);
     const ranked = occasion.kind === "ideas" ? this.ranked() : null;
     const extra = occasion.kind === "search" ? searchSection(s, this.members.filter((m) => m.role === "scout")) : ranked ? rankedSection(ranked.rows, ranked.contested)
-      : occasion.kind === "summary" ? [dossierSection(s, this.status()), this.dossierChanges()].filter(Boolean).join("\n\n") : "";
-    const out = await this.call<AdvisorOut>(a, "advisor", "research_advisor", (session) => advisorPrompt({
+      : occasion.kind === "summary" ? [dossierSection(s, this.status()), this.dossierChanges()].filter(Boolean).join("\n\n")
+        : occasion.kind === "report" ? [processRecord(s, nowIso()), dossierSection(s, this.status()), s.summary ? `## Your summary of the dossier\n${s.summary}` : ""].filter(Boolean).join("\n\n")
+          : "";
+    const turn = () => this.call<AdvisorOut>(a, "advisor", "research_advisor", (session) => advisorPrompt({
       ...this.parts(a), ...session, occasion, seenMessages: session.identity ? 0 : seen, status: this.status(), extra,
-    }), { unit: null, check: (d) => advisorProblems(d, actions, s) });
+    }), {
+      unit: null, title: ADVISOR_TITLE[occasion.kind] ?? "The advisor's turn",
+      check: (d) => [...advisorProblems(d, actions, s), ...(occasion.kind === "failure" && !d.message?.trim() ? ["message is empty: tell the user what failed and what they can do"] : [])],
+    });
+    let out: AdvisorOut;
+    try {
+      out = await turn();
+    } catch (e) {
+      // The report is the run's last step: without the advisor's text, agentduo's numbers are the report, and it says so.
+      if (occasion.kind !== "report" || e instanceof Interrupted) throw e;
+      this.writeReport(null, `its turn failed: ${jobError((e as Error).message)}`);
+      this.save();
+      return;
+    }
     if (occasion.kind === "search" && s.blocked) s.blocked.told = true;
     if (occasion.kind === "ideas") s.ideasIntroduced = true;
     s.advisorSeen = Math.max(s.advisorSeen, now);
-    if (out.message?.trim()) {
-      const seq = nextSeq(s);
-      s.messages.push({ seq, at: nowIso(), from: "advisor", text: out.message.trim() });
-      s.advisorSeen = s.messages.length;
-      this.o.bus.emit({ type: "research.message", runId: this.id, from: "advisor", text: out.message.trim(), seq });
-    }
+    // The report turn's words are not posted: the chat ends with the run's last answer (`writeReport`).
+    if (out.message?.trim() && occasion.kind !== "report") this.say(out.message.trim());
     const act = out.action;
     if (act.kind !== "none") this.closeQuestions();
     switch (act.kind) {
@@ -773,9 +887,21 @@ export class ResearchRun {
         s.summary = act.summary.trim();
         this.refreshDossier();
         break;
+      case "report":
+        this.writeReport(act.report.trim(), null);
+        break;
       case "none": break;
     }
     this.save();
+  }
+
+  /** Posts the advisor's words to the chat. */
+  private say(text: string): void {
+    const s = this.state;
+    const seq = nextSeq(s);
+    s.messages.push({ seq, at: nowIso(), from: "advisor", text });
+    s.advisorSeen = s.messages.length;
+    this.o.bus.emit({ type: "research.message", runId: this.id, from: "advisor", text, seq });
   }
 
   private newBrief(out: BriefOut): void {
@@ -1132,6 +1258,25 @@ ${asked.join("\n")}` : "";
     }
     s.written = { dir: rel, files: written, at: nowIso() };
     this.o.store.writeDossier(files);
+  }
+
+  /**
+   * The final report (REPORT.md): into the run's dossier and, unless /research undo removed it, the dossier's folder in
+   * the workspace, with its digest (undo checks it too). It is a file, not a part of the chat: the chat ends with the
+   * advisor's answer (`finalAnswer`: its signed summary, and where the dossier and the report are). Then the run is done.
+   */
+  private writeReport(text: string | null, missing: string | null): void {
+    const s = this.state;
+    s.report = { text, missing, at: nowIso() };
+    const doc = renderReport(s);
+    this.o.store.writeDossier({ "REPORT.md": doc });
+    if (s.written && existsSync(join(this.o.workspace, s.written.dir))) {
+      writeFileSync(join(this.o.workspace, s.written.dir, "REPORT.md"), doc);
+      s.written.files = [...s.written.files.filter((f) => f.path !== "REPORT.md"), { path: "REPORT.md", digest: digest(doc) }];
+    }
+    if (missing) this.o.bus.emit({ type: "warning", text: `The advisor's report is missing (${missing}): REPORT.md holds agentduo's numbers only.` });
+    this.say(finalAnswer(s));
+    this.setPhase("DONE");
   }
 }
 

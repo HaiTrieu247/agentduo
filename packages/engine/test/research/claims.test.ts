@@ -27,6 +27,17 @@ describe("markerProblems", () => {
       "summary: [S9] is not in the ledger",
     ]);
   });
+
+  it("refuses a marker written as a pattern ([C…], [C...], [Cx]), alone or in a list", () => {
+    const claims: Claim[] = [];
+    addClaims(claims, [reported("c1", "x", "S1")], { by: "s", in: "survey:T1", sourceMap: {}, sources: [src("S1", "verified")] });
+    expect(markerProblems("a [C…]. b [C...]. c [C1, Cx]. d [S…]. fine [C1].", { local: new Set(), sources: [src("S1", "verified")], claims }, "action.summary")).toEqual([
+      "action.summary: [C…] is a placeholder, not an id; write the id of the statement itself, like [C1]",
+      "action.summary: [C...] is a placeholder, not an id; write the id of the statement itself, like [C1]",
+      "action.summary: [Cx] is a placeholder, not an id; write the id of the statement itself, like [C1]",
+      "action.summary: [S…] is a placeholder, not an id; write the id of the source itself, like [S1]",
+    ]);
+  });
 });
 
 describe("claimProblems", () => {
@@ -107,5 +118,6 @@ describe("danglingMarkers", () => {
     const ledger: Claim[] = [];
     addClaims(ledger, [reported("c1", "x", "S1")], { by: "s", in: "survey:T1", sourceMap: {}, sources: [src("S1", "verified")] });
     expect(danglingMarkers("[C1] [S1] [C2, S5] [c1]", [src("S1", "verified")], ledger)).toEqual(["C2", "S5", "c1"]);
+    expect(danglingMarkers("[C…] and [C1, C...]", [src("S1", "verified")], ledger)).toEqual(["C…", "C..."]);
   });
 });

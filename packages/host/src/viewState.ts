@@ -16,7 +16,7 @@ import { answerActivities, resumeHint, resumeLabel, withObserved } from "@agentd
 import type { ArtifactName, DecisionChoice, PipelineStep, Problem, UiUpdate } from "./protocol.js";
 import type { TeamMemberView, TeamPhase, TeamTaskView } from "@agentduo/engine/team/model";
 import type { CheckTable } from "@agentduo/engine/research/dossier";
-import type { ResearchPhase } from "@agentduo/engine/research/model";
+import type { ResearchJobRecord, ResearchPhase } from "@agentduo/engine/research/model";
 import type { ResearchMemberView } from "@agentduo/engine/events";
 
 /** A team run of this tab (packages/engine/src/team): its phase, members and tasks, and what each member does now. */
@@ -46,6 +46,8 @@ export interface ResearchCard {
 /** Kept in the view; older items stay in the run's files (events.jsonl, report.md, logs/). */
 export const MAX_TIMELINE = 400;
 export const MAX_ACTIVITIES = 150;
+/** What a research job's row keeps of what it did: the latest ones (its logs keep every one). */
+export const MAX_JOB_ACTIVITIES = 30;
 /**
  * The answers' text the view keeps, apart from MAX_TIMELINE: past it the oldest turns go, whole, but never the latest
  * answer and its question, however long (no answer is ever cut). The conversation's logs keep every answer in full.
@@ -132,6 +134,11 @@ export type TimelineItem = { id: string } & (
   /** What a team's PM (or a research run's advisor: `who`) says to the user, and what it shows beside it. */
   | { kind: "pm"; text: string; who?: string }
   | { kind: "document"; docKind: "brief" | "plan" | "acceptance" | "ideas" | "dossier"; title: string; text: string }
+  /**
+   * A research run's member call (a job): its record as the run last sent it, the latest of what it did, when it last
+   * showed output (`lastAt`, this tab's clock) and its tokens so far while it runs.
+   */
+  | { kind: "job"; job: ResearchJobRecord; activities: Activity[]; dropped: number; lastAt: number | null; tokens: number | null }
   | { kind: "finish"; phase: string; runId: string; summary?: string }
 );
 
@@ -246,11 +253,41 @@ export function initialState(session: SessionState = "starting", workspace: stri
   };
 }
 
+/** The job `member` runs now (one at a time), changed by `change`; the view as it was when it runs none. */
+function withJobItem(s: ViewState, member: string, change: (item: Extract<TimelineItem, { kind: "job" }>) => TimelineItem): ViewState {
+  const i = s.timeline.findLastIndex((x) => x.kind === "job" && x.job.member === member && x.job.state === "running");
+  if (i < 0) return s;
+  const timeline = s.timeline.slice();
+  timeline[i] = change(timeline[i] as Extract<TimelineItem, { kind: "job" }>);
+  return { ...s, timeline };
+}
+
+/** A job's activities, updated in place by id, keeping the latest MAX_JOB_ACTIVITIES. */
+function jobActivity(item: { activities: Activity[]; dropped: number }, activity: Activity): { activities: Activity[]; dropped: number } {
+  const i = item.activities.findIndex((a) => a.id === activity.id);
+  if (i >= 0) {
+    const activities = item.activities.slice();
+    activities[i] = activity;
+    return { activities, dropped: item.dropped };
+  }
+  const activities = [...item.activities, activity];
+  const over = Math.max(0, activities.length - MAX_JOB_ACTIVITIES);
+  return { activities: over ? activities.slice(over) : activities, dropped: item.dropped + over };
+}
+
+/**
+ * A research or team run's divider, once (a resumed run starts again): it is how the view knows the run as one it showed,
+ * so a conversation's record never brings it back as another window's (withRecord).
+ */
+function runDivider(s: ViewState, runId: string, request: string): ViewState {
+  return s.timeline.some((i) => i.kind === "run" && i.runId === runId) ? s : push(s, { kind: "run", runId, task: request });
+}
+
 function onResearch(s: ViewState, e: Extract<DuoEvent, { type: `research.${string}` }>, now: number): ViewState {
   const r = s.research ?? null;
   switch (e.type) {
     case "research.started":
-      return { ...s, research: { runId: e.runId, request: e.request, phase: "BRIEF", members: e.members, working: [], counts: null, outcome: null } };
+      return { ...runDivider(s, e.runId, e.request), research: { runId: e.runId, request: e.request, phase: "BRIEF", members: e.members, working: [], counts: null, outcome: null } };
     case "research.phase":
       return r && r.runId === e.runId ? { ...s, research: { ...r, phase: e.phase } } : s;
     case "research.member": {
@@ -260,22 +297,34 @@ function onResearch(s: ViewState, e: Extract<DuoEvent, { type: `research.${strin
       return { ...s, research: { ...r, working } };
     }
     case "research.activity": {
-      if (!r || e.activity.kind === "think") return s;
-      return { ...s, research: { ...r, working: r.working.map((w) => (w.member === e.member ? { ...w, last: e.activity.label } : w)) } };
+      if (e.activity.kind === "think") return s;
+      const next = withJobItem(s, e.member, (item) => ({ ...item, ...jobActivity(item, e.activity), lastAt: now }));
+      return r ? { ...next, research: { ...r, working: r.working.map((w) => (w.member === e.member ? { ...w, last: e.activity.label } : w)) } } : next;
+    }
+    case "research.usage":
+      return withJobItem(s, e.member, (item) => ({ ...item, lastAt: now, ...(e.tokens !== undefined ? { tokens: e.tokens } : {}) }));
+    case "research.job": {
+      const i = s.timeline.findLastIndex((x) => x.kind === "job" && x.job.id === e.job.id);
+      if (i < 0) return push(s, { kind: "job", job: e.job, activities: [], dropped: 0, lastAt: now, tokens: null });
+      const timeline = s.timeline.slice();
+      const item = timeline[i] as Extract<TimelineItem, { kind: "job" }>;
+      timeline[i] = { ...item, job: e.job, ...(e.job.state !== "running" ? { tokens: null } : {}) };
+      return { ...s, timeline };
     }
     case "research.ledger":
       return r && r.runId === e.runId ? { ...s, research: { ...r, counts: e.counts } } : s;
     case "research.retry":
-      return push(s, { kind: "warning", text: `${e.member} retries (${e.attempt}/${e.max}): ${e.reason.split("\n")[0]}` });
+      // The job's row shows it (its attempts and why), from the run's research.job.
+      return s;
     case "research.message":
       // Your own words are in the timeline already (the composer put them there).
       return e.from === "advisor" ? push(s, { kind: "pm", text: e.text, who: "Advisor" }) : s;
     case "research.document":
       return push(s, { kind: "document", docKind: e.kind, title: e.title, text: e.text });
     case "research.finished": {
+      // A done run's last word is the advisor's answer (its summary, and where the dossier is): nothing more to add.
       const over = e.outcome === "done" || e.outcome === "aborted";
-      const next = e.outcome === "done" && e.dossier ? push(s, { kind: "info", text: `The dossier is in ${e.dossier}${e.summary ? `: ${e.summary}` : ""}`, tone: "info" }) : s;
-      return { ...next, research: over ? null : r ? { ...r, working: [], outcome: e.outcome } : null };
+      return { ...s, research: over ? null : r ? { ...r, working: [], outcome: e.outcome } : null };
     }
     default:
       return s;
@@ -287,7 +336,7 @@ function onTeam(s: ViewState, e: Extract<DuoEvent, { type: `team.${string}` }>, 
   switch (e.type) {
     case "team.started":
       return {
-        ...push(s, { kind: "info", text: `Team run ${e.runId}: ${e.members.map((m) => m.name).join(", ")}. You talk to the PM.`, tone: "info" }),
+        ...push(runDivider(s, e.runId, e.request), { kind: "info", text: `Team run ${e.runId}: ${e.members.map((m) => m.name).join(", ")}. You talk to the PM.`, tone: "info" }),
         team: { runId: e.runId, request: e.request, phase: "INTAKE", members: e.members, tasks: [], working: [], outcome: null },
       };
     case "team.phase":
@@ -477,6 +526,7 @@ function onEvent(s: ViewState, e: DuoEvent, now: number): ViewState {
     case "team.document": case "team.finished":
       return onTeam(s, e, now);
     case "research.started": case "research.phase": case "research.member": case "research.activity": case "research.ledger": case "research.retry":
+    case "research.usage": case "research.job":
     case "research.message": case "research.document": case "research.finished":
       return onResearch(s, e, now);
     case "phase.started":

@@ -5,6 +5,7 @@ import type {
 import { answerSummary, type ClarificationAnswer, type ClarificationRequest, type ClarificationStatus } from "@agentduo/engine/clarification/clarification";
 import type { PipelineProfile } from "@agentduo/engine/chat/commands";
 import { answerActivities, PROVIDERS, withObserved } from "@agentduo/engine/format";
+import { duration, jobSeconds } from "@agentduo/engine/research/jobs";
 import type { PermissionAsk } from "./PermissionPrompt.js";
 import type { EarlierTask, Exchange } from "@agentduo/engine/workflow/state";
 import type { TeamMemberView, TeamPhase, TeamTaskView } from "@agentduo/engine/team/model";
@@ -117,6 +118,8 @@ export interface ViewState {
   chat: boolean;
   /** The team run going in this chat (packages/engine/src/team), while it runs or waits for you. */
   team: TeamView | null;
+  /** A research run's jobs, by id: the state each was last printed in (a job is printed as it starts and as it ends). */
+  jobs?: Record<string, string>;
 }
 
 export type ViewAction =
@@ -334,6 +337,18 @@ function onEvent(s: ViewState, e: DuoEvent, now: number): ViewState {
       return push(s, { kind: "info", text: `── research: ${e.phase.toLowerCase()} ──` });
     case "research.retry":
       return push(s, { kind: "note", text: `${e.member} retries (${e.attempt}/${e.max}): ${e.reason.split("\n")[0]}` });
+    case "research.job": {
+      const j = e.job;
+      if (s.jobs?.[j.id] === j.state) return s;
+      const jobs = { ...s.jobs, [j.id]: j.state };
+      const took = duration(jobSeconds(j));
+      const attempts = j.attempt > 1 ? `, ${j.attempt} attempts` : "";
+      const text = j.state === "running" ? `▸ ${j.member} (${j.cli === "claude" ? "Claude Code" : "Codex"}${j.model ? ` · ${j.model}` : ""}): ${j.title}`
+        : j.state === "done" ? `✓ ${j.member}: ${j.title}: ${j.result ?? "done"} (${took}${attempts})`
+          : j.state === "failed" ? `✗ ${j.member}: ${j.title} failed (${took}${attempts}): ${j.error ?? "no reason given"}`
+            : `■ ${j.member}: ${j.title} stopped (${took})`;
+      return { ...push(s, { kind: "note", text }), jobs };
+    }
     case "research.message":
       // Your own words are on the screen already; a decision's words come with its answer.
       return e.from === "advisor" ? push(s, { kind: "pm", text: e.text, who: "Advisor" }) : s;
@@ -341,7 +356,8 @@ function onEvent(s: ViewState, e: DuoEvent, now: number): ViewState {
       return push(s, { kind: "artifact", title: e.title, body: e.text });
     case "research.finished":
       return {
-        ...push(s, { kind: "info", text: `── research run ${e.runId}: ${e.outcome}${e.outcome === "done" && e.dossier ? `; the dossier is in ${e.dossier}` : ""} ──` }),
+        // Where the dossier went is the advisor's last answer, just above.
+        ...push(s, { kind: "info", text: `── research run ${e.runId}: ${e.outcome} ──` }),
         questions: s.questions.filter((r) => r.researchRunId !== e.runId || e.outcome === "waiting"),
       };
     case "run.finished": {

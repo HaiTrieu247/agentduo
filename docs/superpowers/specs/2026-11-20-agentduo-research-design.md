@@ -293,6 +293,7 @@ research/<slug>/
   ideas.md          the ranking, where the critics differ, dropped ideas and why
   plans/<idea>.md   the frozen plan, its critique, open issues
   sources.md  sources.json  claims.json
+  REPORT.md         the final report, written after the signature
 ```
 
 - **The check table** counts sources by status, and claims by verdict and by basis.
@@ -300,6 +301,31 @@ research/<slug>/
   the user's three decisions with their dates. It is the disclosure a venue asks for.
 - An existing `research/<slug>` is left alone (`<slug>-2`). `/research undo [run]` removes what the run wrote when
   every file still has the digest recorded at writing, and refuses otherwise.
+
+### The final report
+
+After the signature the run is not done yet: the advisor writes a report of the whole run (occasion `report`, action
+`report`), from agentduo's record of it (`report.ts`, `processRecord`): the phases with their times (`state.phases`),
+every job (who, on which CLI and model, what, what came of it, failures and the time they cost), the user's decisions,
+the ledgers' counts (full text, abstract only, not read), the ideas (proposed, duplicates, judged known, chosen), the
+plans (frozen or contested) and the usage per member. Its markers are checked as a summary's, so it adds no claim.
+agentduo appends its own tables (`reportNumbers`), writes `REPORT.md` into the run's dossier and the workspace's
+folder, adds its digest to `state.written.files` (undo checks it like the rest), and only then sets `DONE`. The
+report is a file, not a part of the chat, and the report turn's message is not posted: the chat ends with one answer of
+the advisor's (`finalAnswer`), its signed summary of the dossier followed by links to the dossier's `README.md` and to
+`REPORT.md` and the `/research undo` hint, so no screen adds a line of its own when the run is done. When the advisor's
+turn fails, or the run stopped starting work before it, the report holds agentduo's numbers alone and says the
+advisor's text is missing; the chat ends the same way. An aborted run writes none.
+
+### Jobs
+
+Every member call is a job (`state.jobs`, `ResearchJobRecord`, by the call's id, which is its logs' prefix): member,
+CLI, model (the configured one until the CLI names its own), unit, a title of agentduo's (`jobTitle`), state (running,
+done, failed, stopped; running on a later attempt is shown as retrying), start and end, the attempt and why each later
+one was made, the searches, pages fetched and files read, tokens and cost, and a result line of agentduo's from the
+validated answer (`jobResult`). `ResearchRun.call` keeps it and sends it whole as `research.job` each time it changes;
+a job a dead process left running is marked stopped on resume. Claude Code's `system/api_retry` events are activities
+(failed steps) of the job.
 
 ## Configuration
 
@@ -328,7 +354,10 @@ edited in the file.
 
 - **A resolver fails:** the source is `unchecked`, with one `warning`. Unchecked sources are looked up once more before
   the dossier is offered.
-- **A job fails twice:** the advisor is told and the run waits (`agent_error`), as a team does.
+- **A job fails twice:** the run stops starting work. The advisor first gets one turn (occasion `failure`, with the
+  job, its last error and the time its attempts took) to tell the user what failed and what they can do (`/resume`
+  tries the job again, `/research abort` ends the run); its message may not be empty. Then the run waits. The job's
+  row shows it failed. When the advisor itself fails twice, a warning says so.
 - **Budget:** `limits.max_run_*` through `CallBudget`; a reached limit makes the run wait, and `/resume` raises it.
 - **Esc:** the calls stop; the run is `stopped` and resumable. A job's result enters the state only when the job
   succeeded, so a repeated job writes nothing twice.
@@ -379,7 +408,7 @@ OpenAI-strict, in `packages/engine/schemas/`, listed in `SCHEMA_NAMES`:
 
 | Schema | From | Holds |
 |---|---|---|
-| `research_advisor` | advisor | a message and one action: none, questions, brief, change of brief, summary |
+| `research_advisor` | advisor | a message and one action: none, questions, brief, change of brief, summary, report |
 | `research_topics` | pi | topics |
 | `research_survey` | scout | search (available, tool, queries), sources, claims, summary, withdrawn claims (a fix turn) |
 | `research_support` | critic | a verdict and basis per claim |
@@ -402,9 +431,12 @@ is resolved like a scout's.
 - **CLI:** `duo research <question>` opens the chat with it.
 - **Host:** protocol 14: the composer's `research` route and the `research.*` events (`started`, `phase`, `member`,
   `message`, `document`, `ledger`, `activity`, `usage`, `finished`). `ClarificationSource` gains `research`
-  (`keptByRun`).
-- **Screens:** a research card per run in `viewState`: the phase, who is busy, the ledger's counts, links to the
-  dossier's files (the desktop opens them with *Mở*).
+  (`keptByRun`). Protocol 15: `research.job`.
+- **Screens:** a research card per run in `viewState`: the phase, who is busy (each a button that opens its job's row),
+  the ledger's counts. Each job is a timeline item (`kind: "job"`): its record, its latest 30 activities, when it last
+  showed output; the page keeps which rows the reader opened (`JobFolds`), since a row is drawn anew as its job changes.
+  A research or team run's divider (`kind: "run"`) marks it as shown in this view, so a conversation's record never
+  brings it back as another window's. `duo` prints a line as each job starts and ends.
 
 ## Conventions kept
 
@@ -427,7 +459,8 @@ A `.bib` export. A memory of findings across runs. Searches run by agentduo itse
   reference check, cycles; rank aggregation and contested pairs; title matching; the rendered dossier.
 - **Resolvers:** recorded arXiv and Crossref responses through an injected `fetch`; no network. One opt-in test against
   the real services (`AGENTDUO_REAL_NET=1`).
-- **Scenarios** (`fake-agent.mjs`, real subprocesses, keys `<role>:<member>`): brief to dossier; no member can search;
+- **Scenarios** (`fake-agent.mjs`, real subprocesses, keys `<role>:<member>`): brief to dossier and its report (and a
+  report the advisor cannot write); a job that fails twice (the advisor's message); the jobs' records; no member can search;
   a `mismatch` source and the fix turn; every idea `known` (`no_idea`); the user's own idea; Esc and resume in SURVEY;
   the budget reached; a deferred approval; a one-CLI team (`sameCli`); a plan that stalls (`contested`).
 - **Schemas:** `schema.test.ts` covers every name in `SCHEMA_NAMES`.

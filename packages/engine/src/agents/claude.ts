@@ -64,6 +64,13 @@ export class ClaudeParser implements StreamParser {
       return [{ type: "model", model: event.model }];
     }
     if (event.type === "system" && event.subtype === "compact_boundary") return [{ type: "compacted" }];
+    // Claude Code retrying the API by itself (Claude Code 2.1.31x): no answer comes while it does, so it shows as a step that failed.
+    if (event.type === "system" && event.subtype === "api_retry") {
+      const reason = [event.error_status, event.error === "unknown" ? "unknown error" : event.error].filter((x) => x !== null && x !== undefined && x !== "").join(" ") || "no reason given";
+      const delay = Number(event.retry_delay_ms);
+      const label = `API retry ${event.attempt ?? "?"} of ${event.max_retries ?? "?"} (${reason}${Number.isFinite(delay) ? `; next try in ${(delay / 1000).toFixed(1)} s` : ""})`;
+      return [{ type: "activity", activity: { id: `api-retry-${event.uuid ?? event.attempt ?? "?"}`, kind: "other", label: firstLine(label), status: "error" } }];
+    }
     const out: ParsedEvent[] = event.type === "assistant" ? this.trackUsage(event.message) : [];
     const content = event.message?.content;
     if (!Array.isArray(content)) return out;

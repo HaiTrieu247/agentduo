@@ -9,7 +9,7 @@ export function emptyResearch(over: Partial<ResearchState> = {}): ResearchState 
     briefs: [], approvedBrief: null, topics: [], sources: [], claims: [], gaps: [], ideas: [], ideaRounds: 0, proposals: [], ideasIntroduced: false, sourcesRetried: false, rankings: [], duels: [],
     chosen: null, plans: [], summary: null, decisions: [], members: [], searchable: {}, searchNotes: {}, blocked: null, outcome: null, written: null, messages: [],
     advisorSeen: 0, sessions: {}, clarifications: [], waiting: null,
-    usage: { calls: 0, unpricedCalls: 0, costUsd: 0, tokens: 0, workSec: 0, byMember: {} }, budget: null, warnings: [], seq: 0, ...over,
+    usage: { calls: 0, unpricedCalls: 0, costUsd: 0, tokens: 0, workSec: 0, byMember: {} }, budget: null, warnings: [], seq: 0, jobs: [], phases: [], report: null, ...over,
   };
 }
 
@@ -79,6 +79,7 @@ export const researchOut = {
     brief: (over: Record<string, unknown> = {}) => ({ message: "Here is the brief.", action: { kind: "brief" as const, brief: briefOut(over) } }),
     changeBrief: (over: Record<string, unknown> = {}) => ({ message: "A new question.", action: { kind: "change_brief" as const, brief: briefOut({ title: "A new study", ...over }) } }),
     summary: (text = "One idea is worth trying [C1].") => ({ message: "The dossier is ready.", action: { kind: "summary" as const, summary: text } }),
+    report: (text = "The survey found one idea worth testing [C1]; its plan was frozen at version 2.") => ({ message: "The report is ready.", action: { kind: "report" as const, report: text } }),
   },
   topics: (scouts = ["scout-1", "scout-2"]) => ({
     topics: scouts.map((scout, i) => ({ title: `Topic ${i + 1}`, questions: ["What is measured?"], scout })), note: null,

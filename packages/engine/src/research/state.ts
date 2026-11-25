@@ -19,6 +19,7 @@ export function newResearchState(id: string, request: string): ResearchState {
     plans: [], summary: null, decisions: [], members: [], searchable: {}, searchNotes: {}, blocked: null, outcome: null, written: null,
     messages: [{ seq: 1, at, from: "user", text: request }], advisorSeen: 0, sessions: {}, clarifications: [], waiting: null,
     usage: { calls: 0, unpricedCalls: 0, costUsd: 0, tokens: 0, workSec: 0, byMember: {} }, budget: null, warnings: [], seq: 1,
+    jobs: [], phases: [{ phase: "BRIEF", at }], report: null,
   };
 }
 
@@ -78,6 +79,10 @@ export class ResearchStore {
   load(): ResearchState {
     const state = JSON.parse(readFileSync(this.path("state.json"), "utf8")) as ResearchState;
     if (state.kind !== "research" || state.version !== RESEARCH_STATE_VERSION) throw new Error(`unsupported research state in ${this.dir}`);
+    // A run saved before jobs, phases and the report were recorded.
+    state.jobs ??= [];
+    state.phases ??= [];
+    state.report ??= null;
     return state;
   }
 

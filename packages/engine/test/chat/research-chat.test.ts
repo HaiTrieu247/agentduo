@@ -115,7 +115,10 @@ describe("/research in the chat", () => {
     expect(fake.calls("research_advisor_conversation")[1]!.prompt).toContain("Only papers from 2025 on, please.");
     const dir = join(workspace, "research", "position-bias-in-llm-judges");
     expect(existsSync(join(dir, "README.md"))).toBe(true);
-    expect(ui.lines.some((l) => l.startsWith(`The dossier is in ${join("research", "position-bias-in-llm-judges")}`))).toBe(true);
+    // Where the dossier went is the advisor's last answer, not a line of agentduo's.
+    expect(ui.lines.some((l) => l.startsWith("The dossier is in"))).toBe(false);
+    const last = events.filter((e) => e.type === "research.message" && e.from === "advisor").at(-1) as { text: string };
+    expect(last.text).toContain("(research/position-bias-in-llm-judges/README.md)");
     await chat.submit("/research status");
     expect(ui.lines.at(-1)).toContain("DONE");
     await chat.submit("/research undo");

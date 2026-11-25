@@ -181,6 +181,19 @@ describe("ClaudeParser", () => {
     expect(p.feed(JSON.stringify({ type: "system", subtype: "status", status: "compacting" }))).toEqual([]);
   });
 
+  it("shows Claude Code's own retries of the API (its api_retry events, as 2.1.31x writes them), each as a failed step", () => {
+    const p = new ClaudeParser("/repo");
+    const events = feedAll(p, [
+      JSON.stringify({ type: "system", subtype: "api_retry", attempt: 1, max_retries: 10, retry_delay_ms: 589, error_status: null, error: "unknown", session_id: "s1", uuid: "u1" }),
+      JSON.stringify({ type: "system", subtype: "api_retry", attempt: 2, max_retries: 10, retry_delay_ms: 8717, error_status: 529, error: "overloaded_error", session_id: "s1", uuid: "u2" }),
+    ]);
+    expect(summary(events)).toEqual([
+      "other:error:API retry 1 of 10 (unknown error; next try in 0.6 s)",
+      "other:error:API retry 2 of 10 (529 overloaded_error; next try in 8.7 s)",
+    ]);
+    expect(new Set(events.map((e) => (e.type === "activity" ? e.activity.id : ""))).size).toBe(2);
+  });
+
   it("marks a web search and a page fetch as the web's, and names an MCP tool as Claude does", () => {
     const p = new ClaudeParser("/repo");
     const events = feedAll(p, [

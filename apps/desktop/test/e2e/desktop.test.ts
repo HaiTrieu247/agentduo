@@ -19,6 +19,7 @@ import YAML from "yaml";
 import { userConfigPath } from "@agentduo/engine/config/config";
 import { acquireWorkspaceLock, RunStore, type RunState } from "@agentduo/engine/workflow/state";
 import { approval, critique, finding, impl, plan, review } from "@agentduo/engine/testing/builders";
+import { researchOut } from "@agentduo/engine/testing/research-builders";
 import { CHECK_GATE, userDataEnv } from "@agentduo/engine/testing/config";
 import { FakeClis } from "@agentduo/engine/testing/fake-clis";
 import { png } from "@agentduo/engine/testing/images";
@@ -1016,6 +1017,29 @@ describe("agentduo desktop", () => {
     await expect.poll(async () => JSON.stringify(await effective("research.sources.resolvers")), { timeout: 10_000 }).toBe('["arxiv","crossref"]');
     expect(await effective("research.limits.max_topics")).toBe(5);
     await closeSettings();
+    await quit();
+  });
+
+  it("shows each research job as a row you open, and the research card's member at work opens its job's row", async () => {
+    await launch();
+    await page.locator(`${SHOWN} .composer-input`).waitFor({ timeout: 30_000 });
+    fake.setScenario({ research_advisor_conversation: [{ sleep: 5000, output: researchOut.advisor.brief() }] });
+    await send("/research How do LLM judges fail?");
+    // While the advisor works, the card names it as a button to its job.
+    const link = page.locator(`${SHOWN} .team-working .job-link`, { hasText: "advisor" });
+    await link.waitFor({ timeout: 30_000 });
+    await link.click();
+    const row = page.locator(`${SHOWN} .job-row`, { hasText: "Talk with you" });
+    await expect.poll(() => row.evaluate((el) => (el as HTMLDetailsElement).open), { timeout: 10_000 }).toBe(true);
+    expect(await row.locator(".job-facts").textContent()).toContain("Codex");
+    // Done, it is drawn anew with what came of it, and stays open.
+    await row.locator(".job-meta", { hasText: "done" }).waitFor({ timeout: 30_000 });
+    expect(await row.evaluate((el) => (el as HTMLDetailsElement).open)).toBe(true);
+    expect(await row.locator(".job-facts").textContent()).toContain("wrote a brief: Position bias in LLM judges");
+    await row.locator("summary").click();
+    expect(await row.evaluate((el) => (el as HTMLDetailsElement).open)).toBe(false);
+    await send("/research abort");
+    await page.locator(`${SHOWN} .team-working`).waitFor({ state: "detached", timeout: 30_000 }).catch(() => undefined);
     await quit();
   });
 });

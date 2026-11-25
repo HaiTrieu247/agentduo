@@ -438,6 +438,19 @@ describe("a conversation another agentduo window continued", () => {
     expect(withRecord({ ...initialState("dormant"), dropped: 3 }, { recipient: null, earlier: [], exchanges: [exchange("c-t1", "Q1", "A1")] }).timeline).toEqual([]);
   });
 
+  it("a research or team run this view showed is its own, not one of another window", () => {
+    const members = [{ name: "advisor", role: "advisor" as const, backend: "codex" as const }];
+    let s = run(initialState("dormant"),
+      ev({ type: "research.started", runId: "r1", request: "How do judges fail?", runDir: "/d", members }),
+      ev({ type: "research.finished", runId: "r1", phase: "DONE", outcome: "done", summary: null, dossier: null }),
+      ev({ type: "team.started", runId: "t1", request: "Build it", runDir: "/t", members: [{ name: "pm", role: "pm", kind: "pm", level: "senior", backend: "codex" }] }));
+    // A resumed run starts again: it is still shown once.
+    s = run(s, ev({ type: "research.started", runId: "r1", request: "How do judges fail?", runDir: "/d", members }));
+    expect(s.timeline.filter((i) => i.kind === "run").map((i) => (i as { runId: string }).runId)).toEqual(["r1", "t1"]);
+    const next = withRecord(s, { recipient: null, exchanges: [], earlier: [{ task: "How do judges fail?", outcome: "researched", runId: "r1" }, { task: "Build it", outcome: "done by a team", runId: "t1" }] });
+    expect(next.timeline.some((i) => i.kind === "info" && /another agentduo window/.test(i.text))).toBe(false);
+  });
+
   it("takes another window's saved view only when it shows all this one does, keeping this window's composer and workspace", () => {
     const theirs = answered(answered(initialState("dormant"), "c-t1", "Q1", "A1"), "c-t2", "Q2", "A2");
     const mine = { ...answered(initialState("active", "/ws", 7), "c-t1", "Q1", "A1"), attachments: [{ key: "k1", status: "uploading" as const, name: "a.png", attachment: null, error: null }] };
@@ -487,7 +500,7 @@ describe("a team run in the view", () => {
       ev({ type: "team.message", runId: "t1", from: "pm", text: "Here is the brief.", seq: 2 }),
       ev({ type: "team.document", runId: "t1", kind: "brief", title: "Brief v1", text: "- AC1" }),
       ev({ type: "team.finished", runId: "t1", phase: "DONE", outcome: "done", summary: "In your folder." }));
-    expect(items(s)).toEqual(["info", "pm", "document", "info"]);
+    expect(items(s)).toEqual(["run", "info", "pm", "document", "info"]);
     expect(s.team).toBeNull();
     const stopped = run(initialState("active", "/repo"), started, ev({ type: "team.finished", runId: "t1", phase: "EXECUTION", outcome: "stopped", summary: null }));
     expect(stopped.team?.outcome).toBe("stopped");
@@ -518,11 +531,39 @@ describe("a research run in the view", () => {
     expect(next.timeline.filter((i) => i.kind === "user").map((i) => (i.kind === "user" ? i.advisor ?? false : null))).toEqual([true, false]);
   });
 
-  it("a finished run leaves the card; the dossier's place is said", () => {
-    const s = run({ ...initialState("active", "/repo"), status: "running" }, started,
-      ev({ type: "research.finished", runId: "r1", phase: "DONE", outcome: "done", summary: "One idea.", dossier: "research/judges" }));
+  it("shows each member call as a job row: its record as it changes, what it did (the latest 30), its output's last time, and its retries", () => {
+    const job = {
+      id: "007-survey-scout-1-T1", kind: "survey", member: "scout-1", cli: "claude" as const, model: "sonnet", unit: "T1", title: "Survey T1: Judges",
+      state: "running" as const, startedAt: "2026-11-25T12:00:00.000Z", endedAt: null, attempt: 1, maxAttempts: 2, retries: [], error: null, result: null,
+      tokens: 0, costUsd: null, searches: 0, fetches: 0, reads: 0,
+    };
+    const act = (id: string, label = `WebSearch  q${id}`) => ev({ type: "research.activity", member: "scout-1", unit: "T1", agent: "claude", activity: { id, kind: "search", label, status: "ok", web: true } });
+    let s = run({ ...initialState("active", "/repo"), status: "running" }, started, ev({ type: "research.job", runId: "r1", job }), act("a"));
+    s = run(s, { type: "event", event: { type: "research.usage", member: "scout-1", agent: "claude", tokens: 1200 }, now: 5000 });
+    const row = () => s.timeline.filter((i) => i.kind === "job");
+    expect(row()).toHaveLength(1);
+    expect(row()[0]).toMatchObject({ job: { id: job.id, state: "running" }, activities: [{ id: "a" }], lastAt: 5000, tokens: 1200 });
+    // A retry is the job's (its record says so): no warning of its own.
+    s = run(s, ev({ type: "research.retry", member: "scout-1", agent: "claude", attempt: 2, max: 2, reason: "timed out" }),
+      ev({ type: "research.job", runId: "r1", job: { ...job, attempt: 2, retries: [{ attempt: 2, reason: "timed out" }] } }));
+    expect(s.timeline.some((i) => i.kind === "warning")).toBe(false);
+    expect(row()[0]).toMatchObject({ job: { attempt: 2 }, activities: [{ id: "a" }] });
+    for (let n = 0; n < 40; n++) s = run(s, act(`x${n}`));
+    expect(row()[0]).toMatchObject({ dropped: 11 });
+    expect((row()[0] as { activities: unknown[] }).activities).toHaveLength(30);
+    // Once it ends, what others do is not its own.
+    s = run(s, ev({ type: "research.job", runId: "r1", job: { ...job, state: "done", endedAt: "2026-11-25T12:03:00.000Z", result: "2 sources", tokens: 4000 } }), act("late"));
+    expect(row()[0]).toMatchObject({ job: { state: "done", result: "2 sources" }, tokens: null });
+    expect((row()[0] as { activities: Array<{ id: string }> }).activities.some((a) => a.id === "late")).toBe(false);
+  });
+
+  it("a finished run leaves the card, and adds no line of its own: the advisor's last answer says where the dossier is", () => {
+    const before = run({ ...initialState("active", "/repo"), status: "running" }, started,
+      ev({ type: "research.message", runId: "r1", from: "advisor", text: "One idea [C1].\n\nThe dossier is in research/judges.", seq: 9 }));
+    const s = run(before, ev({ type: "research.finished", runId: "r1", phase: "DONE", outcome: "done", summary: "One idea.", dossier: "research/judges" }));
     expect(s.research).toBeNull();
-    expect(s.timeline.at(-1)).toMatchObject({ kind: "info", text: "The dossier is in research/judges: One idea." });
+    expect(s.timeline).toEqual(before.timeline);
+    expect(s.timeline.at(-1)).toMatchObject({ kind: "pm", who: "Advisor", text: "One idea [C1].\n\nThe dossier is in research/judges." });
   });
 
   it("says what the Research route's next message is", () => {
