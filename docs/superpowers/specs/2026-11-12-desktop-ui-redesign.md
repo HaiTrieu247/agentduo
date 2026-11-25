@@ -89,7 +89,7 @@ Each area is owned by one task and one stylesheet. "States" lists what must be d
 | Chat | Waiting for the user: questions, permissions, decisions, team requests | pending, answered, interrupted, held, invalid answer | T3 · chat.css |
 | Chat | Composer: input, + menu, @ mentions, / commands, send / stop, pickers (model, mode, effort) | empty, typing, disabled (busy, locked), refused draft, menu open, recipient | T3 · chat.css |
 | Chat | Chat empty state, loading, usage sheet | new conversation, reopening, error | T3 · chat.css |
-| Work | Inspector: tabs Plan, Changes, Checks, Report | no run, running, empty lists, long paths | T5 · work.css · inspector.ts |
+| Work | Inspector: tabs Plan, Changes, Checks, Report; a plan, review or report drawn as Markdown (the chat's `markdownBody`), agentduo's top comment as a short mono line | no run, running, empty lists, long paths | T5 · work.css · inspector.ts |
 | Work | Changes list and diff | added, modified, deleted, active, long lines, binary | T5 · work.css · diff.ts |
 | Work | Gates | ok, error, running, skipped | T5 · work.css · inspector.ts |
 | Work | Running team: board, members, PM messages | working, waiting, done, failed | T5 · work.css (+ chat's team views) |
@@ -136,11 +136,9 @@ that takes a name the shared chat styles define for themselves (`--gap`, `--radi
 | `--ok-bg` · `--warn-bg` · `--err-bg` | 10% of their colour | 12% of their colour | semantic tints (notices, banners, invalid fields) |
 | `--code-c` | `rgba(60,47,40,.06)` | `rgba(255,255,255,.06)` | inline code, documents |
 | `--add-bg` · `--del-bg` | green · red tints | green · red tints | diff rows |
-| `--kind-pm` · `--kind-lead` · `--kind-worker` · `--kind-checker` | `#8250df` · `#0b7d6e` · `#57606a` · `#bc4c00` | `#b392f0` · `#4fd1bd` · `#a8afb5` · `#f0883e` | team member kinds (PM, Lead, Dev, Test), tinted tags with a word |
 | `--scrim` | `rgba(31,29,28,.32)` | `rgba(0,0,0,.55)` | behind a dialog |
 | `--shadow-sm` · `--shadow` | soft | deep | raised controls · menus, dialogs, floating inspector |
 | `--codex` · `--claude` | `#0f9d8a` · `#d97a2b` | same | the brand dots only (never text) |
-| `--kind-pm/lead/worker/checker` | purple, teal, grey, orange | lighter versions | team member kinds (tinted tags) |
 | `--busy-c` | `--fg` | white | the busy dot |
 
 The selection is neutral as in the reference; teal is agentduo's accent for links, focus and the one primary action
@@ -172,8 +170,11 @@ Disabled controls (opacity .5) are exempt from the contrast minimum, as WCAG all
 - One base size, the user's (`--font-size`, Settings → Appearance, 11–20px, 13 by default; `theme.ts`). Every other
   size is relative: `--text-xs` .8em (tags), `--text-sm` .92em (secondary), `--text-md` 1em, `--text-lg` 1.15em
   (section titles), `--text-xl` 1.55em (page titles), `--text-2xl` 1.75em (Settings' title).
-- Weights: 400 body, `--weight-medium` 550 (labels, names), `--weight-strong` 650 (titles). Line height
+- Weights: 400 body, `--weight-medium` 550 (labels, names), `--weight-strong` 600 (titles). Line height
   `--leading-ui` 1.4 for controls, `--leading-read` 1.6 for chat prose.
+- Labels and headings are in sentence case at normal tracking, never upper case; a run id keeps its own case. A team
+  member's kind is its word (PM, Lead, Dev, Test) in a quiet outlined tag, with no colour of its own. A state shown by
+  a mark before its word (running, waiting, unsaved, set here) has a small round dot drawn in CSS, never a glyph.
 - Reading width `--read-w`: 76ch of the body text (within the 72–78ch the brief asks).
 
 ### Space, radii, sizes

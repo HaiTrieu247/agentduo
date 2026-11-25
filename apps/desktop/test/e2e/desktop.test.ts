@@ -574,6 +574,11 @@ describe("agentduo desktop", () => {
     expect(await added.locator("td.tx").allTextContents()).toEqual(["fixed", "and tidy"]);
     await inspector.locator(".tab", { hasText: "Plan" }).click();
     await inspector.getByText("Demo plan").first().waitFor({ timeout: 10_000 });
+    // The plan reads as Markdown: its title a heading, its bold words bold, agentduo's line above it short.
+    await inspector.locator(".doc-md .md-h", { hasText: "Demo plan" }).waitFor({ timeout: 10_000 });
+    expect(await inspector.locator(".doc-md").textContent()).not.toContain("**");
+    expect(await inspector.locator(".doc-md strong").count()).toBeGreaterThan(0);
+    expect(await inspector.locator(".doc-meta").textContent()).toMatch(/^final plan v\d+, sha256 [0-9a-f]{12}…/);
 
     // Back to what the user config and the defaults say: deleted from the project's file, not written as null.
     await openSettings("Configuration");

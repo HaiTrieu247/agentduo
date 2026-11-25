@@ -108,7 +108,7 @@ function linkButton(label: string, iconName: string, onClick: () => void): HTMLB
 }
 
 /** Copy `text` (`what`: "code", "command"), shown on hover or focus; its tick says it went to the clipboard. */
-function copyButton(text: string, what: string, actions: Actions): HTMLButtonElement {
+function copyButton(text: string, what: string, actions: Pick<Actions, "copy">): HTMLButtonElement {
   const label = `Copy ${what}`;
   const b = h("button", { class: "icon-btn copy-btn", title: label, label, attrs: { type: "button" } }, icon("copy"));
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -182,7 +182,7 @@ function inlineNodes(nodes: Inline[], links: LinkCounter | null = null): Node[] 
 
 const HEADINGS = ["h3", "h4", "h5", "h6"] as const;
 
-function blockNodes(blocks: Block[], actions: Actions, links: LinkCounter | null = null): HTMLElement[] {
+function blockNodes(blocks: Block[], actions: Pick<Actions, "copy">, links: LinkCounter | null = null): HTMLElement[] {
   return blocks.map((b): HTMLElement => {
     switch (b.type) {
       case "paragraph":
@@ -215,9 +215,10 @@ function blockNodes(blocks: Block[], actions: Actions, links: LinkCounter | null
 
 /**
  * An answer as the agent wrote it: its Markdown as elements and text nodes, never as markup. `site` names the timeline
- * item and part it is, so its links go to `actions.link` (when the host has that hook) with their ordinals.
+ * item and part it is, so its links go to `actions.link` (when the host has that hook) with their ordinals. A host's own
+ * panel (the desktop's inspector) passes only `copy`, for the code blocks' copy buttons.
  */
-export function markdownBody(text: string, actions: Actions, site?: { itemId: string; part: string }): HTMLElement {
+export function markdownBody(text: string, actions: Pick<Actions, "copy" | "link">, site?: { itemId: string; part: string }): HTMLElement {
   const links: LinkCounter | null = site && actions.link ? { itemId: site.itemId, part: site.part, next: 0, hook: actions.link.bind(actions) } : null;
   return h("div", { class: "md" }, ...blockNodes(parseMarkdown(text), actions, links));
 }

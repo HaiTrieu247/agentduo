@@ -6,7 +6,7 @@ import { initialState } from "@agentduo/host/viewState";
 import { chatStatus } from "../src/renderer/chat.js";
 import { activityOf } from "../src/main/projects.js";
 import type { ClarificationRequest } from "@agentduo/engine/clarification/clarification";
-import { gateActivities } from "../src/renderer/inspector.js";
+import { documentParts, gateActivities } from "../src/renderer/inspector.js";
 import { needsSignIn, readyToGo } from "../src/renderer/onboarding.js";
 import { readConfiguration } from "@agentduo/engine/config/configuration";
 import { checkSettingValue, settingKey } from "@agentduo/engine/config/settings";
@@ -385,6 +385,15 @@ describe("chat status and gates", () => {
       { id: "x", kind: "read", label: "read a file", status: "ok" },
     ] } }];
     expect(gateActivities(s)).toEqual([{ label: "gate  test: npm test", status: "ok", exitCode: 0 }]);
+  });
+  it("draws a run's document as Markdown, its leading agentduo comment as a short line above it", () => {
+    const hash = "2b2520da83ccf080e2575097081ef6642e156297663c8b678f8a4e75a2864bfa";
+    const plan = `<!-- final plan v1, sha256 ${hash} -->\n# Plan v1: Demo plan\n\nDo the thing.\n`;
+    expect(documentParts(plan)).toEqual({ meta: `final plan v1, sha256 ${hash}`, short: "final plan v1, sha256 2b2520da83cc…", body: "# Plan v1: Demo plan\n\nDo the thing.\n" });
+    expect(documentParts(`<!-- final plan v2, sha256 ${hash}, accepted by the human operator -->\r\n# P`).short).toBe("final plan v2, sha256 2b2520da83cc…, accepted by the human operator");
+    // Only a comment that opens the document is taken off; one further down stays in the text, as it was written.
+    expect(documentParts("# Report\n\n<!-- note -->\n")).toEqual({ meta: null, short: null, body: "# Report\n\n<!-- note -->\n" });
+    expect(documentParts("")).toEqual({ meta: null, short: null, body: "" });
   });
 });
 

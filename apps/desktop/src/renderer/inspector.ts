@@ -2,9 +2,29 @@
 // its artifacts; Changes lists what the run changed and shows one file's line diff between the two snapshots that
 // list named (so it keeps showing those after the run takes a newer one); Checks shows the run and its gates.
 import type { ViewState } from "@agentduo/host/viewState";
+import { markdownBody } from "@agentduo/webview/render";
 import type { ArtifactName, ChangeFile, ChangeListView } from "../shared/protocol.js";
 import { button, call, el, errorText, icon } from "./bridge.js";
 import { diffStats, lineDiff } from "./diff.js";
+
+/**
+ * A run's document apart from the comment agentduo puts at its top (`<!-- final plan v2, sha256 … -->`): the Markdown is
+ * drawn, the comment is a short line above it (`short`, its hash cut to 12 characters; `meta` whole, for the tooltip).
+ * A comment further down stays in the text as it was written.
+ */
+export function documentParts(text: string): { meta: string | null; short: string | null; body: string } {
+  const m = /^\s*<!--\s*([\s\S]*?)\s*-->[ \t]*\r?\n?/.exec(text);
+  if (!m) return { meta: null, short: null, body: text };
+  const meta = m[1]!;
+  return { meta, short: meta.replace(/\b([0-9a-f]{12})[0-9a-f]{52}\b/g, "$1…"), body: text.slice(m[0].length) };
+}
+
+/** A document as it reads: its Markdown as the chat draws an answer, its code blocks copied to the clipboard. */
+function documentNode(text: string): Node[] {
+  const { meta, short, body } = documentParts(text);
+  const copy = (t: string) => void navigator.clipboard.writeText(t).catch(() => undefined);
+  return [...(short ? [el("p", { class: "doc-meta", text: short, title: meta ?? undefined })] : []), el("div", { class: "doc-md" }, markdownBody(body, { copy }))];
+}
 
 export type InspectorTab = "plan" | "changes" | "checks" | "report";
 const TABS: Array<[InspectorTab, string]> = [["plan", "Plan"], ["changes", "Changes"], ["checks", "Checks"], ["report", "Report"]];
@@ -89,7 +109,7 @@ export class Inspector {
     for (const artifact of names) {
       try {
         const a = await call({ method: "artifact.read", projectId, conversationId, artifact });
-        out.push(el("section", { class: "artifact" }, el("h3", { text: `${artifact[0]!.toUpperCase()}${artifact.slice(1)} · ${a.runId}` }), el("pre", { class: "doc", text: a.text })));
+        out.push(el("section", { class: "artifact" }, el("h3", { text: `${artifact[0]!.toUpperCase()}${artifact.slice(1)} · ${a.runId}` }), ...documentNode(a.text)));
       } catch (e) {
         out.push(el("section", { class: "artifact" }, el("h3", { text: `${artifact[0]!.toUpperCase()}${artifact.slice(1)}` }), el("p", { class: "muted", text: errorText(e) })));
       }

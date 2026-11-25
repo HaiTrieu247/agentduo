@@ -66,7 +66,7 @@ body.agentduo-desktop .pm-msg { border-left: none; padding-left: 0; }
 
 /* Code: inline on the code tint; a block on a raised surface with its own scroll, so a long line never widens the
    column. The copy button shows on hover and on keyboard focus (the shared rule). */
-body.agentduo-desktop .md-code { padding: 1px 5px; border-radius: 4px; background: var(--code-c); }
+body.agentduo-desktop .md-code { padding: 1px var(--space-1); border-radius: 4px; background: var(--code-c); }
 body.agentduo-desktop .md-code-block { margin: 0 0 var(--space-3); }
 body.agentduo-desktop .md-pre {
   padding: var(--space-3);
@@ -84,6 +84,8 @@ body.agentduo-desktop .md-table th { background: var(--bg-raised); font-weight: 
 
 /* Notes from agentduo (and the steps of a run) stay quieter than what the agents say. */
 body.agentduo-desktop .info-note { font-size: var(--text-sm); }
+/* What went wrong is a sentence to read: the interface's font, its line breaks kept (the shared page sets it in mono). */
+body.agentduo-desktop .info-note.error pre.text { font-family: var(--font-ui); font-size: var(--text-sm); line-height: var(--leading-read); }
 
 /* ---------------------------------------------------------------- what waits for you */
 /* A question, a permission or a decision: a card on the raised surface, its edge in the accent while it waits. The

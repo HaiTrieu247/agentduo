@@ -26,7 +26,7 @@
   --text-xl: 1.55em;
   --text-2xl: 1.75em;
   --weight-medium: 550;
-  --weight-strong: 650;
+  --weight-strong: 600;
   --leading-ui: 1.4;
   --leading-read: 1.6;
   /* The chat's reading column: about 76 characters of the body text, centred in the chat. */
@@ -97,10 +97,6 @@
   --scrim: rgba(31, 29, 28, 0.32);
   --shadow-sm: 0 1px 3px rgba(31, 29, 28, 0.1);
   --shadow: 0 8px 28px rgba(31, 29, 28, 0.14);
-  --kind-pm: #8250df;
-  --kind-lead: #0b7d6e;
-  --kind-worker: #57606a;
-  --kind-checker: #bc4c00;
 }
 
 /* Dark: #191919 chat, warm grey-brown sidebar, as the reference. Measured: --fg ≥ 8.8:1, --fg-muted ≥ 4.8:1 (on the
@@ -137,10 +133,6 @@
   --scrim: rgba(0, 0, 0, 0.55);
   --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.4);
   --shadow: 0 8px 28px rgba(0, 0, 0, 0.5);
-  --kind-pm: #b392f0;
-  --kind-lead: #4fd1bd;
-  --kind-worker: #a8afb5;
-  --kind-checker: #f0883e;
 }
 
 /* What the reused chat styles read, from VS Code's theme. */
