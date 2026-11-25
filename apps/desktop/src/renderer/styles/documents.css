@@ -66,10 +66,10 @@ input[type="text"].doc-linkbar-input { flex: 1 1 200px; min-width: 0; font-famil
 /* ------------------------------------------------------------------ the page: the document as it reads, edited in place */
 .doc-page { box-sizing: border-box; width: 100%; max-width: var(--read-w); margin: 0 auto; padding: var(--space-5) var(--space-5) var(--space-6); color: var(--fg); font-size: var(--text-md); line-height: var(--leading-read); overflow-wrap: anywhere; }
 .doc-page:focus { outline: none; }
-/* A field is quiet until it has the caret: then a bar in the focus colour on its left and the hover tint behind it. */
-.doc-field { margin-left: calc(-1 * var(--space-2)); margin-right: calc(-1 * var(--space-2)); padding: 1px var(--space-2); border-radius: var(--r-sm); white-space: pre-wrap; caret-color: var(--accent-c); outline: none; transition: background-color var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease); }
+/* A field is quiet until it has the caret: then the hover tint behind it, and no bar or border. */
+.doc-field { margin-left: calc(-1 * var(--space-2)); margin-right: calc(-1 * var(--space-2)); padding: 1px var(--space-2); border-radius: var(--r-sm); white-space: pre-wrap; caret-color: var(--accent-c); outline: none; transition: background-color var(--dur-fast) var(--ease); }
 .doc-field[contenteditable]:hover { background: var(--hover-bg); }
-.doc-field:focus { background: var(--hover-bg); box-shadow: inset var(--focus-w) 0 0 var(--focus-c); }
+.doc-field:focus { background: var(--hover-bg); }
 .doc-block { position: relative; }
 .doc-p { margin-top: 0; margin-bottom: var(--space-3); }
 .doc-h { margin-top: var(--space-5); margin-bottom: var(--space-2); font-weight: var(--weight-strong); line-height: 1.3; }
@@ -92,7 +92,6 @@ input[type="text"].doc-linkbar-input { flex: 1 1 200px; min-width: 0; font-famil
 .doc-code-field { display: block; min-height: 1.5em; margin: 0; white-space: pre; font-family: var(--font-mono); font-size: var(--text-sm); line-height: var(--leading-ui); }
 /* A last empty line of code still shows (and takes the caret). */
 .doc-code-field::after { content: "\200b"; }
-.doc-code-field:focus { box-shadow: inset var(--focus-w) 0 0 var(--focus-c); }
 .doc-list { margin: 0 0 var(--space-3); padding-left: var(--space-5); }
 .doc-li { margin: 2px 0; }
 .doc-li > .doc-p { margin-bottom: 2px; }

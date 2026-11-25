@@ -61,6 +61,8 @@ body.agentduo-desktop .md-list li { margin: var(--space-1) 0; }
 body.agentduo-desktop .md-h { margin: var(--space-4) 0 var(--space-2); font-weight: var(--weight-strong); }
 body.agentduo-desktop .md-quote { margin: 0 0 var(--space-3); padding-left: var(--space-3); }
 body.agentduo-desktop .md-rule { margin: var(--space-4) 0; border-top-color: var(--line); }
+/* The PM's and the advisor's words read like any answer: no bar on their left, their name above them. */
+body.agentduo-desktop .pm-msg { border-left: none; padding-left: 0; }
 
 /* Code: inline on the code tint; a block on a raised surface with its own scroll, so a long line never widens the
    column. The copy button shows on hover and on keyboard focus (the shared rule). */
