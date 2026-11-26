@@ -25,6 +25,8 @@ import type {
   ClarificationDecider, Decider, DiscussionPlace, DiscussionStatus, DiscussionStep, EventBus, ModelMap, PermissionDecider, TurnStatus, Verdict,
 } from "../events.js";
 import { formatCost, formatTokens, modelText, usageReportText } from "../format.js";
+import { addCliUsage, cliUsageText, hasUsage } from "../cli-usage.js";
+import type { UsageByCli } from "../events.js";
 import { teamConfigErrors, teamMembers } from "../team/config.js";
 import { TeamStore } from "../team/state.js";
 import { conversationTeam, resumableTeam, TeamRun, teamRosterText, teamStatusText, undoTeam, type TeamOutcome } from "../team/team.js";
@@ -957,6 +959,7 @@ export class Chat {
     const ids = { conversationId: conversation.id, discussionId: d.id };
     this.o.bus.emit({ type: "discussion.started", ...ids, question, answerer, critic, maxRounds });
     const total = { durationSec: 0, costUsd: 0, tokens: 0 };
+    let byCli: UsageByCli = {};
     const step = async (kind: DiscussionStep, round: number): Promise<TurnOutcome> => {
       if (exec.abort.signal.aborted) return { status: "interrupted", answer: null, error: null, verdict: null, durationSec: 0, costUsd: 0, tokens: 0 };
       const { turn, prompt } = conversation.discussionTurn(d.id, kind, round, conversation.earlier, this.o.workspace, this.canAsk());
@@ -964,6 +967,7 @@ export class Chat {
       total.durationSec += out.durationSec;
       total.costUsd += out.costUsd;
       total.tokens += out.tokens;
+      byCli = addCliUsage(byCli, turn.backend, { calls: 1, tokens: out.tokens, costUsd: out.costUsd, unpricedCalls: out.costUsd ? 0 : 1 });
       return out;
     };
     exec.done = (async () => {
@@ -1026,8 +1030,9 @@ export class Chat {
       conversation.finishDiscussion(d.id, answer, answerBackend);
       this.o.bus.emit({
         type: "discussion.finished", ...ids, status, answerer, critic, rounds, answer, answerBackend, error, durationSec: total.durationSec,
-        costUsd: total.costUsd || undefined, tokens: total.tokens || undefined, logDir: conversation.logDir,
+        costUsd: total.costUsd || undefined, tokens: total.tokens || undefined, logDir: conversation.logDir, ...(hasUsage(byCli) ? { byCli } : {}),
       });
+      if (this.cfg.display?.usage_summary && hasUsage(byCli)) this.o.bus.emit({ type: "usage.summary", of: "discussion", id: d.id, usage: byCli });
     })().finally(() => this.settled(exec));
   }
 
@@ -1851,7 +1856,8 @@ export class Chat {
           return;
         }
         const st = store.loadState();
-        const usage = [formatCost(st.costUsd), formatTokens(st.tokens)].filter(Boolean).join(" · ");
+        // By CLI when the run counted it so (older runs: their one total).
+        const usage = hasUsage(st.usageByAgent) ? cliUsageText(st.usageByAgent) : [formatCost(st.costUsd), formatTokens(st.tokens)].filter(Boolean).join(" · ");
         const running = this.active?.kind === "pipeline" && this.active.store === store;
         ui.info([answering, `Run ${st.taskId} — ${st.phase}${running ? " (running)" : this.paused === store ? " (stopped)" : ""} · plan round ${st.planningRound}/${st.limits.planningRounds}` +
           ` · implementation round ${st.implRound}/${st.limits.reviewRounds}${usage ? ` · ${usage}` : ""}`].filter(Boolean).join("\n"));

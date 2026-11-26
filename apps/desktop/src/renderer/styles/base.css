@@ -6,7 +6,7 @@
    .input, and these rules reach its elements too: a change here changes the chat. Element rules (select, input,
    textarea) outrank its single classes. */
 
-html, body { background: var(--bg); color: var(--fg); font-family: var(--font-ui); font-size: var(--font-size); }
+html, body { background: var(--bg); color: var(--fg); font-family: var(--font-ui); font-size: var(--font-size); -webkit-font-smoothing: antialiased; }
 code, pre, kbd { font-family: var(--font-mono); }
 :focus-visible { outline: var(--focus-w) solid var(--focus-c); outline-offset: var(--focus-offset); }
 ::placeholder { color: var(--fg-placeholder); opacity: 1; }
@@ -20,18 +20,20 @@ code, pre, kbd { font-family: var(--font-mono); }
 .ok-text { color: var(--ok-c); }
 
 /* ------------------------------------------------------------------ buttons */
-/* A button: a word (and an icon), --control-md high; primary is the one action of a place, ghost a quiet one. */
-.btn { display: inline-flex; align-items: center; gap: var(--space-2); min-height: var(--control-md); border: 1px solid var(--line); background: var(--bg-elev); color: var(--fg); border-radius: var(--r-sm); padding: var(--space-1) var(--space-3); font: inherit; line-height: var(--leading-ui); cursor: pointer; transition: background-color var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease); }
-.btn:hover:not(:disabled) { background: var(--hover-bg); }
-.btn:active:not(:disabled) { background: var(--select-bg); }
+/* A button: a word (and an icon), --control-md high, on a quiet fill with no edge; primary is the one action of a
+   place (off-white in dark, near-black in light), ghost a quiet one that shows its fill on hover. */
+.btn { display: inline-flex; align-items: center; gap: var(--space-2); min-height: var(--control-md); border: 1px solid transparent; background: var(--fill-control); color: var(--fg); border-radius: var(--r-md); padding: var(--space-1) var(--space-3); font: inherit; font-weight: var(--weight-medium); line-height: var(--leading-ui); cursor: pointer; transition: background-color var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease); }
+.btn:hover:not(:disabled) { background: var(--fill-control-hover); }
+.btn:active:not(:disabled) { background: var(--fill-control-hover); }
 .btn:disabled { opacity: 0.5; cursor: default; }
-.btn.primary { background: var(--accent-bg); border-color: transparent; color: var(--fg-on-accent); }
-.btn.primary:hover:not(:disabled), .btn.primary:active:not(:disabled) { background: var(--accent-bg-hover); }
+.btn.primary { background: var(--btn-primary-bg); border-color: transparent; color: var(--btn-primary-fg); }
+.btn.primary:hover:not(:disabled), .btn.primary:active:not(:disabled) { background: var(--btn-primary-hover); }
 .btn.ghost { background: transparent; border-color: transparent; }
+.btn.ghost:hover:not(:disabled) { background: var(--hover-bg); }
 .btn.small { min-height: var(--control-sm); padding: 2px 8px; font-size: var(--text-sm); }
 .btn.wide { width: 100%; justify-content: flex-start; }
-.icon-btn { min-height: var(--control-sm); padding: 2px var(--space-1); background: transparent; border-color: transparent; color: var(--fg-muted); }
-.icon-btn:hover:not(:disabled) { color: var(--fg); }
+.icon-btn { min-height: var(--control-sm); padding: 2px var(--space-1); background: transparent; border-color: transparent; color: var(--fg-muted); border-radius: var(--r-md); }
+.icon-btn:hover:not(:disabled) { color: var(--fg); background: var(--hover-bg); }
 .row-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); margin: var(--space-2) 0; }
 @media (prefers-reduced-motion: reduce) { .btn { transition: none; } }
 /* The browser's own controls (a slider, a check box, a radio) in the app's accent, never the system blue. */
@@ -41,32 +43,35 @@ input[type="range"], input[type="checkbox"], input[type="radio"] { accent-color:
 .status-line:empty { display: none; }
 .tag { font-size: 0.78em; padding: 0 var(--space-2); border-radius: var(--r-pill); white-space: nowrap; display: inline-flex; align-items: center; gap: var(--space-1); }
 .tag.warn { color: var(--warn-c); border: 1px solid currentColor; }
-pre.doc { white-space: pre-wrap; word-break: break-word; background: var(--code-c); padding: var(--space-3); border-radius: var(--r-sm); font-size: 0.92em; max-height: 60vh; overflow: auto; }
+pre.doc { white-space: pre-wrap; word-break: break-word; background: var(--code-c); padding: var(--space-3); border-radius: var(--r-md); font-size: 0.92em; max-height: 60vh; overflow: auto; }
 .facts { display: grid; grid-template-columns: max-content 1fr; gap: var(--space-1) var(--space-3); margin: var(--space-2) var(--space-3); }
 .facts dt { color: var(--fg-muted); }
 .facts dd { margin: 0; word-break: break-word; }
 .inline { display: inline-flex; align-items: center; gap: var(--space-2); }
 
 /* ------------------------------------------------------------------ fields */
-select, input[type="text"], input[type="number"], textarea { background: var(--bg-input); color: var(--fg); border: 1px solid var(--line-strong); border-radius: var(--r-sm); padding: 4px 8px; font: inherit; }
+/* A field: a quiet fill inside a hairline, as tall as a button; its edge darkens while it has the focus. */
+select, input[type="text"], input[type="number"], textarea { min-height: var(--control-md); background: var(--bg-input); color: var(--fg); border: 1px solid var(--line-strong); border-radius: var(--r-md); padding: 4px 8px; font: inherit; transition: border-color var(--dur-fast) var(--ease); }
+:is(select, input[type="text"], input[type="number"], textarea):hover:not(:disabled) { border-color: color-mix(in srgb, var(--fg) 28%, transparent); }
+:is(select, input[type="text"], input[type="number"], textarea):focus { border-color: var(--focus-c); }
 :is(select, input, textarea):disabled { opacity: 0.55; cursor: default; }
 :is(select, input, textarea)[aria-invalid="true"] { border-color: var(--err-c); }
 textarea { font-family: var(--font-mono); min-width: 260px; resize: vertical; }
 
 /* ------------------------------------------------------------------ segmented control, notices, pills, meters */
-.segmented { display: inline-flex; border: 1px solid var(--line-strong); border-radius: var(--r-md); overflow: hidden; }
-.seg { min-height: var(--control-md); padding: var(--space-1) var(--space-3); border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
-.seg + .seg { border-left: 1px solid var(--line); }
-.seg:hover:not(:disabled):not(.active) { background: var(--hover-bg); }
-.seg.active { background: var(--select-bg); font-weight: var(--weight-strong); }
+/* A segmented control: its choices on one quiet fill, the chosen one raised a step. */
+.segmented { display: inline-flex; gap: 2px; padding: 2px; border-radius: var(--r-md); background: var(--fill-control); }
+.seg { min-height: calc(var(--control-md) - 4px); padding: 0 var(--space-3); border: 0; border-radius: var(--r-sm); background: none; color: var(--fg-muted); font: inherit; font-weight: var(--weight-medium); cursor: pointer; transition: background-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease); }
+.seg:hover:not(:disabled):not(.active) { color: var(--fg); }
+.seg.active { background: var(--bg-elev); color: var(--fg); box-shadow: var(--shadow-sm); }
 .seg:focus-visible { outline-offset: -2px; }
 .seg:disabled { opacity: 0.45; cursor: default; }
 .notices:empty { display: none; }
-.notice { padding: var(--space-2) var(--space-3); border: 1px solid currentColor; border-radius: var(--r-sm); }
+.notice { padding: var(--space-2) var(--space-3); border: 1px solid currentColor; border-radius: var(--r-md); }
 .notice.error { background: var(--err-bg); }
 .notice.warn-text { background: var(--warn-bg); }
 .pill { font-size: 0.85em; padding: 1px 8px; border-radius: var(--r-pill); border: 1px solid currentColor; }
-.meter { height: 4px; margin: 3px 0 2px; overflow: hidden; border-radius: 2px; background: color-mix(in srgb, var(--fg) 14%, transparent); }
+.meter { height: 4px; margin: 3px 0 2px; overflow: hidden; border-radius: 2px; background: var(--fill-control); }
 .meter .fill { display: block; height: 100%; border-radius: 2px; background: var(--fg-muted); }
 .meter .fill.high { background: var(--warn-c); }
 .meter .fill.full { background: var(--err-c); }
@@ -78,3 +83,11 @@ textarea { font-family: var(--font-mono); min-width: 260px; resize: vertical; }
 .pill.warn::before { content: "! "; }
 .pill.bad { color: var(--err-c); }
 .pill.bad::before { content: "✕ "; }
+
+/* ------------------------------------------------------------------ scroll bars */
+/* Thin and quiet: a rounded thumb in the strong line colour, no track, wider only under the pointer. */
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--line-strong); background-clip: content-box; border: 3px solid transparent; border-radius: var(--r-pill); }
+::-webkit-scrollbar-thumb:hover { background: color-mix(in srgb, var(--fg) 30%, transparent); background-clip: content-box; border-width: 2px; }
+@media (prefers-reduced-motion: reduce) { .seg, select, input, textarea { transition: none; } }

@@ -75,7 +75,8 @@ export function formatClock(sec: number): string {
 }
 
 export const formatCost = (usd?: number | null): string => (usd ? `$${usd.toFixed(2)}` : "");
-export const formatTokens = (n?: number | null): string => (!n ? "" : n >= 1000 ? `${Math.round(n / 1000)}k tok` : `${n} tok`);
+export const formatTokens = (n?: number | null): string =>
+  (!n ? "" : n >= 999_500 ? `${Math.round(n / 100_000) / 10}M tok` : n >= 1000 ? `${Math.round(n / 1000)}k tok` : `${n} tok`);
 export const usageText = (costUsd?: number | null, tokens?: number | null): string => [formatCost(costUsd), formatTokens(tokens)].filter(Boolean).join(" · ");
 
 const compact = (n: number): string => (n >= 1_000_000 ? `${Math.round(n / 100_000) / 10}M` : n >= 1000 ? `${Math.round(n / 1000)}k` : String(Math.round(n)));

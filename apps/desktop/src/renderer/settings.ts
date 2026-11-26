@@ -17,6 +17,7 @@ import { providerMark } from "@agentduo/webview/dom";
 import type { UsageState } from "@agentduo/engine/system/usage";
 import { rememberFocus } from "./dialog.js";
 import { teamPage } from "./team.js";
+import { ResearchMembersEditor } from "./research-members.js";
 import { updateAction, updateLine } from "./update.js";
 import { USAGE_PERIOD_MS, USAGE_STALE_MS, type UsageStore } from "./usage.js";
 
@@ -206,6 +207,8 @@ const isStepKey = (key: string) => /^(claude|codex)\.role_(models|efforts)\./.te
 
 export function groupOf(key: string): string {
   const head = key.split(".")[0]!;
+  // What the chat shows (display.*) is the app's own choice: General draws it, saved for all projects.
+  if (head === "display") return "general";
   // The pipeline's profile, and each step's model and effort, sit with who plays each step: they shape the workflow.
   if (head === "pipeline" || head === "clarification" || isStepKey(key)) return "agents";
   return ["claude", "codex", "agents", "limits", "research"].includes(head) ? head : "other";
@@ -220,7 +223,7 @@ export function settingLabel(key: string): string {
   if (parts[0] === "agents") return words(parts[1]!);
   if (parts[0] === "research") return RESEARCH_LABELS[key] ?? words(parts.at(-1)!);
   const labels: Record<string, string> = {
-    bin: "CLI executable", model: "Model", args: "Options", max_budget_usd: "Budget per call", permission_prompts: "Permission requests", profile: "Pipeline profile", enabled: "Questions from the agents",
+    bin: "CLI executable", model: "Model", args: "Options", max_budget_usd: "Budget per call", permission_prompts: "Permission requests", profile: "Pipeline profile", enabled: "Questions from the agents", usage_summary: "Usage summary",
     max_planning_rounds: "Planning rounds", max_review_rounds: "Review rounds", max_discussion_rounds: "Discussion rounds",
     max_retries: "Retries", max_consecutive_gate_failures: "Failed checks in a row", agent_timeout_sec: "Agent timeout",
     agent_idle_timeout_sec: "Idle timeout", gate_timeout_sec: "Check timeout", max_diff_chars: "Diff size", max_gate_output_chars: "Check output size",
@@ -260,6 +263,8 @@ export function settingHelp(key: string): string {
     "claude.max_budget_usd": "The most one Claude call may spend. Empty: no limit.",
     "clarification.enabled": "Let the agents ask you questions with choices when something only you know would change the result (the planner between its " +
       "steps, Claude inside a step). Separate from permission requests: an answer never allows a tool, widens the task or skips a check.",
+    "display.usage_summary": "When a pipeline run finishes or stops, a discussion ends, or a team or research run stops, add a line with what " +
+      "each CLI used: Claude's tokens and cost, Codex's tokens (Codex reports no cost). Off: the running totals by CLI still show.",
     "pipeline.profile": "How much planning and review a new run spends. Lightweight: small, clear tasks (no sign-off; it moves to standard when " +
       "the task turns out bigger). Thorough: complex or risky tasks. Every profile keeps the critique, the review, the checks and your decisions.",
     "agents.planner": "Writes the plan.",
@@ -317,6 +322,18 @@ export function settingUnit(key: string): string {
 }
 
 /** Where the value in effect comes from, in words; null for a default. */
+/**
+ * A switch General saves for all projects (the user config): on as that file says, else as the default; and, when
+ * the open project or this session sets its own value, a line that says so, since that value wins there.
+ */
+export function globalSwitch(e: Pick<ConfigEntry, "global" | "project" | "session" | "defaultValue">): { checked: boolean; note: string | null } {
+  const checked = (e.global ? e.global.value : e.defaultValue) === true;
+  const word = (v: unknown) => (v === true ? "on" : "off");
+  if (e.session) return { checked, note: `Until the app closes, this project has it ${word(e.session.value)} (a chat setting).` };
+  if (e.project) return { checked, note: `This project's own config has it ${word(e.project.value)}, which wins there.` };
+  return { checked, note: null };
+}
+
 export function sourceText(e: Pick<ConfigEntry, "source" | "projectOverridesGlobal">, scope: ConfigScope): { text: string; warn: boolean } | null {
   if (scope === "global" && e.projectOverridesGlobal && e.source === "project") return { text: "This project sets its own value, which wins here.", warn: true };
   const from: Record<ConfigEntry["source"], string | null> = { default: null, global: "Set for all projects", project: "Set for this project", session: "Set until the app closes" };
@@ -401,10 +418,10 @@ export const CONFIG_GROUPS: Array<{ id: string; title: string; description: stri
   },
   {
     id: "research", title: "Research",
-    description: "How far a /research run goes and where AgentDuo checks its sources. A change applies to research runs started after it; " +
-      "one that is going or resumed keeps its own. Who plays each role (research.members) is set in the config file.",
+    description: "Who does the research, how far a /research run goes and where AgentDuo checks its sources. A change applies to research runs " +
+      "started after it; one that is going or resumed keeps its own.",
     cards: [
-      { title: null, keys: ["research.max_parallel"] },
+      { title: "Calls", keys: ["research.max_parallel"] },
       { title: "Rounds", keys: ["research.limits.max_topics", "research.limits.max_ideas", "research.limits.shortlist", "research.limits.max_idea_rounds",
         "research.limits.max_plan_rounds", "research.limits.max_duels"] },
       { title: "Experiments", keys: ["research.limits.max_contract_rounds", "research.limits.max_fix_rounds", "research.limits.max_parallel_runs",
@@ -427,6 +444,8 @@ export class SettingsPanel {
   private configGroup = "claude";
   private advancedOpen = false;
   private view: ConfigurationView | null = null;
+  /** Settings → Configuration → Research's members list, kept while the page shows one project (a redraw keeps the draft). */
+  private research: { projectId: string | null; editor: ResearchMembersEditor } | null = null;
   private updateCard: HTMLElement | null = null;
   private readonly nav = el("nav", { class: "settings-nav", attrs: { "aria-label": "Settings sections" } });
   private readonly body = el("div", { class: "settings-body" });
@@ -525,16 +544,62 @@ export class SettingsPanel {
     }));
     recipient.addEventListener("change", () => void busy(null, status, () => this.host.setPrefs({ defaultRecipient: recipient.value as Preferences["defaultRecipient"] })));
     this.updateCard = card(this.updateRows());
+    const display = await this.displayRows();
     return [
       el("h3", { text: "Appearance" }),
       card([row("Theme", "pref-theme", theme), row("Font size", "pref-font", el("span", { class: "inline" }, size, sizeLabel))]),
       el("h3", { text: "Conversations" }),
       card([row("New messages go to", "pref-recipient", recipient, "Who answers a new conversation's messages. Who plans, implements and reviews is under Configuration → Workflow roles.")]),
       el("p", { class: "muted small", text: "Each conversation's model, effort and Claude's permission mode are also in its chat: the gear above the composer (as /claude, /codex and /mode)." }),
+      ...(display.length ? [el("h3", { text: "Token usage" }), card(display)] : []),
       el("h3", { text: "Updates" }),
       this.updateCard,
       status,
     ];
+  }
+
+  /** What the chat shows (display.*, as the usage summary): a switch each, saved for all projects (the user config). */
+  private async displayRows(): Promise<HTMLElement[]> {
+    let view: ConfigurationView;
+    try {
+      view = await call({ method: "settings.read", projectId: this.projectId() });
+    } catch (e) {
+      return [el("p", { class: "error small pad", text: errorText(e) })];
+    }
+    return view.entries.filter((e) => groupOf(e.key) === "general").map((e) => this.globalSwitchRow(e));
+  }
+
+  private globalSwitchRow(e: ConfigEntry): HTMLElement {
+    const id = controlId(e.key);
+    const state = globalSwitch(e);
+    const status = el("p", { class: "small setting-status", attrs: { role: "status" } });
+    const box = el("input", { attrs: { id, type: "checkbox" } });
+    box.checked = state.checked;
+    box.addEventListener("change", () => {
+      const want = box.checked;
+      status.textContent = "";
+      status.classList.remove("error", "ok-text");
+      box.disabled = true;
+      void call({ method: "settings.update", projectId: this.projectId(), scope: "global", key: e.key, value: want })
+        .then(() => {
+          status.textContent = "Saved for all projects";
+          status.classList.add("ok-text");
+        })
+        .catch((x: unknown) => {
+          box.checked = !want;
+          status.textContent = errorText(x);
+          status.classList.add("error");
+        })
+        .finally(() => (box.disabled = false));
+    });
+    const help = settingHelp(e.key);
+    return el("div", { class: "setting-row", attrs: { "data-key": e.key } },
+      el("div", { class: "setting-text" },
+        el("label", { class: "setting-label", text: settingLabel(e.key), title: e.key, attrs: { for: id } }),
+        help ? el("p", { class: "setting-help", text: help }) : null,
+        state.note ? el("p", { class: "setting-source warn-text", text: state.note }) : null),
+      el("div", { class: "setting-control" }, box),
+      status);
   }
 
   /** The Updates card, drawn again at each step main says (checking, downloading, ready…) while it is in the page. */
@@ -705,7 +770,8 @@ export class SettingsPanel {
       return rows.length ? [c.title ? el("h3", { text: c.title }) : null, card(rows)] : [];
     }).flat().filter((n): n is HTMLElement => !!n);
     const stepCards = steps.map((keys) => card(rowsOf(keys)));
-    const nodes: Node[] = [el("p", { class: "muted small group-lead", text: group.description }), ...cards, ...(stepCards.length ? [el("h3", { text: "Steps" }), ...stepCards] : [])];
+    const members = group.id === "research" ? [this.researchMembers().view(this.scope)] : [];
+    const nodes: Node[] = [el("p", { class: "muted small group-lead", text: group.description }), ...members, ...cards, ...(stepCards.length ? [el("h3", { text: "Steps" }), ...stepCards] : [])];
     if (advanced.length) {
       const details = el("details", { class: "advanced" }, el("summary", { text: "Advanced: executable and options by role" }), card(advanced.map((e) => this.settingRow(e))));
       details.open = this.advancedOpen;
@@ -713,6 +779,26 @@ export class SettingsPanel {
       nodes.push(details);
     }
     return el("section", { class: "config-content", attrs: { role: "tabpanel" } }, ...nodes);
+  }
+
+  /** The research members editor of the project shown (a new one when the project changed). */
+  private researchMembers(): ResearchMembersEditor {
+    const projectId = this.projectId();
+    if (this.research?.projectId !== projectId) {
+      this.research = {
+        projectId,
+        editor: new ResearchMembersEditor({
+          projectId: () => this.projectId(),
+          codexModels: () => this.host.codexModels(),
+          // The research errors and the files' notices, read again after a save or a reset.
+          saved: () => void call({ method: "settings.read", projectId: this.projectId() }).then((view) => {
+            this.view = view;
+            this.drawNotices();
+          }).catch(() => undefined),
+        }),
+      };
+    }
+    return this.research.editor;
   }
 
   private settingRow(e: ConfigEntry): HTMLElement {

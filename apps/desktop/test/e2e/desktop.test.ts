@@ -759,6 +759,23 @@ describe("agentduo desktop", () => {
     expect(await notice.getAttribute("title")).toBe("AgentDuo 99.0.0 is out: download it from GitHub");
   });
 
+  it("turns the usage summary on and off in General, saved for all projects", async () => {
+    await openSettings("General");
+    const box = page.locator("#cfg-display-usage-summary");
+    await box.waitFor({ timeout: 10_000 });
+    const saved = async () => {
+      const view = await invoke<{ entries: Array<{ key: string; global: { value: unknown } | null }> }>({ method: "settings.read", projectId: null });
+      return view.entries.find((e) => e.key === "display.usage_summary")?.global?.value ?? null;
+    };
+    const before = await box.isChecked();
+    await box.setChecked(!before);
+    await expect.poll(saved).toBe(!before);
+    expect(await page.locator('.setting-row[data-key="display.usage_summary"] .setting-status').textContent()).toBe("Saved for all projects");
+    await box.setChecked(before);
+    await expect.poll(saved).toBe(before);
+    await closeSettings();
+  });
+
   it("shows About from the menu: the version, what it runs on, and the website in the browser", async () => {
     // The browser is main's shell.openExternal: recorded here instead of opened.
     await app!.evaluate(({ shell }) => {
@@ -1021,6 +1038,64 @@ describe("agentduo desktop", () => {
     for (const key of ["research.limits.max_topics", "research.sources.resolvers", "research.sources.openalex_key_env"]) await resetEntry("This project", key);
     await expect.poll(async () => JSON.stringify(await effective("research.sources.resolvers")), { timeout: 10_000 }).toBe('["arxiv","crossref"]');
     expect(await effective("research.limits.max_topics")).toBe(5);
+    await closeSettings();
+    await quit();
+  });
+
+  it("edits who does the research in Settings → Configuration → Research: a model and effort, a scout added, a list that cannot start held back, and Reset", async () => {
+    await launch();
+    await page.locator(`${SHOWN} .composer-input`).waitFor({ timeout: 30_000 });
+    const { projectId } = await activeConversation();
+    const view = await invoke<{ files: Array<{ scope: string; path: string }> }>({ method: "settings.read", projectId });
+    const file = view.files.find((f) => f.scope === "project")!.path;
+    type Saved = { research?: { members?: Array<Record<string, unknown>> } } | null;
+    const saved = () => (existsSync(file) ? (YAML.parse(readFileSync(file, "utf8")) as Saved)?.research?.members : undefined);
+    await openSettings("Configuration");
+    await settingRow("This project", "research.max_parallel");
+    const editor = page.locator(".settings .research-members");
+    const rows = editor.locator(".rm-row");
+    await rows.first().waitFor({ timeout: 10_000 });
+    // agentduo's own list until one is saved: each row named as the run names it, the role's line under it.
+    expect(await rows.locator(".rm-names").allTextContents()).toEqual(["advisor", "pi", "scout-1", "scout-2", "critic-1", "critic-2", "engineer-1", "engineer-2"]);
+    await expect.poll(() => editor.locator(".rm-strip").textContent()).toBe("Ready: 1 Advisor, 1 PI, 2 Scouts, 2 Critics, 2 Engineers.");
+    expect(await editor.locator(".rm-save .from").textContent()).toContain("agentduo's members");
+    const save = editor.getByRole("button", { name: "Save members" });
+    expect(await save.isDisabled()).toBe(true);
+    // The PI on Opus at max effort; the level's choice is offered first, named.
+    const pi = editor.locator('.rm-row[data-role="pi"]');
+    expect(await pi.locator('select[aria-label="Effort"] option').first().textContent()).toMatch(/\(senior's\)$|Claude's own effort/);
+    await pi.locator('select[aria-label="Model"]').selectOption({ label: "Opus" });
+    await pi.locator('select[aria-label="Effort"]').selectOption("max");
+    // A third scout, on Codex.
+    await editor.locator('select[aria-label="Role of the new member"]').selectOption("scout");
+    await editor.getByRole("button", { name: "Add", exact: true }).click();
+    await expect.poll(() => rows.count()).toBe(9);
+    const added = rows.last();
+    expect(await added.locator(".rm-names").textContent()).toBe("scout-3");
+    await added.locator('select[aria-label="CLI"]').selectOption("codex");
+    // Both critics out: research could not start, so Save waits and the strip says what to add.
+    for (let i = 0; i < 2; i++) await editor.locator('.rm-row[data-role="critic"]').first().getByRole("button", { name: /^Remove critic/ }).click();
+    await expect.poll(() => editor.locator(".rm-strip").textContent()).toContain("Add a Critic: research needs at least one.");
+    expect(await save.isDisabled()).toBe(true);
+    await editor.locator('select[aria-label="Role of the new member"]').selectOption("critic");
+    await editor.getByRole("button", { name: "Add", exact: true }).click();
+    await expect.poll(() => editor.locator(".rm-strip").textContent()).toContain("Ready:");
+    if (process.env.AGENTDUO_E2E_SHOTS) await page.screenshot({ path: join(process.env.AGENTDUO_E2E_SHOTS, "research-members.png") });
+    await save.click();
+    await expect.poll(() => saved()?.length, { timeout: 10_000 }).toBe(8);
+    expect(saved()).toEqual(expect.arrayContaining([
+      { role: "pi", level: "senior", cli: "claude", model: "opus", effort: "max" },
+      { role: "scout", level: "mid", cli: "codex" },
+      { role: "critic", level: "senior", cli: "codex" },
+    ]));
+    expect(saved()!.filter((m) => m.role === "critic")).toHaveLength(1);
+    await expect.poll(() => editor.locator(".rm-save .from").textContent()).toContain("this project's members");
+    // Reset takes the list out of the file (after asking): agentduo's members hold again.
+    await editor.getByRole("button", { name: "Reset" }).click();
+    const ask = page.getByRole("alertdialog");
+    await ask.getByRole("button", { name: "Remove them" }).click();
+    await expect.poll(() => saved(), { timeout: 10_000 }).toBeUndefined();
+    await expect.poll(() => rows.count()).toBe(8);
     await closeSettings();
     await quit();
   });

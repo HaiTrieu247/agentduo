@@ -10,9 +10,10 @@ import type { UsageReport } from "@agentduo/engine/system/usage";
 import type { EarlierTask, Exchange } from "@agentduo/engine/workflow/state";
 import type {
   Activity, Agent, BudgetView, DiscussionPlace, DiscussionStatus, DuoEvent, HistoryEntry, HumanReview, Message, ModelIdentity, ModelMap, Party, PermissionAnswer, PermissionRequest,
-  Phase, Role, RoundInfo, TurnStatus, Verdict,
+  Phase, Role, RoundInfo, TurnStatus, UsageByCli, Verdict,
 } from "@agentduo/engine/events";
 import { answerActivities, resumeHint, resumeLabel, withObserved } from "@agentduo/engine/format";
+import { addCliAmount, type CliAmounts } from "@agentduo/engine/cli-usage";
 import type { ArtifactName, DecisionChoice, PipelineStep, Problem, UiUpdate } from "./protocol.js";
 import type { TeamMemberView, TeamPhase, TeamTaskView } from "@agentduo/engine/team/model";
 import type { CheckTable } from "@agentduo/engine/research/dossier";
@@ -77,6 +78,8 @@ export interface StepCard {
   durationSec?: number;
   costUsd?: number;
   tokens?: number;
+  /** The CLI whose call the step was (its tokens are that CLI's); absent: no agent call, or a view saved before. */
+  backend?: Agent;
 }
 
 /** A question of the chat and its answer; `model` is fixed when it starts, and only this call's own stream confirms it. */
@@ -144,6 +147,8 @@ export type TimelineItem = { id: string } & (
    */
   | { kind: "job"; job: ResearchJobRecord; activities: Activity[]; dropped: number; lastAt: number | null; tokens: number | null }
   | { kind: "finish"; phase: string; runId: string; summary?: string }
+  /** What a run, a /discuss or a team or research stretch used by CLI, once it was over (only while display.usage_summary is on). */
+  | { kind: "usage"; of: "run" | "discussion" | "team" | "research"; usage: UsageByCli; total?: UsageByCli }
 );
 
 /** A file of the composer: being stored, waiting to go with the next message, or one that could not be attached. */
@@ -213,6 +218,9 @@ export interface ViewState {
   profile?: PipelineProfile;
   totals: { costUsd: number; tokens: number };
   live: { costUsd: number; tokens: number };
+  /** `totals` and `live` by CLI, so no line hides which CLI spent them. Absent in a view saved before: only the totals show. */
+  totalsBy?: CliAmounts;
+  liveBy?: CliAmounts;
   decision: PendingDecision | null;
   permissions: PendingPermission[];
   /** The agents' questions waiting for an answer, oldest first. Absent in a view saved before questions (none were waiting). */
@@ -252,7 +260,7 @@ export function initialState(session: SessionState = "starting", workspace: stri
   return {
     generation, session, workspace, version: null, pipeline: [], status: "idle", mode: "manual", recipient: "codex", models: null, settings: null, catalog: null, usage: null, problem: null,
     run: null, ended: null, current: null, turn: null, discussion: null, logs: null, reached: [], stopped: null,
-    planning: { round: 1, limit: 0 }, impl: { round: 0, limit: 0 }, totals: { costUsd: 0, tokens: 0 }, live: { costUsd: 0, tokens: 0 },
+    planning: { round: 1, limit: 0 }, impl: { round: 0, limit: 0 }, totals: { costUsd: 0, tokens: 0 }, live: { costUsd: 0, tokens: 0 }, totalsBy: {}, liveBy: {},
     decision: null, permissions: [], questions: [], attachments: [], timeline: [], dropped: 0, seq: 0, team: null, research: null,
   };
 }
@@ -446,6 +454,12 @@ function keptItems(timeline: TimelineItem[]): Set<number> {
  * starts a turn: the oldest turns go whole, but never the last one nor the one holding the latest answer, which stays
  * with its question whatever its size. Only if that is not enough do single items go, oldest first.
  */
+/** A CLI's running totals for its current call (each report replaces the last; a missing figure keeps the one before). */
+function liveOf(by: CliAmounts | undefined, cli: Agent, costUsd?: number, tokens?: number): CliAmounts {
+  const was = by?.[cli] ?? { costUsd: 0, tokens: 0 };
+  return { ...by, [cli]: { costUsd: costUsd ?? was.costUsd, tokens: tokens ?? was.tokens } };
+}
+
 function push(s: ViewState, item: ItemContent): ViewState {
   const timeline = [...s.timeline, { ...item, id: `${item.kind}-${s.seq}` } as TimelineItem];
   const kept = keptItems(timeline);
@@ -546,14 +560,17 @@ function onEvent(s: ViewState, e: DuoEvent, now: number): ViewState {
     case "phase.started":
       return {
         ...s, current: newStep(e.phase, e.round, now, e.role, e.agent), stopped: null, planning: e.planning, impl: e.impl, budget: e.budget ?? null,
-        reached: s.reached.includes(e.phase) ? s.reached : [...s.reached, e.phase], live: { costUsd: 0, tokens: 0 }, profile: e.profile,
+        reached: s.reached.includes(e.phase) ? s.reached : [...s.reached, e.phase], live: { costUsd: 0, tokens: 0 }, liveBy: {}, profile: e.profile,
       };
     case "agent.activity":
       return withActivity(s, e.activity);
     case "agent.retry":
       return withActivity(s, { id: `retry-${e.role}-${e.attempt}`, kind: "other", label: `↻ retry ${e.attempt}/${e.max}: ${e.reason.split("\n")[0]}`, status: "error" });
     case "agent.usage":
-      return { ...s, live: { costUsd: e.costUsd ?? s.live.costUsd, tokens: e.tokens ?? s.live.tokens } };
+      return {
+        ...s, live: { costUsd: e.costUsd ?? s.live.costUsd, tokens: e.tokens ?? s.live.tokens },
+        ...(e.agent === "claude" || e.agent === "codex" ? { liveBy: liveOf(s.liveBy, e.agent, e.costUsd, e.tokens) } : {}),
+      };
     case "gate.started":
       return withActivity(s, { id: `gate-${e.name}`, kind: "command", label: `gate  ${e.name}: ${e.command}`, command: e.command, status: "running" });
     case "gate.completed":
@@ -566,12 +583,13 @@ function onEvent(s: ViewState, e: DuoEvent, now: number): ViewState {
     }
     case "step.completed": {
       const base = s.current ?? newStep(e.entry.phase, e.entry.round, now);
-      const step: StepCard = { ...base, round: base.round || e.entry.round, entry: e.entry, durationSec: e.durationSec, costUsd: e.costUsd, tokens: e.tokens };
+      const step: StepCard = { ...base, round: base.round || e.entry.round, entry: e.entry, durationSec: e.durationSec, costUsd: e.costUsd, tokens: e.tokens, ...(e.backend ? { backend: e.backend } : {}) };
       return {
         ...push({ ...s, current: null }, { kind: "step", step }),
         // Per-step usage is final for its agent call; the live figures were running totals of that same call.
         totals: { costUsd: s.totals.costUsd + (e.costUsd ?? 0), tokens: s.totals.tokens + (e.tokens ?? 0) },
-        live: { costUsd: 0, tokens: 0 },
+        live: { costUsd: 0, tokens: 0 }, liveBy: {},
+        ...(e.backend ? { totalsBy: addCliAmount(s.totalsBy, e.backend, e.costUsd, e.tokens) } : {}),
       };
     }
     case "warning":
@@ -579,11 +597,12 @@ function onEvent(s: ViewState, e: DuoEvent, now: number): ViewState {
     case "human.required":
       return { ...s, current: null };
     case "turn.started":
-      return { ...(e.discussion ? s : addressed(s, e.question, e.backend)), turn: newTurn(e, now), live: { costUsd: 0, tokens: 0 } };
+      return { ...(e.discussion ? s : addressed(s, e.question, e.backend)), turn: newTurn(e, now), live: { costUsd: 0, tokens: 0 }, liveBy: {} };
     case "turn.activity":
       return s.turn?.turnId === e.turnId ? { ...s, turn: turnActivity(s.turn, e.activity) } : s;
     case "turn.usage":
-      return s.turn?.turnId === e.turnId ? { ...s, live: { costUsd: e.costUsd ?? s.live.costUsd, tokens: e.tokens ?? s.live.tokens } } : s;
+      return s.turn?.turnId === e.turnId
+        ? { ...s, live: { costUsd: e.costUsd ?? s.live.costUsd, tokens: e.tokens ?? s.live.tokens }, liveBy: liveOf(s.liveBy, e.backend, e.costUsd, e.tokens) } : s;
     case "turn.model":
       return s.turn?.turnId === e.turnId ? { ...s, turn: { ...s.turn, model: withObserved(s.turn.model, e.model) } } : s;
     case "turn.finished": {
@@ -594,14 +613,15 @@ function onEvent(s: ViewState, e: DuoEvent, now: number): ViewState {
         durationSec: e.durationSec, costUsd: e.costUsd, tokens: e.tokens, ...(e.discussion ? { discussion: e.discussion } : {}),
       };
       const totals = { costUsd: s.totals.costUsd + (e.costUsd ?? 0), tokens: s.totals.tokens + (e.tokens ?? 0) };
+      const totalsBy = addCliAmount(s.totalsBy, e.backend, e.costUsd, e.tokens);
       // A discussion's turn joins it; the discussion reaches the timeline whole, once it is over.
       if (e.discussion && s.discussion?.id === e.discussion.id) {
-        return { ...s, turn: mine ? null : s.turn, logs: e.logDir, discussion: { ...s.discussion, turns: [...s.discussion.turns, turn] }, totals, live: { costUsd: 0, tokens: 0 } };
+        return { ...s, turn: mine ? null : s.turn, logs: e.logDir, discussion: { ...s.discussion, turns: [...s.discussion.turns, turn] }, totals, totalsBy, live: { costUsd: 0, tokens: 0 }, liveBy: {} };
       }
       return {
         ...push({ ...s, turn: mine ? null : s.turn, logs: e.logDir }, { kind: "answer", turn }),
         // The final usage of the call is its total; the live figures were running totals of the same call.
-        totals: { costUsd: s.totals.costUsd + (e.costUsd ?? 0), tokens: s.totals.tokens + (e.tokens ?? 0) }, live: { costUsd: 0, tokens: 0 },
+        totals, totalsBy, live: { costUsd: 0, tokens: 0 }, liveBy: {},
       };
     }
     case "discussion.started":
@@ -635,12 +655,14 @@ function onEvent(s: ViewState, e: DuoEvent, now: number): ViewState {
       return endQuestion(s, e.id, "answered", e.answers);
     case "clarification.closed":
       return endQuestion(s, e.id, e.status);
+    case "usage.summary":
+      return push(s, { kind: "usage", of: e.of, usage: e.usage, ...(e.total ? { total: e.total } : {}) });
     case "run.finished": {
       // A deferred decision keeps its reason in the timeline.
       const review = e.phase === "HUMAN_REVIEW" && s.decision ? push(s, { kind: "review", review: s.decision.review }) : s;
       return {
         ...push(review, { kind: "finish", phase: e.phase, runId: e.runId, summary: e.summary }),
-        current: null, stopped: e.phase === "INTERRUPTED" ? s.current?.phase ?? null : null, permissions: [], questions: [], decision: null, live: { costUsd: 0, tokens: 0 },
+        current: null, stopped: e.phase === "INTERRUPTED" ? s.current?.phase ?? null : null, permissions: [], questions: [], decision: null, live: { costUsd: 0, tokens: 0 }, liveBy: {},
         ended: e.phase,
       };
     }

@@ -68,6 +68,19 @@ describe("view state", () => {
     expect(s.timeline.at(-1)).toMatchObject({ kind: "step", step: { phase: "PLAN", tokens: 1234 } });
   });
 
+  it("keeps each CLI's totals apart, the running call's too, and shows a usage summary where it came", () => {
+    let s = run(initialState("active"), ev(phase("PLAN")), ev({ type: "agent.usage", agent: "codex", tokens: 900 }));
+    expect(s.liveBy).toEqual({ codex: { costUsd: 0, tokens: 900 } });
+    s = reduce(s, ev({ type: "step.completed", entry: entry("PLAN", 1), durationSec: 2, tokens: 1234, backend: "codex" }));
+    expect([s.liveBy, s.totalsBy]).toEqual([{}, { codex: { costUsd: 0, tokens: 1234 } }]);
+    expect(s.timeline.at(-1)).toMatchObject({ kind: "step", step: { backend: "codex" } });
+    s = run(s, ev(phase("IMPLEMENT", 2)), ev({ type: "step.completed", entry: entry("IMPLEMENT", 2), durationSec: 2, costUsd: 0.04, tokens: 3000, backend: "claude" }));
+    expect(s.totalsBy).toEqual({ codex: { costUsd: 0, tokens: 1234 }, claude: { costUsd: 0.04, tokens: 3000 } });
+    const usage = { claude: { calls: 1, tokens: 3000, costUsd: 0.04, unpricedCalls: 0 } };
+    s = reduce(s, ev({ type: "usage.summary", of: "run", id: "r1", usage }));
+    expect(s.timeline.at(-1)).toMatchObject({ kind: "usage", of: "run", usage });
+  });
+
   it("keeps the run's budget from each step's start, and none for a run without one", () => {
     const budget = { lines: [{ key: "tokens" as const, used: 1234, limit: 10_000 }], unpricedCalls: 1 };
     let s = run(initialState("active"), ev({ ...phase("PLAN"), budget } as DuoEvent));

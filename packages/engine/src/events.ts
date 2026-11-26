@@ -105,6 +105,17 @@ export interface BudgetView {
 
 export type Agent = "codex" | "claude";
 
+/** What one CLI used: its calls, and the tokens and cost they reported (Codex reports no cost: its calls are `unpricedCalls`). */
+export interface CliUsage {
+  calls: number;
+  tokens: number;
+  costUsd: number;
+  unpricedCalls: number;
+}
+
+/** Usage by the CLI that made it (packages/engine/src/cli-usage.ts); a CLI that made no call is absent. */
+export type UsageByCli = Partial<Record<Agent, CliUsage>>;
+
 /**
  * Which model a backend runs with, and how sure agentduo is: `requested` is an explicit choice (config or args),
  * `configured` a name or alias from the CLI's own settings, `resolved` a concrete name its doctor or its own stream
@@ -194,11 +205,13 @@ export type DuoEvent =
   /**
    * The discussion is over. `answer` is the response: Codex's synthesis, or the latest version when the synthesis
    * failed; null when it was stopped or failed before. `answerBackend` wrote it (absent before synthesis existed: the
-   * answerer did). `rounds` counts the reviews; usage and duration add up its turns, which already reported theirs.
+   * answerer did). `rounds` counts the reviews; usage and duration add up its turns, which already reported theirs
+   * (`byCli`: the same, by the CLI of each turn).
    */
   | {
     type: "discussion.finished"; conversationId: string; discussionId: string; status: DiscussionStatus; answerer: Agent; critic: Agent; rounds: number;
     answer: string | null; answerBackend?: Agent; error: string | null; durationSec: number; costUsd?: number; tokens?: number; logDir: string;
+    byCli?: UsageByCli;
   }
   /** Running totals for the current agent call (all attempts so far). */
   | { type: "agent.usage"; agent: Party; costUsd?: number; tokens?: number }
@@ -242,7 +255,14 @@ export type DuoEvent =
   | { type: "gate.started"; name: string; command: string }
   | { type: "gate.completed"; name: string; command: string; passed: boolean; exitCode: number | null }
   | { type: "message"; message: Message }
-  | { type: "step.completed"; entry: HistoryEntry; durationSec: number; costUsd?: number; tokens?: number }
+  /** `backend`: the CLI whose call the step was, when it was one (its usage is that CLI's). */
+  | { type: "step.completed"; entry: HistoryEntry; durationSec: number; costUsd?: number; tokens?: number; backend?: Agent }
+  /**
+   * What a stretch of work used, by CLI, once it is over: a pipeline run as it finishes or stops, a /discuss, a team or a
+   * research run as it stops (`usage` that stretch, `total` the run's so far when an earlier stretch counts too). Sent only
+   * while `display.usage_summary` is on.
+   */
+  | { type: "usage.summary"; of: "run" | "discussion" | "team" | "research"; id: string; usage: UsageByCli; total?: UsageByCli }
   | { type: "warning"; text: string }
   | { type: "human.required"; runId: string; review: HumanReview }
   /**

@@ -7,7 +7,8 @@ import type { AgentResult, AgentRunner, CallBudget } from "../agents/runner.js";
 import type { SchemaName } from "../agents/schema.js";
 import type { ConfigData } from "../config/config.js";
 import { implementerPermissionArgs } from "../config/settings.js";
-import type { Activity } from "../events.js";
+import type { Activity, UsageByCli } from "../events.js";
+import { addCliUsage } from "../cli-usage.js";
 import type { Attachment } from "../inputs/attachment-types.js";
 import type { CallProfile } from "../team/config.js";
 import type { MemberSession } from "../team/state.js";
@@ -21,6 +22,8 @@ export interface CrewUsage {
   tokens: number;
   workSec: number;
   byMember: Record<string, { calls: number; costUsd: number; tokens: number }>;
+  /** By CLI; absent in older runs (one resumed since counts its calls from then on). */
+  byCli?: UsageByCli;
 }
 
 /** What a run lends a call: its runner, its state's sessions and usage, its files, Esc, the budget, and its save. */
@@ -123,6 +126,7 @@ export async function callMember<T>(host: CrewHost, c: CrewCall<T>): Promise<{ d
   by.calls += res.calls;
   by.costUsd += res.costUsd ?? 0;
   by.tokens += res.tokens ?? 0;
+  s.usage.byCli = addCliUsage(s.usage.byCli, m.backend, { calls: res.calls, tokens: res.tokens ?? 0, costUsd: res.costUsd ?? 0, unpricedCalls: res.unpricedCalls });
   if (res.interrupted) throw new Interrupted();
   if (res.budgetStop) {
     host.budgetReached(res.budgetStop);

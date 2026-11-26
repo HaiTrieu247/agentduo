@@ -78,6 +78,8 @@ export function renderConfigYaml(gates: DetectedGate[]): string {
     "#   role_efforts: { plan_reviewer: high }                       # and its own effort; unset steps use the CLI's",
     "# clarification:",
     "#   enabled: true   # agents may ask you questions with annotated choices when someone can answer (separate from permission_prompts); false = never",
+    "# display:",
+    "#   usage_summary: true   # once a run, a /discuss or a team or research stretch is over, a line of what Claude and Codex each used",
     "# codex:",
     "#   args: [--ephemeral]   # start every Codex call fresh instead of continuing its role's session (claude: --no-session-persistence)",
     "",

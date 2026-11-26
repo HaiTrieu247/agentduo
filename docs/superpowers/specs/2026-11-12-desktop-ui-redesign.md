@@ -97,6 +97,8 @@ Each area is owned by one task and one stylesheet. "States" lists what must be d
 | Settings | Claude & Codex: CLI cards, sign-in, usage | found, missing, signed out, error, loading | T4 · settings.css · settings.ts |
 | Settings | Option editor (CLI args) and its add menu | empty, draft, menu up / down, invalid | T4 · settings.css · argumentOptions.ts |
 | Settings | Settings → Team: Team and Roles panels (divider, show/hide), members, groups, roles, identity editor, member and role forms, preview | empty, invalid team, unsaved, member or role open, one panel hidden, narrow (stacked, Roles first), preview pending / error | T4 · settings.css · team.ts · team-roles.ts |
+| Settings | Configuration → Research: the Members list (a row per entry, its fields, the readiness strip, add, save bar with Discard and Reset) | default list, unsaved, not ready (save held), saved in this project / every project, session scope (no save), the project's list wins | settings.css · research-members.ts |
+| Settings | General: appearance, the new conversation's recipient, Token usage (the usage summary, saved for all projects), updates | off, on, a project or the session sets its own value (a line says so), saving, error | settings.css · settings.ts |
 | Settings | Diagnostics, Data & storage, About | checks ok / failing, long paths | T4 · settings.css · settings.ts |
 | Settings | Onboarding | CLIs missing, signed out, ready | T4 · settings.css · onboarding.ts |
 | All | Primitives: buttons, icon buttons, fields, selects, segmented, tags, pills, meters, notices | hover, active, focus-visible, disabled, invalid, warning, error | T1 · base.css |
@@ -113,36 +115,47 @@ that takes a name the shared chat styles define for themselves (`--gap`, `--radi
 
 ### Colour
 
+Revised 2026-11-26 to the Claude Code app's design language, measured from its web app (claude.ai shares the app's
+design system): neutral greys with no hue, hairlines and fills of the text colour at a low alpha, an off-white
+(dark) or near-black (light) primary button, and the accent kept for links, focus and what runs. agentduo keeps its own
+accent (Codex teal) and mark; nothing of Claude's brand (its typeface, its clay colour, its logo) is used.
+
 | Token | Light | Dark | Use |
 |---|---|---|---|
 | `--bg` | `#ffffff` | `#191919` | chat, title bar, pages |
-| `--bg-side` | `#f4f2ef` | `#292425` | app sidebar, settings sidebar, inspector |
-| `--bg-elev` | `#ffffff` | `#242424` | cards, menus, dialogs, buttons |
-| `--bg-raised` | `#f7f6f4` | `#303030` | composer, raised panels |
-| `--bg-input` | `#ffffff` | `#2a2a2a` | fields |
-| `--fg` | `#1f1d1c` | `#efefef` | text |
-| `--fg-muted` | `#5f5b57` | `#adadad` | secondary text, icon buttons at rest |
-| `--fg-placeholder` | `#6f6b67` | `#9a9a9a` | placeholders |
+| `--bg-side` | `#f9f9f9` | `#1f1f1f` | app sidebar, settings sidebar, inspector |
+| `--bg-card` | `rgba(0,0,0,.02)` | `rgba(255,255,255,.03)` | cards in a page: settings cards, code blocks, the end of a run, jobs |
+| `--bg-elev` | `#ffffff` | `#2a2a2a` | what floats: the composer, menus, dialogs, the toast, cards that wait for you, the chosen segment |
+| `--bg-raised` | `#f7f7f7` | `#242424` | raised panels inside a page (scope, team form, identity) |
+| `--bg-input` | `#ffffff` | `rgba(255,255,255,.05)` | fields |
+| `--bubble-bg` | `rgba(0,0,0,.05)` | `rgba(255,255,255,.06)` | your messages in the chat |
+| `--fill-control` / `--fill-control-hover` | `rgba(0,0,0,.05)` / `.09` | `rgba(255,255,255,.08)` / `.13` | a button at rest / hovered, the segmented control, meters |
+| `--btn-primary-bg` / `--btn-primary-hover` | `#1f1f1f` / `#3a3a3a` | `#ececec` / `#d4d4d4` | the primary button and the send button |
+| `--btn-primary-fg` | `#ffffff` | `#191919` | text on the primary button |
+| `--fg` | `#1a1a1a` | `#ececec` | text |
+| `--fg-muted` | `#666666` | `#a1a1a1` | secondary text, icon buttons at rest |
+| `--fg-placeholder` | `#6b6b6b` | `#999999` | placeholders |
 | `--fg-on-accent` | `#ffffff` | `#ffffff` | text on `--accent-bg` |
-| `--line` | `#e4e1dd` | `#343434` | dividers, card and button borders |
-| `--line-strong` | `#cfcbc6` | `#4a4a4a` | field and segmented borders, quotes |
-| `--line-side` | `#e4e1dd` | `#3f3a3b` | the sidebar's edge |
-| `--hover-bg` | `rgba(60,47,40,.06)` | `rgba(255,255,255,.06)` | hover |
-| `--select-bg` | `rgba(60,47,40,.09)` | `rgba(255,255,255,.11)` | selection, active tab, pressed |
-| `--accent-c` | `#08695b` | `#4fd1bd` | links, accent text, active marks |
-| `--accent-bg` / `--accent-bg-hover` | `#0b7d6e` / `#096b5e` | `#0b7d6e` / `#096b5e` | primary button |
-| `--focus-c` | `#08695b` | `#4fd1bd` | focus ring |
+| `--line` | `rgba(0,0,0,.09)` | `rgba(255,255,255,.09)` | dividers, card borders, the composer's edge |
+| `--line-strong` | `rgba(0,0,0,.16)` | `rgba(255,255,255,.16)` | field borders, quotes, the scroll bar's thumb |
+| `--line-side` | `rgba(0,0,0,.07)` | `rgba(255,255,255,.07)` | the sidebar's edge |
+| `--hover-bg` | `rgba(0,0,0,.04)` | `rgba(255,255,255,.06)` | hover |
+| `--select-bg` | `rgba(0,0,0,.07)` | `rgba(255,255,255,.1)` | selection, active tab, pressed |
+| `--accent-c` | `#08695b` | `#4fd1bd` | links, accent text, active marks, what runs |
+| `--accent-bg` / `--accent-bg-hover` | `#0b7d6e` / `#096b5e` | `#0b7d6e` / `#096b5e` | the browser's own check boxes and sliders |
+| `--focus-c` | `#08695b` | `#4fd1bd` | focus ring, a focused field's edge |
 | `--ok-c` · `--warn-c` · `--err-c` | `#16723a` · `#875a00` · `#b91f2a` | `#5cc97a` · `#e0b341` · `#ff8a80` | semantic text and marks |
 | `--ok-bg` · `--warn-bg` · `--err-bg` | 10% of their colour | 12% of their colour | semantic tints (notices, banners, invalid fields) |
-| `--code-c` | `rgba(60,47,40,.06)` | `rgba(255,255,255,.06)` | inline code, documents |
+| `--code-c` | `rgba(0,0,0,.05)` | `rgba(255,255,255,.07)` | inline code, documents |
 | `--add-bg` · `--del-bg` | green · red tints | green · red tints | diff rows |
-| `--scrim` | `rgba(31,29,28,.32)` | `rgba(0,0,0,.55)` | behind a dialog |
-| `--shadow-sm` · `--shadow` | soft | deep | raised controls · menus, dialogs, floating inspector |
+| `--scrim` | `rgba(0,0,0,.28)` | `rgba(0,0,0,.55)` | behind a dialog |
+| `--shadow-sm` · `--shadow` | soft | deep, with a hairline in dark | raised controls · menus, dialogs, floating inspector |
 | `--codex` · `--claude` | `#0f9d8a` · `#d97a2b` | same | the brand dots only (never text) |
 | `--busy-c` | `--fg` | white | the busy dot |
 
-The selection is neutral as in the reference; teal is agentduo's accent for links, focus and the one primary action
-of a place. The old primary button (white on `#0f9d8a`, 3.4:1) failed AA: it is now white on `#0b7d6e` (5.0:1).
+The selection is neutral as in the reference; teal is agentduo's accent for links, focus and what runs. The primary
+action of a place is neutral, as in the Claude Code app: `#191919` on `#ececec` in dark (14.9:1), white on `#1f1f1f`
+in light (16.5:1).
 
 ### Measured contrast (WCAG 2, `test/styles.test.ts` and `test/style-contract.test.ts` check each)
 
@@ -151,14 +164,14 @@ Normal text needs 4.5:1 on every surface it can sit on: `--bg`, `--bg-side`, `--
 
 | Pair | Light (lowest) | Dark (lowest) |
 |---|---|---|
-| `--fg` | 12.6:1 (on selection) | 8.8:1 (on selection) |
-| `--fg-muted` | 5.1:1 (on selection), 6.7:1 on `--bg` | 4.8:1 (on selection), 7.8:1 on `--bg` |
-| `--fg-placeholder` on fields, composer | 4.9:1 | 4.7:1 |
-| `--accent-c` | 5.0:1 (on selection) | 5.4:1 (on selection) |
-| `--ok-c` | 4.6:1 (on selection) | ≥ 5.7:1 |
-| `--warn-c` | 4.6:1 (on selection) | ≥ 6.7:1 |
-| `--err-c` | 4.9:1 (on selection) | ≥ 5.8:1 |
-| `--fg-on-accent` on `--accent-bg`, hovered | 5.0:1, 6.3:1 | 5.0:1, 6.3:1 |
+| `--fg` | 14.2:1 (on selection) | 10.3:1 (on selection) |
+| `--fg-muted` | 4.7:1 (on selection), 5.7:1 on `--bg` | 4.7:1 (on selection), 6.8:1 on `--bg` |
+| `--fg-placeholder` on fields, composer | 5.0:1 | 5.0:1 |
+| `--accent-c` | 5.4:1 (on selection) | 6.5:1 (on selection) |
+| `--ok-c` | 4.9:1 (on selection) | ≥ 5.9:1 |
+| `--warn-c` | 4.9:1 (on selection) | ≥ 6.2:1 |
+| `--err-c` | 5.2:1 (on selection) | ≥ 5.3:1 |
+| `--btn-primary-fg` on `--btn-primary-bg`, hovered | 16.5:1, 11.4:1 | 14.9:1, 11.9:1 |
 | `--focus-c` (non-text, 3:1) | ≥ 5.0:1 | ≥ 5.4:1 |
 
 Disabled controls (opacity .5) are exempt from the contrast minimum, as WCAG allows, and always keep their word.
@@ -167,11 +180,12 @@ Disabled controls (opacity .5) are exempt from the contrast minimum, as WCAG all
 
 - UI font `--font-ui`: the system font (`system-ui`, San Francisco, Segoe UI Variable, Roboto, Noto Sans…), all of
   which cover Vietnamese. Code `--font-mono`: the existing monospace stack (`ui-monospace`, SF Mono, Menlo, Consolas…).
-- One base size, the user's (`--font-size`, Settings → Appearance, 11–20px, 13 by default; `theme.ts`). Every other
-  size is relative: `--text-xs` .8em (tags), `--text-sm` .92em (secondary), `--text-md` 1em, `--text-lg` 1.15em
-  (section titles), `--text-xl` 1.55em (page titles), `--text-2xl` 1.75em (Settings' title).
-- Weights: 400 body, `--weight-medium` 550 (labels, names), `--weight-strong` 600 (titles). Line height
-  `--leading-ui` 1.4 for controls, `--leading-read` 1.6 for chat prose.
+- One base size, the user's (`--font-size`, Settings → Appearance, 11–20px, 14 by default as in the Claude Code app;
+  `theme.ts`). Every other size is relative: `--text-xs` .8em (tags), `--text-sm` .9em (secondary), `--text-md` 1em,
+  `--text-lg` 1.15em (section titles), `--text-xl` 1.5em (page titles, Settings' title), `--text-2xl` 1.75em.
+- Weights stay light; hierarchy comes from size and colour: 400 body, `--weight-medium` 500 (labels, buttons, titles),
+  `--weight-strong` 600 (who speaks, headings in prose). Line height `--leading-ui` 1.45 for controls,
+  `--leading-read` 1.6 for chat prose.
 - Labels and headings are in sentence case at normal tracking, never upper case; a run id keeps its own case. A team
   member's kind is its word (PM, Lead, Dev, Test) in a quiet outlined tag, with no colour of its own. A state shown by
   a mark before its word (running, waiting, unsaved, set here) has a small round dot drawn in CSS, never a glyph.
@@ -181,8 +195,8 @@ Disabled controls (opacity .5) are exempt from the contrast minimum, as WCAG all
 
 - Space: `--space-1` 4, `--space-2` 8, `--space-3` 12, `--space-4` 16, `--space-5` 24, `--space-6` 32. Within a
   control 4–8, between controls 8–12, between groups 16–24, page margins 24–32.
-- Radii: `--r-sm` 6 (buttons, fields, rows), `--r-md` 8 (cards, menus, segmented), `--r-lg` 12 (composer, dialogs),
-  `--r-pill`.
+- Radii: `--r-sm` 6 (inline marks, a segment inside its control), `--r-md` 8 (buttons, fields, rows, tabs), `--r-lg` 12
+  (cards, menus, your messages, code blocks), `--r-xl` 16 (the composer, dialogs), `--r-pill`.
 - Controls: `--control-sm` 24 (small buttons, icon buttons), `--control-md` 28 (buttons, fields, tabs),
   `--control-lg` 32 (sidebar rows, large buttons, the composer's send button). `--topbar-h` 44. `--icon-size` 16.
 - Motion: `--dur-fast` .12s, `--dur-med` .2s, `--ease`; every transition or animation has a
@@ -197,7 +211,7 @@ and `--fg` on hover; a meaningful icon has a word or an `aria-label` beside it.
 
 | State | Look |
 |---|---|
-| Hover | `--hover-bg`; icon buttons go from `--fg-muted` to `--fg` |
+| Hover | `--hover-bg` (a button: `--fill-control-hover`); icon buttons go from `--fg-muted` to `--fg` |
 | Active / pressed / selected | `--select-bg` (a selected row also has `aria-current` or `aria-selected`) |
 | Keyboard focus | `:focus-visible` ring `--focus-w` (2px) `--focus-c`, offset `--focus-offset` (2px), inset (-2px) inside clipped groups (segmented); never removed without a replacement |
 | Disabled | opacity .5 (.55 for fields), default cursor, the word stays |

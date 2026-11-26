@@ -12,6 +12,7 @@ describe("format", () => {
     expect(formatClock(72.9)).toBe("1:12");
     expect([formatCost(0.171), formatCost(0), formatCost(null)]).toEqual(["$0.17", "", ""]);
     expect([formatTokens(67_400), formatTokens(512), formatTokens(0)]).toEqual(["67k tok", "512 tok", ""]);
+    expect([formatTokens(999_400), formatTokens(999_600), formatTokens(1_250_000)]).toEqual(["999k tok", "1M tok", "1.3M tok"]);
     expect(usageText(0.5, 2000)).toBe("$0.50 · 2k tok");
   });
 

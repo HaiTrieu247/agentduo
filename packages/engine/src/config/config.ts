@@ -70,6 +70,8 @@ export interface ConfigData {
    * when someone can answer. Independent of claude.permission_prompts: it never allows a tool.
    */
   clarification: { enabled: boolean };
+  /** What the screens show beyond the work itself. usage_summary: a line of each CLI's usage once a run, a /discuss or a team or research stretch is over. */
+  display: { usage_summary: boolean };
   safety: { pause_before_implement: boolean };
   /**
    * role_models / role_efforts: the model and effort a pipeline role runs with when this CLI plays it, over `model`
@@ -117,6 +119,7 @@ const DEFAULTS: ConfigData = {
   gates: [],
   pipeline: { profile: "standard" },
   clarification: { enabled: true },
+  display: { usage_summary: false },
   safety: { pause_before_implement: false },
   // No session flag here: agentduo keeps a pipeline role's sessions to continue them, and passes --ephemeral /
   // --no-session-persistence to every other call. Listing one in args turns the continuation off.
@@ -341,6 +344,7 @@ export function configErrors(cfg: ConfigData): string[] {
       .map((k): [string, unknown] => [`quality_gates.${k}`, cfg.quality_gates[k]]),
     ["safety.pause_before_implement", cfg.safety.pause_before_implement],
     ["clarification.enabled", cfg.clarification?.enabled],
+    ["display.usage_summary", cfg.display?.usage_summary],
   ];
   for (const [name, value] of flags) if (typeof value !== "boolean") errors.push(`${name} must be true or false`);
   const strings: Array<[string, unknown]> = [["codex.bin", cfg.codex.bin], ["claude.bin", cfg.claude.bin], ["paths.runs_dir", cfg.paths.runs_dir]];

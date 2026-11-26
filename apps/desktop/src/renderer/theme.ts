@@ -2,7 +2,7 @@
 // (styles/tokens.css: data-theme picks the theme's tokens, --font-size scales every size). The reused chat styles read
 // VS Code's theme variables, which tokens.css defines for each theme.
 export type Theme = "system" | "light" | "dark";
-export const FONT_RANGE = { min: 11, max: 20, default: 13 } as const;
+export const FONT_RANGE = { min: 11, max: 20, default: 14 } as const;
 
 export function resolveTheme(theme: Theme, systemDark: boolean): "light" | "dark" {
   return theme === "system" ? (systemDark ? "dark" : "light") : theme;

@@ -3,9 +3,11 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { configFromSaved, ConfigError, defaultConfig, loadConfig, userConfigPath, validateConfig } from "../../src/config/config.js";
 import {
-  clearConfiguration, ConfigurationError, filesConfiguration, readConfiguration, resetTeam, teamMembersSource, updateConfiguration, updateTeam, type ConfigurationOptions, type ConfigurationView, type TeamEdit,
+  clearConfiguration, ConfigurationError, filesConfiguration, readConfiguration, readResearch, resetResearchMembers, resetTeam, teamMembersSource, updateConfiguration,
+  updateResearchMembers, updateTeam, type ConfigurationOptions, type ConfigurationView, type TeamEdit,
 } from "../../src/config/configuration.js";
 import { TEAM_DEFAULTS } from "../../src/team/config.js";
+import { RESEARCH_DEFAULTS } from "../../src/research/config.js";
 import { userConfigEnv } from "../helpers/config.js";
 import { tempDir } from "../helpers/tmp.js";
 
@@ -280,6 +282,42 @@ describe("the team in Settings: a layer's team removed", () => {
     for (const gone of ["members:", "roles:", "levels:", "max_parallel"]) expect(text).not.toContain(gone);
     // Nothing to remove is no error.
     resetTeam(o, "project");
+  });
+});
+
+describe("research members in Settings", () => {
+  it("writes research.members whole into a layer, keeping the file's comments, says where they come from, and refuses a team that could not start", () => {
+    const { dir, env } = setup("# my project's settings\nresearch:\n  max_parallel: 2\n");
+    const o = { workspace: dir, env };
+    // Nothing saved: agentduo's own members, at team.levels.
+    expect(readResearch(o)).toMatchObject({ members: RESEARCH_DEFAULTS.members, membersFrom: null, saved: { global: false, project: false } });
+    expect(readResearch(o).levels.senior).toBeDefined();
+    const members = structuredClone(RESEARCH_DEFAULTS.members);
+    members[2] = { role: "scout", level: "mid", cli: "claude", model: "sonnet", effort: "low", count: 2 };
+    expect(updateResearchMembers(o, "project", members)).toMatchObject({ membersFrom: "project", saved: { project: true, global: false } });
+    const text = readFileSync(join(dir, ".agentduo", "config.yaml"), "utf8");
+    for (const kept of ["# my project's settings", "max_parallel: 2"]) expect(text).toContain(kept);
+    expect(filesConfiguration(o).research.members[2]).toEqual({ role: "scout", level: "mid", cli: "claude", model: "sonnet", effort: "low", count: 2 });
+    // One PI only, and an effort Claude takes: nothing is written.
+    expect(() => updateResearchMembers(o, "project", [...members, { role: "pi", level: "senior", cli: "codex", name: "pi-2" }])).toThrow(/exactly one pi/);
+    expect(() => updateResearchMembers(o, "project", [...members, { role: "critic", level: "senior", cli: "claude", effort: "minimal" }])).toThrow(/effort must be one of/);
+    expect(filesConfiguration(o).research.members).toEqual(members);
+  });
+
+  it("takes the project's members over the user config's, and Reset removes a file's own so the other holds again", () => {
+    const { dir, env } = setup("research:\n  max_parallel: 2\n");
+    const o = { workspace: dir, env };
+    const everywhere = structuredClone(RESEARCH_DEFAULTS.members).map((m) => (m.role === "critic" ? { ...m, effort: "high" } : m));
+    updateResearchMembers({ workspace: null, env }, "global", everywhere);
+    expect(readResearch(o)).toMatchObject({ membersFrom: "global", saved: { global: true, project: false } });
+    updateResearchMembers(o, "project", structuredClone(RESEARCH_DEFAULTS.members));
+    expect(readResearch(o).membersFrom).toBe("project");
+    expect(resetResearchMembers(o, "project")).toMatchObject({ membersFrom: "global", members: everywhere });
+    const text = readFileSync(join(dir, ".agentduo", "config.yaml"), "utf8");
+    expect(text).toContain("max_parallel: 2");
+    expect(text).not.toContain("members");
+    // Nothing to remove is no error.
+    resetResearchMembers(o, "project");
   });
 });
 

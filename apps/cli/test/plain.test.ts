@@ -17,7 +17,7 @@ const EVENTS: DuoEvent[] = [
   { type: "agent.activity", role: "planner", agent: "codex", activity: { id: "2", kind: "think", label: "thinking", status: "ok" } },
   { type: "agent.retry", role: "planner", agent: "codex", attempt: 2, max: 2, reason: "output is not valid JSON\nmore" },
   { type: "message", message: { from: "codex", to: "claude", kind: "plan", headline: 'Plan v1 "Demo" · 1 steps', items: ["[high] C1 problem"] } },
-  { type: "step.completed", entry: { step: 1, phase: "PLAN", round: 1, agent: "Codex", status: "plan created", summary: "v1", kind: "info", at: "x", artifact: null }, durationSec: 32, tokens: 1234 },
+  { type: "step.completed", entry: { step: 1, phase: "PLAN", round: 1, agent: "Codex", status: "plan created", summary: "v1", kind: "info", at: "x", artifact: null }, durationSec: 32, tokens: 1234, backend: "codex" },
   { type: "gate.completed", name: "tests", command: "npm test", passed: false, exitCode: 1 },
   { type: "warning", text: "something odd" },
   { type: "permission.requested", role: "implementer", agent: "claude",
@@ -25,6 +25,7 @@ const EVENTS: DuoEvent[] = [
   { type: "permission.answered", role: "implementer", agent: "claude", id: "p1", answer: { decision: "always" } },
   { type: "human.required", runId: "run-1", review },
   { type: "run.finished", runId: "run-1", phase: "DONE", reportPath: "/r/report.md", exitCode: 0, summary: "the review approved; no quality gates configured" },
+  { type: "usage.summary", of: "run", id: "run-1", usage: { claude: { calls: 2, tokens: 700_000, costUsd: 1.2, unpricedCalls: 0 }, codex: { calls: 3, tokens: 300_000, costUsd: 0, unpricedCalls: 3 } } },
 ];
 
 function render(verbose: boolean, color = false): string {
@@ -42,11 +43,12 @@ describe("plain renderer", () => {
     expect(text.split("\n")).toContain("12:00:00  claude       PLAN_REVIEW r1   ▶ plan critic (budget 1k/10k tok · 1/40 calls)");
     expect(text.split("\n")).toContain(`${" ".repeat(40)}- [high] C1 problem`);
     for (const s of ["agentduo 0.1.0 · run run-1", "✓ exec  cat README.md", "↻ retry 2/2: output is not valid JSON", "Codex → Claude  Plan v1",
-      "- [high] C1 problem", "● plan created: v1 (32s · 1k tok)", "✗ gate tests (exit 1)", "warning: something odd",
+      "- [high] C1 problem", "● plan created: v1 (32s · Codex 1k tok)", "✗ gate tests (exit 1)", "warning: something odd",
       "⚠ asks to use Bash: Bash  npm test", `${" ".repeat(40)}Run the tests`, `${" ".repeat(40)}always allow would save: Bash(npm test:*)`,
       "→ always allowed: Bash(npm test:*)",
       "⚠ HUMAN_REVIEW needed (max_review_rounds): not approved", "    - F1 bad", "duo resume run-1 --decision resume|revise|abort",
-      "[DONE] the review approved; no quality gates configured. Report: /r/report.md"]) {
+      "[DONE] the review approved; no quality gates configured. Report: /r/report.md",
+      "This run used: Claude 700k tok ($1.20), 2 calls · Codex 300k tok, 3 calls"]) {
       expect(text).toContain(s);
     }
     expect(text).not.toContain("thinking");

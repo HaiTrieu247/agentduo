@@ -1,7 +1,7 @@
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import type { PermissionDenial } from "../agents/types.js";
-import type { BudgetKey, HistoryEntry, HumanReview, Phase, Role } from "../events.js";
+import type { BudgetKey, HistoryEntry, HumanReview, Phase, Role, UsageByCli } from "../events.js";
 import type { Attachment } from "../inputs/attachment-types.js";
 import type { ClarificationEntry, ClarifiedPair } from "../clarification/clarification.js";
 import type { AgentRole, Backend, ProfileName } from "../config/config.js";
@@ -415,6 +415,8 @@ export interface RunState {
   profile?: RunProfile;
   /** Agent calls, tokens and cost by role; absent in older runs (only the totals). */
   usageByRole?: Partial<Record<Role, RoleUsage>>;
+  /** Agent calls, tokens and cost by CLI; absent in older runs (a run resumed since counts its calls from then on). */
+  usageByAgent?: UsageByCli;
   /** The plan critiques' issues, by identity across critiques; absent in older runs and before the first critique. */
   planIssues?: TrackedFinding[];
   /** Each critique that sent the plan back, oldest first (at most MAX_CYCLES); absent: none. */

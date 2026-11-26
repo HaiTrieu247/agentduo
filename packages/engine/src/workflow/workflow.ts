@@ -6,6 +6,7 @@ import type { PermissionDenial } from "../agents/types.js";
 import type { Attachment } from "../inputs/attachment-types.js";
 import { attachmentFile } from "../inputs/attachments.js";
 import type { ClarificationDecider, Decider, DuoEvent, EventBus, HistoryEntry, HumanReview, Message, Party, PermissionDecider, Phase, Role } from "../events.js";
+import { addCliUsage, hasUsage } from "../cli-usage.js";
 import { budgetView, costLeft, ensureBudget, exhaustedMessage, newWarnings, raiseReached, reachedLimits, usageOf } from "./budget.js";
 import type { AgentRole, Backend, ConfigData } from "../config/config.js";
 import {
@@ -383,6 +384,9 @@ export class Workflow {
     this.save();
     const reportPath = await this.writeReport();
     this.emit({ type: "run.finished", runId: this.state.taskId, phase, reportPath, exitCode, ...(phase === "DONE" ? { summary: this.doneSummary() } : {}) });
+    // What the run used by CLI, read at the moment it is shown (a change of the setting reaches a running run).
+    const used = this.state.usageByAgent;
+    if (this.o.cfg.display?.usage_summary && used && hasUsage(used)) this.emit({ type: "usage.summary", of: "run", id: this.state.taskId, usage: used });
     return exitCode;
   }
 
@@ -512,7 +516,7 @@ export class Workflow {
     this.o.store.appendEvent({ type: "step", ...entry });
     this.emit({
       type: "step.completed", entry, durationSec: (Date.now() - this.phaseStartedAt) / 1000,
-      costUsd: usage?.costUsd ?? undefined, tokens: usage?.tokens ?? undefined,
+      costUsd: usage?.costUsd ?? undefined, tokens: usage?.tokens ?? undefined, ...(usage ? { backend: usage.backend } : {}),
     });
   }
 
@@ -587,6 +591,7 @@ export class Workflow {
       ...st.usageByRole,
       [role]: { calls: by.calls + r.calls, tokens: by.tokens + (r.tokens ?? 0), costUsd: Math.round((by.costUsd + (r.costUsd ?? 0)) * 10000) / 10000, unpricedCalls: by.unpricedCalls + r.unpricedCalls },
     };
+    st.usageByAgent = addCliUsage(st.usageByAgent, r.backend, { calls: r.calls, tokens: r.tokens ?? 0, costUsd: r.costUsd ?? 0, unpricedCalls: r.unpricedCalls });
     if (r.costUsd) st.costUsd = Math.round((st.costUsd + r.costUsd) * 10000) / 10000;
     if (r.tokens) st.tokens += r.tokens;
     st.agentCalls = (st.agentCalls ?? 0) + r.calls;

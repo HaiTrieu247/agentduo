@@ -9,18 +9,18 @@
 .settings-side { display: flex; flex-direction: column; min-height: 0; min-width: 0; overflow: auto; padding: 0 var(--space-3) var(--space-3); background: var(--bg-side); border-right: 1px solid var(--line-side); }
 .settings-drag { flex: none; height: var(--space-4); -webkit-app-region: drag; }
 body.platform-darwin .settings-drag { height: 44px; }
-.settings-title { margin: 2px var(--space-2) var(--space-4); font-size: var(--text-2xl); font-weight: var(--weight-strong); letter-spacing: -0.2px; }
+.settings-title { margin: 2px var(--space-2) var(--space-4); font-size: var(--text-xl); font-weight: var(--weight-medium); letter-spacing: -0.01em; }
 .settings-nav { display: flex; flex-direction: column; gap: 2px; }
 .settings-tab { text-align: left; min-height: var(--control-lg); padding: var(--space-1) var(--space-3); border: 0; border-radius: var(--r-md); background: none; color: var(--fg-muted); font: inherit; cursor: pointer; overflow-wrap: anywhere; transition: background-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease); }
 .settings-tab:hover { background: var(--hover-bg); color: var(--fg); }
-.settings-tab.active { background: var(--select-bg); color: var(--fg); font-weight: var(--weight-medium); }
+.settings-tab.active { background: var(--select-bg); color: var(--fg); }
 .settings-tab:focus-visible { outline-offset: -2px; }
 .settings-pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
-.settings-head { flex: none; display: flex; align-items: center; gap: var(--space-2); height: var(--topbar-h); padding: 0 var(--space-4); border-bottom: 1px solid var(--line); -webkit-app-region: drag; }
+.settings-head { flex: none; display: flex; align-items: center; gap: var(--space-2); height: var(--topbar-h); padding: 0 var(--space-4); -webkit-app-region: drag; }
 .settings-head button { -webkit-app-region: no-drag; }
 .settings-body { flex: 1 1 auto; min-height: 0; min-width: 0; overflow: auto; padding: var(--space-5) var(--space-6) var(--space-6); }
 .settings-page { max-width: 760px; min-width: 0; margin: 0 auto 0 0; overflow-wrap: anywhere; }
-.page-title { margin: 0 0 var(--space-2); font-size: var(--text-xl); font-weight: var(--weight-strong); }
+.page-title { margin: 0 0 var(--space-2); font-size: var(--text-xl); font-weight: var(--weight-medium); letter-spacing: -0.01em; }
 .settings-page > p.muted:first-of-type { margin-top: 0; }
 .settings-body h3 { margin: var(--space-5) 0 var(--space-2); font-size: var(--text-md); font-weight: var(--weight-strong); }
 .about-head { display: flex; align-items: center; gap: var(--space-4); margin: var(--space-3) 0; }
@@ -30,7 +30,7 @@ body.platform-darwin .settings-drag { height: 44px; }
 .about-facts { margin: var(--space-2) 0; }
 
 /* Rows of settings in a card: what it is on the left, its control on the right. */
-.settings-card { border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--bg-elev); margin: var(--space-2) 0 var(--space-4); overflow-wrap: anywhere; }
+.settings-card { border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--bg-card); margin: var(--space-2) 0 var(--space-4); overflow-wrap: anywhere; }
 .setting-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 4px 20px; padding: var(--space-3) var(--space-4); }
 .setting-row + .setting-row { border-top: 1px solid var(--line); }
 .setting-row.bad { box-shadow: inset 3px 0 0 var(--err-c); background: var(--err-bg); }
@@ -54,12 +54,12 @@ code.setting-help { display: block; word-break: break-all; min-width: 0; }
 .model-picker select { min-width: 240px; max-width: 100%; }
 .model-picker input.text { width: 240px; max-width: 100%; }
 
-.scope-card { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); flex-wrap: wrap; padding: var(--space-3) var(--space-4); margin: var(--space-4) 0; border-radius: var(--r-lg); background: var(--bg-raised); }
+.scope-card { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); flex-wrap: wrap; padding: var(--space-3) var(--space-4); margin: var(--space-4) 0; border-radius: var(--r-lg); background: var(--bg-card); border: 1px solid var(--line); }
 .scope-text p { margin: 2px 0 0; }
 .config-tabs { display: flex; flex-wrap: wrap; gap: var(--space-1); margin-top: var(--space-4); border-bottom: 1px solid var(--line); }
 .config-tab { min-height: var(--control-lg); padding: var(--space-1) var(--space-3); border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: none; color: var(--fg-muted); font: inherit; cursor: pointer; margin-bottom: -1px; }
 .config-tab:hover { color: var(--fg); background: none; }
-.config-tab.active { color: var(--fg); border-bottom-color: var(--accent-c); font-weight: var(--weight-strong); }
+.config-tab.active { color: var(--fg); border-bottom-color: var(--accent-c); font-weight: var(--weight-medium); }
 .config-tab:focus-visible { outline-offset: -2px; }
 .group-lead { margin: var(--space-3) 0 var(--space-1); }
 details.advanced { margin-top: var(--space-4); }
@@ -71,7 +71,7 @@ details.advanced > summary { cursor: pointer; color: var(--fg-muted); }
 .options-editor { margin-top: var(--space-2); }
 .option-list { display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: var(--r-md); overflow: hidden; }
 .settings-card .option-list { border-width: 1px 0 0; border-radius: 0; margin: 0 calc(-1 * var(--space-4)); }
-.option-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: var(--space-3); padding: var(--space-2) var(--space-2) var(--space-2) var(--space-3); background: var(--bg-elev); }
+.option-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: var(--space-3); padding: var(--space-2) var(--space-2) var(--space-2) var(--space-3); background: transparent; }
 .option-row + .option-row { border-top: 1px solid var(--line); }
 .option-row.draft { grid-template-columns: minmax(0, 1fr) auto auto; background: var(--select-bg); }
 .option-text { display: flex; flex-direction: column; min-width: 0; }
@@ -83,18 +83,18 @@ details.advanced > summary { cursor: pointer; color: var(--fg-muted); }
 .flag-pair input[type="text"] { width: 140px; font-family: var(--font-mono); }
 .option-on { padding-right: var(--space-2); }
 .draft-actions { display: inline-flex; gap: var(--space-2); }
-.option-empty { margin: 0; padding: var(--space-3); color: var(--fg-muted); font-size: var(--text-sm); background: var(--bg-elev); }
+.option-empty { margin: 0; padding: var(--space-3); color: var(--fg-muted); font-size: var(--text-sm); background: transparent; }
 .option-add { position: relative; margin-top: var(--space-2); }
-.add-menu { position: absolute; z-index: 5; top: calc(100% + 4px); left: 0; min-width: min(300px, 100%); max-width: min(420px, 100%); max-height: min(460px, 70vh); overflow: auto; padding: 4px; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--bg-elev); box-shadow: var(--shadow); }
+.add-menu { position: absolute; z-index: 5; top: calc(100% + 4px); left: 0; min-width: min(300px, 100%); max-width: min(420px, 100%); max-height: min(460px, 70vh); overflow: auto; padding: 4px; border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--bg-elev); box-shadow: var(--shadow); }
 .add-menu.up { top: auto; bottom: calc(100% + 4px); }
-.add-item { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; width: 100%; padding: var(--space-2) var(--space-3); border: 0; border-radius: var(--r-sm); background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.add-item { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; width: 100%; padding: var(--space-2) var(--space-3); border: 0; border-radius: var(--r-md); background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .add-item:hover { background: var(--hover-bg); }
 .add-item:focus-visible { background: var(--select-bg); outline-offset: -2px; }
 .add-label { font-weight: var(--weight-medium); }
 .add-desc { color: var(--fg-muted); font-size: var(--text-sm); }
 .add-sep { height: 1px; margin: var(--space-1) var(--space-2); background: var(--line); }
 .cli-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr)); gap: var(--space-3); }
-.cli-card { min-width: 0; border: 1px solid var(--line); border-radius: var(--r-lg); padding: var(--space-3) var(--space-4); background: var(--bg-elev); }
+.cli-card { min-width: 0; border: 1px solid var(--line); border-radius: var(--r-lg); padding: var(--space-3) var(--space-4); background: var(--bg-card); }
 .cli-card .facts { margin: var(--space-2) 0; }
 .cli-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); min-width: 0; }
 .cli-name { display: inline-flex; align-items: center; gap: var(--space-2); flex: none; }
@@ -138,7 +138,7 @@ pre.diag { max-height: 40vh; max-width: 100%; overflow: auto; }
 .team-strip .grow { flex: 1; min-width: 0; }
 .team-strip ul { margin: var(--space-1) 0 0; padding-left: var(--space-4); color: var(--fg); }
 .team-strip .parallel { color: var(--fg); white-space: nowrap; }
-.team-list { border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--bg-elev); overflow: hidden; }
+.team-list { border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--bg-card); overflow: hidden; }
 .team-section + .team-section { border-top: 1px solid var(--line); }
 .team-section-title { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-3) var(--space-3) var(--space-1); color: var(--fg-muted); font-size: var(--text-sm); font-weight: var(--weight-medium); }
 .team-section-title .warn-text { color: var(--warn-c); }
@@ -231,3 +231,34 @@ pre.diag { max-height: 40vh; max-width: 100%; overflow: auto; }
 
 /* Settings → Team: saving for every project while this project's own team wins here, said before the save. */
 .team-page .warn-note { display: flex; align-items: center; gap: var(--space-2); margin: var(--space-2) 0 0; color: var(--warn-c); }
+
+/* Settings → Configuration → Research: the members list, one row per entry (its role and names on top, what the role
+   does under them, then its CLI, level, model, effort, how many and name as labelled fields that wrap), checked as it
+   is edited, and a save bar that sticks to the bottom of the page like Team's. */
+.rm-list { border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--bg-card); overflow: hidden; }
+.rm-row { display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-3) var(--space-4) var(--space-4); }
+.rm-row + .rm-row, .rm-list > .rm-add { border-top: 1px solid var(--line); }
+.rm-row.bad { box-shadow: inset 3px 0 0 var(--err-c); }
+.rm-head { display: flex; align-items: center; gap: var(--space-3); min-width: 0; }
+.rm-head .rm-role { flex: none; min-width: 120px; }
+.rm-names { flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--space-2); overflow-wrap: anywhere; }
+.rm-head .btn { flex: none; color: var(--fg-muted); }
+.rm-head .btn:hover { color: var(--fg); }
+.rm-duty { margin: 0; }
+/* One line of fields per row, in the same columns on every row; a narrow page wraps them. */
+.research-members { container-type: inline-size; }
+.rm-fields { display: grid; grid-template-columns: 7em 7em minmax(0, 1.2fr) minmax(0, 1.1fr) 5.5em minmax(0, 1fr); gap: var(--space-2) var(--space-3); align-items: end; }
+.rm-field { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; }
+.rm-field .form-label { white-space: nowrap; }
+.rm-field :is(select, input) { width: 100%; min-width: 0; }
+.rm-field input.w-num { width: 100%; }
+.rm-error { margin: 0; }
+.rm-add { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); padding: var(--space-3) var(--space-4); background: var(--bg-raised); }
+.rm-save { position: sticky; bottom: calc(-1 * var(--space-6)); z-index: 2; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin: var(--space-3) calc(-1 * var(--space-2)) 0; padding: var(--space-3) var(--space-2); border-top: 1px solid var(--line); background: var(--bg); }
+.rm-save .from { margin-right: auto; }
+.research-members .warn-note { display: flex; align-items: center; gap: var(--space-2); margin: var(--space-2) 0 0; color: var(--warn-c); }
+.research-members > .status-line { margin: var(--space-2) 0 0; }
+@container (max-width: 640px) {
+  .rm-fields { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); }
+  .rm-none { display: none; }
+}

@@ -4,7 +4,8 @@
 import type { TimelineItem } from "@agentduo/host/viewState";
 import { duration, jobSeconds } from "@agentduo/engine/research/jobs";
 import type { ResearchJobRecord } from "@agentduo/engine/research/model";
-import { formatClock, formatCost, formatTokens } from "@agentduo/engine/format";
+import { formatClock } from "@agentduo/engine/format";
+import { cliTokensText } from "@agentduo/engine/cli-usage";
 
 export type JobItem = Extract<TimelineItem, { kind: "job" }>;
 
@@ -25,8 +26,9 @@ export function jobStateText(job: ResearchJobRecord): string {
   return job.attempt > 1 ? `${tone} (after ${job.attempt} attempts)` : tone;
 }
 
+/** Its tokens (and cost), named by its CLI: "Codex 2k tok", "Claude 3k tok ($0.04)". */
 const usage = (job: ResearchJobRecord, tokens: number | null): string =>
-  [formatCost(job.costUsd), formatTokens(job.state === "running" ? tokens ?? job.tokens : job.tokens)].filter(Boolean).join(" · ");
+  cliTokensText(job.cli, job.costUsd, job.state === "running" ? tokens ?? job.tokens : job.tokens);
 
 /** What the folded row says after the member and the title: its state, how long, and what came of it (or why it failed). */
 export function jobMeta(item: JobItem, now: number): string {

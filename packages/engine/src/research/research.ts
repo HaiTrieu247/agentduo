@@ -16,6 +16,7 @@ import { Interrupted, JobLoop } from "../crew/loop.js";
 import { callMember, type CrewHost } from "../crew/member-call.js";
 import { digest, type SessionPrompt } from "../crew/parts.js";
 import type { Activity, ClarificationDecider, EventBus, PermissionDecider } from "../events.js";
+import { hasUsage, stretchOf } from "../cli-usage.js";
 import type { Attachment } from "../inputs/attachment-types.js";
 import { AttachmentStore, attachmentFile } from "../inputs/attachments.js";
 import { packageVersion } from "../paths.js";
@@ -354,8 +355,13 @@ export class ResearchRun {
 
   private finish(outcome: ResearchOutcome): ResearchOutcome {
     if (outcome === "aborted") this.setPhase("ABORTED");
+    // What it used since it last stopped (a phase ends at its gate); the mark moves on whether or not the summary is shown.
+    const used = this.state.usage.byCli ?? {};
+    const stretch = stretchOf(used, this.state.usageMark);
+    this.state.usageMark = structuredClone(used);
     this.save();
     this.o.bus.emit({ type: "research.finished", runId: this.id, phase: this.state.phase, outcome, summary: this.state.summary, dossier: this.state.written?.dir ?? null });
+    if (this.o.cfg.display?.usage_summary && hasUsage(stretch.usage)) this.o.bus.emit({ type: "usage.summary", of: "research", id: this.id, ...stretch });
     this.loop.reset();
     return outcome;
   }

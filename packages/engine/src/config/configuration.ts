@@ -8,6 +8,8 @@ import { isDeepStrictEqual } from "node:util";
 import YAML from "yaml";
 import { configErrors, ConfigError, configFromLayers, defaultConfig, userConfigPath, type ConfigData } from "./config.js";
 import type { TeamRole } from "../team/config.js";
+import type { ResearchMemberEntry } from "../research/config.js";
+import type { TeamConfig } from "../team/config.js";
 import { expandHome } from "../system/environment.js";
 import {
   checkSettingValue, configDocument, configText, removeKeys, SETTING_KEYS, settingKey, settings, valueAt, type SettingChange, type SettingKey, type SettingKind,
@@ -348,6 +350,61 @@ export function resetTeam(o: ConfigurationOptions, scope: "global" | "project"):
   guard(o, scope, doc);
   atomicWrite(file, configText(doc));
   return readConfiguration(o);
+}
+
+/**
+ * What Settings → Research edits: who plays each research role (`research.members`, a list the merge takes whole from
+ * the project's file, else the user config, else agentduo's), with the levels a member with no model or effort of its
+ * own runs at (`team.levels`).
+ */
+export interface ResearchInfo {
+  members: ResearchMemberEntry[];
+  /** The file the members come from; null: agentduo's own. */
+  membersFrom: "project" | "global" | null;
+  /** Which files have a `research.members` of their own (what Reset removes). */
+  saved: { global: boolean; project: boolean };
+  levels: TeamConfig["levels"];
+}
+
+const hasResearchMembers = (l: Layer): boolean =>
+  !l.info.error && isPlainObject(l.raw.research) && l.raw.research.members !== null && l.raw.research.members !== undefined;
+
+/** The research members new runs get, where they come from, and the levels they run at. */
+export function readResearch(o: ConfigurationOptions): ResearchInfo {
+  const { layers, cfg } = load(o);
+  const with_ = layers.filter(hasResearchMembers);
+  return {
+    members: structuredClone(cfg.research.members),
+    membersFrom: with_.at(-1)?.info.scope ?? null,
+    saved: { global: with_.some((l) => l.info.scope === "global"), project: with_.some((l) => l.info.scope === "project") },
+    levels: structuredClone(cfg.team.levels),
+  };
+}
+
+/**
+ * Writes `research.members` whole into the user config or the workspace's file, keeping the file's comments. Refused,
+ * and nothing written, when the configuration would have a problem it did not have (one advisor and one PI, a scout and
+ * a critic, known levels, efforts the CLI takes). Research runs started after it use it; one going or resumed keeps its own.
+ */
+export function updateResearchMembers(o: ConfigurationOptions, scope: "global" | "project", members: ResearchMemberEntry[]): ResearchInfo {
+  const file = fileFor(o, scope);
+  const doc = documentOf(file);
+  doc.setIn(["research", "members"], structuredClone(members));
+  guard(o, scope, doc);
+  atomicWrite(file, configText(doc));
+  return readResearch(o);
+}
+
+/** Removes `research.members` from that file: the other file's (or agentduo's) members hold again. */
+export function resetResearchMembers(o: ConfigurationOptions, scope: "global" | "project"): ResearchInfo {
+  const file = fileFor(o, scope);
+  if (!existsSync(file)) return readResearch(o);
+  const doc = documentOf(file);
+  if (!doc.hasIn(["research", "members"])) return readResearch(o);
+  removeKeys(doc, [["research", "members"]]);
+  guard(o, scope, doc);
+  atomicWrite(file, configText(doc));
+  return readResearch(o);
 }
 
 /**

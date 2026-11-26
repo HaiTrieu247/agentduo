@@ -430,17 +430,17 @@ describe("the palette", () => {
     expect([...dark].filter((n) => !light.has(n)), "only in dark").toEqual([]);
   });
 
-  it("follows the reference: a near-#191919 dark chat on a warm dark sidebar, a white light chat on a warm grey sidebar", () => {
+  it("follows the reference: a near-#191919 dark chat beside a neutral dark sidebar, a white light chat beside a light grey one", () => {
     const dark = themeScope(css, "dark");
     const light = themeScope(css, "light");
     const [r, g, b] = parseColor(dark.get("--bg"));
     for (const c of [r, g, b]) expect(Math.abs(c - 0x19)).toBeLessThanOrEqual(12);
     const [sr, , sb] = parseColor(dark.get("--bg-side"));
     expect(luminance(parseColor(dark.get("--bg-side"))), "the dark sidebar differs from the chat").not.toBe(luminance([r, g, b, 1]));
-    expect(sr, "the dark sidebar is warm (red ≥ blue)").toBeGreaterThanOrEqual(sb);
+    expect(sr, "the dark sidebar is neutral, never cool (red ≥ blue)").toBeGreaterThanOrEqual(sb);
     expect(parseColor(light.get("--bg")).slice(0, 3)).toEqual([255, 255, 255]);
     const [lr, , lb] = parseColor(light.get("--bg-side"));
-    expect(lr, "the light sidebar is warm (red ≥ blue)").toBeGreaterThanOrEqual(lb);
+    expect(lr, "the light sidebar is neutral, never cool (red ≥ blue)").toBeGreaterThanOrEqual(lb);
     expect(luminance(parseColor(light.get("--bg-side")))).toBeLessThan(1);
   });
 

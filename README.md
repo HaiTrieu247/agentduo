@@ -9,18 +9,18 @@ agentduo adds no rules of its own: permissions, sandboxes and conventions come f
 Website: [agentduo.netlify.app](https://agentduo.netlify.app/) · Tiếng Việt: [docs/README.vi.md](docs/README.vi.md)
 
 ```text
-● PLAN r1  Codex (planner)                                      32s · 33k tok
+● PLAN r1  Codex (planner)                                32s · Codex 33k tok
   │ exec  rg --files ✓
   └ Codex → Claude  Plan v1 "Add subtraction" · 3 steps · 6 criteria · 1 risks
 
-● PLAN_REVIEW r1  Claude (plan critic)                          48s · $0.17
+● PLAN_REVIEW r1  Claude (plan critic)          48s · Claude 21k tok ($0.17)
   │ Read  src/calc.ts ✓
   └ Claude → Codex  approved · 2 suggestion(s)
 ──────────────────────────────────────────────────────────────────────────────
  PLAN ✓ › CRITIQUE ✓ › FINALIZE ✓ › IMPLEMENT ● r1 › VERIFY › REVIEW    plan 1/4 · impl 1/5
  ⠋ Claude (implementer) · 0:21
    │ Edit  src/calc.ts  +4 −0 ✓
- $0.33 · 67k tok                  [v] details  [q] stop after this step  [ctrl-c] stop now
+ Claude 34k tok ($0.33) · Codex 33k tok   [v] details  [q] stop after this step  [ctrl-c] stop now
 ```
 
 ## How it works
@@ -489,8 +489,12 @@ While it works the advisor answers you, `/research status` shows where it stands
 The team is `research:` in config.yaml (members on `team.levels`; `max_parallel`; `limits`: `max_topics`, `max_ideas`,
 `shortlist`, `max_idea_rounds`, `max_plan_rounds`, `max_duels`, and for phases 2 and 3 `max_contract_rounds`,
 `max_fix_rounds`, `max_parallel_runs`, `max_compute_hours`, `max_paper_rounds`; `sources`). The desktop app's Settings → Configuration →
-Research sets all of it but the members, for every project, this project or until the app closes; a change reaches the
-research runs started after it (a run that is going or resumed keeps its own). Each role's identity is
+Research sets all of it, for every project, this project or until the app closes; a change reaches the research runs
+started after it (a run that is going or resumed keeps its own). Its **Members** list edits who plays each role, one row
+each: the role, the CLI, the level, the model and effort (its own, else its level's), how many (scouts, critics,
+engineers) and a name of its own. The list is checked as you edit it (one advisor and one PI, at least a scout and a
+critic, efforts the CLI takes) and saved whole, for every project or this project, with Save; Reset takes it out of
+that file again. Each role's identity is
 `.agentduo/research/roles/<role>/IDENTITY.md` (else the user config's `research/roles/…`, else agentduo's). Research runs
 live in `<runs>/research/<id>/` and need no git repository. The design is in
 [docs/superpowers/specs/2026-11-20-agentduo-research-design.md](docs/superpowers/specs/2026-11-20-agentduo-research-design.md),
@@ -777,6 +781,7 @@ Settings are merged in this order, later sources winning: built-in defaults, the
 agents: { planner: codex, plan_reviewer: claude, implementer: claude, code_reviewer: codex }
 pipeline: { profile: standard }   # lightweight | standard | thorough: the profile new runs start with
 clarification: { enabled: true }   # agents may ask you questions with choices; independent of claude.permission_prompts
+display: { usage_summary: false }  # true: a line of what each CLI used when a run, a /discuss or a team or research stretch ends
 limits: { max_planning_rounds: 4, max_review_rounds: 5, max_discussion_rounds: 3, agent_timeout_sec: 1800, agent_idle_timeout_sec: 900 }
 gates:                       # optional
   - name: tests
@@ -787,6 +792,14 @@ claude: { model: null, max_budget_usd: null, permission_prompts: ask, args: [], 
 ```
 
 `agent_idle_timeout_sec` stops an agent that prints nothing for that long; set it to 0 to turn the check off.
+
+Every line that shows tokens names the CLI that spent them: a step's `Codex 33k tok` or `Claude 21k tok ($0.17)`, and
+each total (the progress line, a discussion, the composer's session, a research job, `/status`) split as
+`Claude 700k tok ($1.20) · Codex 300k tok`. Codex reports no cost, so its part has none. With
+`display.usage_summary: true` (Settings → General → Token usage, saved for all projects), a pipeline run that finishes
+or stops, a `/discuss` that ends, and a team or research run that stops add one line of what each CLI used, with its
+calls: `This run used: Claude 700k tok ($1.20), 14 calls · Codex 300k tok, 9 calls`. A team or research run says what
+that stretch used, and the run's whole so far once an earlier stretch counted.
 
 ### A model and effort per step
 

@@ -4,6 +4,7 @@ import { describeGates } from "../quality/gates.js";
 import type { Approval, Critique, Finding, Issue, Plan, Review } from "./outputs.js";
 import { criteria } from "../quality/scope.js";
 import type { Phase, Role } from "../events.js";
+import { cliUsageText, hasUsage } from "../cli-usage.js";
 import type { ProfileName } from "../config/config.js";
 import { profileChangeLines, profileText } from "./profiles.js";
 import type { PlanCycle, ProfileChange, RejectedAnswers, ReviewCycle, RoleUsage, RunState, TrackedFinding, Verification } from "./state.js";
@@ -194,6 +195,7 @@ export function metricsLines(st: RunState): string[] {
     `profile: ${profileText(st.profile)}`,
     ...profileChangeLines(st.profile).map((l) => `escalated: ${l}`),
     `agent calls: ${m.agentCalls}${roles.length ? ` (${roles.join("; ")})` : ""}`,
+    ...(hasUsage(st.usageByAgent) ? [`by CLI: ${cliUsageText(st.usageByAgent, { calls: true })}`] : []),
     `steps: ${s.plans} plan(s), ${s.critiques} critique(s), ${s.signOffs} sign-off(s), ${s.implementations} implementation(s), ${s.reviews} review(s), ` +
       `${s.gateRuns} gate run(s); planning rounds ${m.planningRounds}, implementation rounds ${m.implementationRounds}; ${m.decisions} decision(s) asked of you`,
     `outcome: ${m.outcome}${m.verification ? ` (${m.verification})` : ""}; required gates: ${m.requiredGates.split("_").join(" ")}; review: ${m.review}; ` +

@@ -390,6 +390,13 @@ limits:
 - Run giữ ngân sách lúc nó bắt đầu, giống giới hạn vòng. Run bắt đầu khi chưa có ngân sách sẽ lấy ngân sách từ config
   của lần chạy kế tiếp (`duo resume --reload-config`).
 
+**Token theo từng CLI.** Mọi dòng có token đều ghi rõ CLI nào dùng: một bước là `Codex 33k tok` hay
+`Claude 21k tok ($0.17)`, còn mọi tổng (dòng tiến độ, một `/discuss`, phiên của ô soạn tin, một job research, `/status`)
+tách thành `Claude 700k tok ($1.20) · Codex 300k tok`. Codex không báo chi phí nên phần của nó không có. Bật
+`display.usage_summary: true` (Settings → General → Token usage, lưu cho mọi dự án) thì khi một run pipeline xong
+hoặc dừng, một `/discuss` kết thúc, hay một run team hoặc research dừng, sẽ có thêm một dòng thống kê mỗi CLI đã dùng bao
+nhiêu, kèm số lần gọi. Run team và research ghi phần của chặng vừa chạy, và tổng của cả run khi đã có chặng trước.
+
 ## Exit code
 
 | Code | Ý nghĩa |

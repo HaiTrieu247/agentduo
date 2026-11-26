@@ -1,5 +1,6 @@
 import { Box, Text } from "ink";
 import { IMPL_PHASES, PIPELINE, SPINNER, budgetText, discussionDoing, formatClock, partyLabel, roleLabel, usageText } from "@agentduo/engine/format";
+import { cliTokensText, cliUsageText, withLive } from "@agentduo/engine/cli-usage";
 import { ActivityLine, Speaker } from "./StepBlock.js";
 import type { ViewState } from "./store.js";
 
@@ -8,7 +9,7 @@ export function TurnFooter({ view, now, frame }: { view: ViewState; now: number;
   const turn = view.turn;
   if (!turn) return null;
   const spinner = SPINNER[frame % SPINNER.length]!;
-  const usage = usageText(view.live.costUsd || undefined, view.live.tokens || undefined);
+  const usage = cliTokensText(turn.backend, view.live.costUsd, view.live.tokens);
   return (
     <Box flexDirection="column" borderStyle="single" borderLeft={false} borderRight={false} borderBottom={false} borderDimColor>
       <Box>
@@ -89,7 +90,8 @@ export function TeamFooter({ view, now, frame }: { view: ViewState; now: number;
 export function LiveFooter({ view, now, frame, interactive }: { view: ViewState; now: number; frame: number; interactive: boolean }) {
   const cur = view.current;
   const spinner = SPINNER[frame % SPINNER.length]!;
-  const total = usageText(view.totals.costUsd + view.live.costUsd || undefined, view.totals.tokens + view.live.tokens || undefined);
+  // Each CLI's share, never one sum: "Claude 700k tok ($1.20) · Codex 300k tok".
+  const total = cliUsageText(withLive(view.totalsBy, view.liveBy));
   const hints = view.stopping ? "stopping after this step…" : interactive ? "[v] details  [q] stop after this step  [ctrl-c] stop now" : "";
   return (
     <Box flexDirection="column" borderStyle="single" borderLeft={false} borderRight={false} borderBottom={false} borderDimColor>

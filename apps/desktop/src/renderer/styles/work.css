@@ -5,11 +5,11 @@
 /* ------------------------------------------------------------------ inspector */
 .inspector { width: var(--inspector-w); display: flex; flex-direction: column; min-height: 0; border-left: 1px solid var(--line-side); background: var(--bg-side); }
 body.narrow .inspector { position: fixed; right: 0; top: 0; bottom: 0; z-index: 20; box-shadow: var(--shadow); max-width: 92vw; }
-/* As high as the title bar beside it, so the two lines meet. */
-.inspector-head { display: flex; align-items: center; gap: var(--space-1); height: var(--topbar-h); padding: 0 var(--space-2); border-bottom: 1px solid var(--line); }
+/* As high as the title bar beside it, and like it with no line under it: the tabs sit on the panel's own surface. */
+.inspector-head { display: flex; align-items: center; gap: var(--space-1); height: var(--topbar-h); padding: 0 var(--space-2); }
 .tabs { display: flex; gap: 2px; min-width: 0; overflow-x: auto; }
 .tab {
-  height: var(--control-md); padding: 0 var(--space-3); border: 0; border-radius: var(--r-sm);
+  height: var(--control-md); padding: 0 var(--space-3); border: 0; border-radius: var(--r-md);
   background: none; color: var(--fg-muted); font: inherit; white-space: nowrap; cursor: pointer;
   transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
@@ -36,7 +36,7 @@ body.narrow .inspector { position: fixed; right: 0; top: 0; bottom: 0; z-index: 
 /* A file's text before and after (Changes, a file with no line diff): its own scrolling block, in mono. */
 .doc {
   margin: 0; padding: var(--space-3); max-height: 60vh; overflow: auto;
-  background: var(--bg-elev); border: 1px solid var(--line); border-radius: var(--r-md);
+  background: var(--bg-card); border: 1px solid var(--line); border-radius: var(--r-lg);
   font-family: var(--font-mono); font-size: var(--text-sm); line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere;
 }
 
@@ -44,7 +44,7 @@ body.narrow .inspector { position: fixed; right: 0; top: 0; bottom: 0; z-index: 
 .change-list { list-style: none; margin: var(--space-1) 0; padding: 0 var(--space-2); }
 .change {
   display: flex; align-items: center; gap: var(--space-2); width: 100%; min-height: var(--control-md); padding: 0 var(--space-2);
-  border: 0; border-radius: var(--r-sm); background: none; color: inherit; font: inherit; text-align: left; cursor: pointer;
+  border: 0; border-radius: var(--r-md); background: none; color: inherit; font: inherit; text-align: left; cursor: pointer;
 }
 .change:hover { background: var(--hover-bg); }
 .change.active { background: var(--select-bg); }
@@ -77,7 +77,7 @@ tr.d-del { background: var(--del-bg); }
 
 /* ------------------------------------------------------------------ the running team, in the chat */
 /* The team's card above the composer: its phase, who works on what, and the board, each task with its state's word. */
-body.agentduo-desktop .team-card { gap: var(--space-2); border-color: var(--line-strong); }
+body.agentduo-desktop .team-card { gap: var(--space-2); border-color: var(--line); }
 body.agentduo-desktop .team-head { gap: var(--space-2); }
 body.agentduo-desktop .team-phase {
   padding: 0 var(--space-2); border-radius: var(--r-pill); background: var(--select-bg);
@@ -93,7 +93,7 @@ body.agentduo-desktop .team-board .task-merged { opacity: 0.75; }
 body.agentduo-desktop .team-board .task-escalated, body.agentduo-desktop .team-board .task-triage { color: var(--warn-c); }
 /* The PM's words, and the documents it shows (brief, plan, acceptance). */
 body.agentduo-desktop .pm-head { display: flex; align-items: center; gap: var(--space-1); margin-bottom: var(--space-1); font-size: var(--text-sm); color: var(--fg-muted); font-weight: var(--weight-medium); }
-body.agentduo-desktop .team-doc { padding: var(--space-2) var(--space-3); border-color: var(--line); border-radius: var(--r-md); background: var(--bg-elev); }
+body.agentduo-desktop .team-doc { padding: var(--space-2) var(--space-3); border-color: var(--line); border-radius: var(--r-lg); background: var(--bg-card); }
 body.agentduo-desktop .team-doc .text { max-height: 50vh; overflow: auto; font-size: var(--text-sm); line-height: 1.5; }
 
 @media (prefers-reduced-motion: reduce) {

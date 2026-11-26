@@ -348,8 +348,12 @@ A member is as a team's (`count`, `model`, `effort`, `args`). Identities are who
 `.agentduo/research/roles/<role>/IDENTITY.md`, else the user config's, else `research/defaults.ts`. The run keeps the
 configuration and identities it started with (its `config.json`, also on resume), so every `research.*` key is
 `next-run`, a member's model, effort and args included. The desktop's Settings → Configuration → Research sets
-`max_parallel`, the limits and the sources (`SETTING_KEYS`; the shortlist's field stops at 5); `research.members` is
-edited in the file.
+`max_parallel`, the limits and the sources (`SETTING_KEYS`; the shortlist's field stops at 5), and its **Members**
+list edits `research.members` (added 2026-11-26): one row per entry (role, CLI, level, model and effort, the level's
+when the row has none, `count` for scouts, critics and engineers, a name of its own), checked as it is edited with
+`researchConfigErrors`, and saved whole into the user config or the project's file through main (`research.read`,
+`research.save`, `research.reset`; `updateResearchMembers` refuses a list research could not start with, and main then
+calls `syncConfiguration`, as for the team). The page's scope says where; a session holds no list of its own.
 
 ## Failures
 
@@ -451,7 +455,7 @@ is resolved like a scout's.
 ## Not in phase 1
 
 Experiments (phase 2: a ledger of runs, long resumable jobs, an evaluator run from the frozen plan's tree). Writing a
-paper (phase 3). Groups, roles of the user's own, RULES.md, worktrees. An editor of `research.members` on the desktop.
+paper (phase 3). Groups, roles of the user's own, RULES.md, worktrees.
 A `.bib` export. A memory of findings across runs. Searches run by agentduo itself.
 
 ## Tests

@@ -15,6 +15,7 @@ import { Approvals } from "../crew/approvals.js";
 import { Interrupted, JobLoop } from "../crew/loop.js";
 import { callMember, type CrewHost } from "../crew/member-call.js";
 import type { ClarificationDecider, EventBus, PermissionDecider } from "../events.js";
+import { hasUsage, stretchOf } from "../cli-usage.js";
 import type { Git } from "../git/git.js";
 import { prepareRunGit, RunGitError } from "../git/run-git.js";
 import type { Attachment } from "../inputs/attachment-types.js";
@@ -346,9 +347,14 @@ export class TeamRun {
 
   private async finish(outcome: TeamOutcome): Promise<TeamOutcome> {
     if (outcome === "aborted") this.setPhase("ABORTED");
+    // What it used since it last stopped; the mark moves on whether or not the summary is shown.
+    const used = this.state.usage.byCli ?? {};
+    const stretch = stretchOf(used, this.state.usageMark);
+    this.state.usageMark = structuredClone(used);
     this.save();
     if ((outcome === "done" || outcome === "aborted") && this.tg) await this.tg.remove().catch(() => undefined);
     this.o.bus.emit({ type: "team.finished", runId: this.id, phase: this.state.phase, outcome, summary: this.state.summary });
+    if (this.o.cfg.display?.usage_summary && hasUsage(stretch.usage)) this.o.bus.emit({ type: "usage.summary", of: "team", id: this.id, ...stretch });
     // A later run in this process starts with a fresh signal.
     this.loop.reset();
     return outcome;

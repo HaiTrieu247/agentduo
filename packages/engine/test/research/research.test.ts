@@ -61,9 +61,10 @@ const recorded = (async (input: string | URL | Request) => {
   return new Response("not recorded", { status: 503 });
 }) as typeof fetch;
 
-function researchRun(o: { decider?: ClarificationDecider; request?: string; parallel?: number; latexmk?: boolean } = {}) {
+function researchRun(o: { decider?: ClarificationDecider; request?: string; parallel?: number; latexmk?: boolean; summary?: boolean } = {}) {
   const cfg = testConfig(fake, { gates: [] });
   cfg.research.max_parallel = o.parallel ?? 1;
+  if (o.summary) cfg.display.usage_summary = true;
   return ResearchRun.create({
     runsDir: join(workspace, ".agentduo", "runs"), request: o.request ?? "What is known about position bias in LLM judges?", cfg, workspace, bus,
     decider: o.decider, env: { ...process.env, ...userDataEnv(join(t.path, "data")) }, fetch: recorded, sleep: async () => undefined, pollMs: 20,
@@ -714,6 +715,18 @@ describe("a research run: experiments and the paper", () => {
     expect(s.messages.at(-1)!.text).toMatch(/^The paper is written: \*\*Swapping twice halves position bias\*\*/);
     expect(s.messages.some((m) => m.from === "advisor" && m.text.startsWith("The experiments are done."))).toBe(true);
   }, 120_000);
+
+  it("with display.usage_summary on, ends a stretch with what each CLI used, and keeps its mark for the next", async () => {
+    fake.setScenario(plansStart());
+    const run = researchRun({ decider: decider({ Ideas: [{ option: [0] }] }), summary: true });
+    expect(await run.run()).toBe("done");
+    const finished = events.findIndex((e) => e.type === "research.finished");
+    const summary = events.slice(finished + 1).find((e) => e.type === "usage.summary");
+    // scout-1 on Claude, scout-2 on Codex: both are named.
+    expect(summary).toEqual({ type: "usage.summary", of: "research", id: run.id, usage: run.state.usage.byCli });
+    expect(Object.keys(run.state.usage.byCli!).sort()).toEqual(["claude", "codex"]);
+    expect(run.state.usageMark).toEqual(run.state.usage.byCli);
+  });
 
   it("stops at a gate when you say so, and /research continue asks it again", async () => {
     fake.setScenario(plansStart());

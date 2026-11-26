@@ -14,13 +14,16 @@ import { CLAUDE_MODELS } from "@agentduo/engine/chat/commands";
 import { addableOptions, argumentRows, argumentTokens } from "../src/renderer/argumentOptions.js";
 import {
   ABOUT_LINKS, aboutFacts, CHOICES, cliAccount, cliStateWord, CONFIG_GROUPS, editorKind, effortChoices, formatValue, groupOf, modelChoices, parseEditorValue, RESOLVER_NAMES,
-  resolversAfter, settingHelp, settingLabel, settingUnit, sourceText, stepRows,
+  globalSwitch, resolversAfter, settingHelp, settingLabel, settingUnit, sourceText, stepRows,
 } from "../src/renderer/settings.js";
 import { accountRefreshTitle, projectBusy } from "../src/renderer/sidebar.js";
 import { turnEnded, UsageStore } from "../src/renderer/usage.js";
 import type { AccountUsage } from "@agentduo/host/protocol";
 import { sidebarWidth, splitDragged, teamSplit } from "../src/renderer/resizer.js";
 import { nextPanels, roleProblem, roleUsers, withoutRole } from "../src/renderer/team-roles.js";
+import { researchNames, researchReadiness } from "../src/renderer/research-members.js";
+import { RESEARCH_DEFAULTS } from "@agentduo/engine/research/config";
+import { TEAM_DEFAULTS } from "@agentduo/engine/team/config";
 import { clampFontSize, resolveTheme } from "../src/renderer/theme.js";
 import { restartQuestion, updateAction, updateLine, updateNotice } from "../src/renderer/update.js";
 import { LINKS, type CliStatus, type ConversationItem } from "../src/shared/protocol.js";
@@ -52,7 +55,7 @@ describe("theme", () => {
   it("keeps the font size in range", () => {
     expect(clampFontSize(4)).toBe(11);
     expect(clampFontSize(40)).toBe(20);
-    expect(clampFontSize("x")).toBe(13);
+    expect(clampFontSize("x")).toBe(14);
   });
   it("keeps the sidebar between its limits, and leaves the chat room in a narrow window", () => {
     expect(sidebarWidth(300, 1400)).toBe(300);
@@ -87,9 +90,21 @@ describe("settings editors", () => {
     expect([groupOf("clarification.enabled"), settingLabel("clarification.enabled"), editorKind({ kind: "toggle" })]).toEqual(["agents", "Questions from the agents", "choice"]);
     expect([checkSettingValue(settingKey("clarification.enabled")!, false), checkSettingValue(settingKey("clarification.enabled")!, "off")])
       .toEqual([null, "clarification.enabled must be true or false"]);
+    // The usage summary: on General (no Configuration tab of its own), off unless turned on.
+    expect([groupOf("display.usage_summary"), settingLabel("display.usage_summary"), kinds["display.usage_summary"]]).toEqual(["general", "Usage summary", "choice"]);
+    expect(CONFIG_GROUPS.some((g) => g.id === "general" || g.cards.some((c) => c.keys.includes("display.usage_summary")))).toBe(false);
     expect(CHOICES.prompts).toEqual(["ask", "deny"]);
     // The pipeline profile: a choice of the values config validation allows, with the workflow's roles.
     expect([CHOICES.profile, editorKind({ kind: "profile" }), groupOf("pipeline.profile")]).toEqual([["lightweight", "standard", "thorough"], "choice", "agents"]);
+  });
+  it("shows a switch General saves for all projects as the user config says, and says where a project or the session wins", () => {
+    const layer = (value: unknown) => ({ value });
+    expect(globalSwitch({ global: null, project: null, session: null, defaultValue: false })).toEqual({ checked: false, note: null });
+    expect(globalSwitch({ global: layer(true), project: null, session: null, defaultValue: false })).toEqual({ checked: true, note: null });
+    expect(globalSwitch({ global: layer(true), project: layer(false), session: null, defaultValue: false }))
+      .toEqual({ checked: true, note: "This project's own config has it off, which wins there." });
+    expect(globalSwitch({ global: null, project: layer(false), session: layer(true), defaultValue: false }))
+      .toEqual({ checked: false, note: "Until the app closes, this project has it on (a chat setting)." });
   });
   it("turns what was typed into the value saved", () => {
     expect(parseEditorValue("list", "--a\n\n --b \n", false)).toEqual(["--a", "--b"]);
@@ -136,13 +151,36 @@ describe("settings editors", () => {
     expect(settingHelp("research.sources.openalex_key_env")).toMatch(/never saved/);
     expect(settingHelp("research.sources.openalex_key_env")).toMatch(/terminal/);
     expect(group.description).toMatch(/started after/);
-    expect(group.description).toMatch(/research\.members/);
+    // Who does it is edited here too: the members list sits at the top of the tab.
+    expect(group.description).toMatch(/Who does the research/);
+    expect(group.cards[0]).toEqual({ title: "Calls", keys: ["research.max_parallel"] });
     // Ticking a service adds it after the others, unticking takes it out, and the order the file had stays.
     expect(resolversAfter(["crossref", "arxiv"], "openalex", true)).toEqual(["crossref", "arxiv", "openalex"]);
     expect(resolversAfter(["crossref", "arxiv"], "crossref", false)).toEqual(["arxiv"]);
     expect(resolversAfter(["arxiv"], "arxiv", true)).toEqual(["arxiv"]);
     expect(resolversAfter([], "arxiv", false)).toEqual([]);
   });
+  it("names the research members as a run does, and says in words what stops research from starting", () => {
+    const levels = structuredClone(TEAM_DEFAULTS.levels);
+    expect(researchNames(RESEARCH_DEFAULTS.members)).toEqual([["advisor"], ["pi"], ["scout-1"], ["scout-2"], ["critic-1"], ["critic-2"], ["engineer-1"], ["engineer-2"]]);
+    expect(researchNames([{ role: "scout", level: "mid", cli: "claude", count: 2 }, { role: "scout", level: "mid", cli: "codex", name: "reader" }, { role: "scout", level: "mid", cli: "codex" }]))
+      .toEqual([["scout-1", "scout-2"], ["reader"], ["scout-3"]]);
+    expect(researchReadiness(RESEARCH_DEFAULTS.members, levels)).toEqual({ messages: [], rows: new Map() });
+    // No critic, two PIs, an effort Claude does not take and an unknown level: each said as what to do, the row's on its row.
+    const members = [
+      ...RESEARCH_DEFAULTS.members.filter((m) => m.role !== "critic"),
+      { role: "pi" as const, level: "senior", cli: "codex" as const, name: "pi-2" },
+      { role: "scout" as const, level: "staff", cli: "claude" as const, effort: "minimal" },
+    ];
+    const r = researchReadiness(members, levels);
+    expect(r.messages).toEqual(expect.arrayContaining([
+      "One PI only (now pi, pi-2): remove the others or make them another role.", "Add a Critic: research needs at least one.",
+      expect.stringMatching(/^scout-3: unknown level 'staff'/), expect.stringMatching(/^scout-3: effort must be one of low, medium, high, xhigh, max/),
+    ]));
+    expect([...r.rows.keys()]).toEqual([members.length - 1]);
+    expect(researchReadiness(members.filter((m) => m.role !== "advisor"), levels).messages).toContain("Add an Advisor: research needs one.");
+  });
+
   it("groups keys and shows values as words", () => {
     expect(groupOf("claude.model")).toBe("claude");
     // A step's model and effort sit with who plays the step; its raw options stay under the CLI's advanced ones.

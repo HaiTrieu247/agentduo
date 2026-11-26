@@ -42,6 +42,14 @@ describe("parseDesktopRequest", () => {
     expect(parseDesktopRequest({ method: "team.reset", projectId: null, scope: "project", team })).toEqual({ method: "team.reset", projectId: null, scope: "project" });
     expect(parseDesktopRequest({ method: "team.openIdentity", projectId: null, scope: "global", kind: "role", name: "frontend-dev" }))
       .toEqual({ method: "team.openIdentity", projectId: null, scope: "global", kind: "role", name: "frontend-dev" });
+    // Research members: each entry's own model and effort (null: the level's), and what the request has besides is dropped.
+    const members = [
+      { role: "advisor", level: "senior", cli: "codex", effort: "high" }, { role: "scout", level: "mid", cli: "claude", count: 2, model: "sonnet", effort: null },
+      { role: "critic", level: "senior", cli: "claude", name: "skeptic" },
+    ];
+    expect(parseDesktopRequest({ method: "research.read", projectId: null })).toEqual({ method: "research.read", projectId: null });
+    expect(parseDesktopRequest({ method: "research.save", projectId: null, scope: "project", members, path: "/etc" })).toEqual({ method: "research.save", projectId: null, scope: "project", members });
+    expect(parseDesktopRequest({ method: "research.reset", projectId: null, scope: "global", members })).toEqual({ method: "research.reset", projectId: null, scope: "global" });
   });
 
   it("refuses unknown methods, paths for ids, bad preferences and chat messages that mean nothing here", () => {
@@ -79,6 +87,14 @@ describe("parseDesktopRequest", () => {
       { method: "team.save", projectId: null, scope: "global", team: { members: [], roles: { "a/b": { kind: "worker" } }, levels: {}, max_parallel: 1 } },
       { method: "team.save", projectId: null, scope: "global", team: { members: [], roles: { dev: { kind: "worker", description: "x".repeat(301) } }, levels: {}, max_parallel: 1 } },
       { method: "team.save", projectId: null, scope: "global", team: { members: [], roles: { dev: { kind: "worker", description: 3 } }, levels: {}, max_parallel: 1 } },
+      { method: "research.save", projectId: null, scope: "global", members: [{ role: "dean", level: "senior", cli: "codex" }] },
+      { method: "research.save", projectId: null, scope: "global", members: [{ role: "pi", level: "../x", cli: "codex" }] },
+      { method: "research.save", projectId: null, scope: "global", members: [{ role: "pi", level: "senior", cli: "gemini" }] },
+      { method: "research.save", projectId: null, scope: "global", members: [{ role: "scout", level: "mid", cli: "claude", count: 99 }] },
+      { method: "research.save", projectId: null, scope: "session", members: [] },
+      { method: "research.save", projectId: null, scope: "global", members: "advisor" },
+      { method: "research.save", projectId: null, scope: "global", members: Array.from({ length: 51 }, () => ({ role: "scout", level: "mid", cli: "claude" })) },
+      { method: "research.reset", projectId: null, scope: "/" },
       "app.state",
       null,
     ];
@@ -238,6 +254,28 @@ describe("Dispatcher", () => {
     expect(await d.handle(good, { method: "team.identity.write", ...ref, text: "Use pnpm." })).toEqual({ ok: true, result: { source: "global", text: "Use pnpm." } });
     expect(await d.handle(good, { method: "team.identity.reset", ...ref })).toMatchObject({ ok: true, result: { source: "default" } });
     expect(await d.handle(good, { method: "team.identity.read", ...ref, name: "designer" })).toEqual({ ok: false, error: "the team has no role 'designer'" });
+  });
+
+  it("reads and saves the research members only when research can start, tells the workers, and resets them", async () => {
+    const synced: Array<[string, string | null]> = [];
+    const { d, projects } = dispatcher();
+    projects.syncConfiguration = async (scope, projectId) => void synced.push([scope, projectId]);
+    const read = (await d.handle(good, { method: "research.read", projectId: null })) as { ok: true; result: { members: Array<Record<string, unknown>>; membersFrom: string | null; levels: object } };
+    // Nothing saved: agentduo's own members, and the levels they run at.
+    expect(read.result).toMatchObject({ membersFrom: null, saved: { global: false, project: false }, levels: { senior: expect.any(Object) } });
+    const members = read.result.members.map((m) => (m.role === "pi" ? { ...m, model: "opus", effort: "max" } : m));
+    const saved = await d.handle(good, { method: "research.save", projectId: null, scope: "global", members });
+    expect(saved).toMatchObject({ ok: true, result: { membersFrom: "global", members: expect.arrayContaining([expect.objectContaining({ role: "pi", model: "opus", effort: "max" })]) } });
+    expect(readFileSync(join(dir, "config", "agentduo", "config.yaml"), "utf8")).toContain("effort: max");
+    expect(synced).toEqual([["global", null]]);
+    // Without a critic, research cannot start: nothing is written, no worker is told.
+    const refused = await d.handle(good, { method: "research.save", projectId: null, scope: "global", members: members.filter((m) => m.role !== "critic") });
+    expect(refused).toMatchObject({ ok: false, error: expect.stringContaining("at least one critic") });
+    expect(synced).toHaveLength(1);
+    expect(await d.handle(good, { method: "research.save", projectId: null, scope: "project", members })).toEqual({ ok: false, error: "with no project open, only the user config can be changed" });
+    expect(await d.handle(good, { method: "research.reset", projectId: null, scope: "global" })).toMatchObject({ ok: true, result: { membersFrom: null } });
+    expect(readFileSync(join(dir, "config", "agentduo", "config.yaml"), "utf8")).not.toContain("effort: max");
+    expect(synced).toEqual([["global", null], ["global", null]]);
   });
 
   it("checks for an update and restarts into one only when it is ready", async () => {

@@ -223,13 +223,14 @@ describe("Ink components", () => {
     const app = render(<App bus={bus} version="0.1.0" verbose={false} interactive={false} onStop={noop} onInterrupt={noop} onDecision={noop} views={() => []} readView={async () => null} />);
     bus.emit({ type: "run.started", runId: "r1", task: "t", repo: "/repo", runDir: "/d" });
     bus.emit(phase("PLAN", "planner", "codex"));
-    bus.emit({ type: "step.completed", entry: entry("PLAN", "plan created", "v1"), durationSec: 3 });
+    bus.emit({ type: "step.completed", entry: entry("PLAN", "plan created", "v1"), durationSec: 3, tokens: 1234, backend: "codex" });
     bus.emit(phase("IMPLEMENT", "implementer", "claude", 2));
     bus.emit(act("a", "Bash  npm test", "running"));
     bus.emit({ type: "agent.usage", agent: "claude", costUsd: 0.41 });
     await wait();
     const frame = app.lastFrame()!;
-    for (const text of ["PLAN ✓", "IMPLEMENT ● r2", "plan 1/4 · impl 2/5", "Claude (implementer)", "Bash  npm test", "$0.41"]) expect(frame).toContain(text);
+    // Each CLI's part named, Claude first, the running call's included.
+    for (const text of ["PLAN ✓", "IMPLEMENT ● r2", "plan 1/4 · impl 2/5", "Claude (implementer)", "Bash  npm test", "Claude $0.41 · Codex 1k tok"]) expect(frame).toContain(text);
     app.unmount();
   });
 

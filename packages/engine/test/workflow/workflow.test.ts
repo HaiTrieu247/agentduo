@@ -2211,6 +2211,33 @@ describe("Workflow: pipeline profiles", () => {
   });
 });
 
+describe("Workflow: usage by CLI", () => {
+  it("counts each CLI's calls apart, names the CLI of every step, and says nothing more by default", async () => {
+    expect(await start(happy())).toBe(0);
+    // Three Codex calls (1,234 tokens each, no cost reported) and two Claude calls ($0.01 each, no tokens).
+    expect(stateOf(h).usageByAgent).toEqual({
+      codex: { calls: 3, tokens: 3702, costUsd: 0, unpricedCalls: 3 },
+      claude: { calls: 2, tokens: 0, costUsd: 0.02, unpricedCalls: 0 },
+    });
+    const backends = h.events.flatMap((e) => (e.type === "step.completed" && e.backend ? [`${e.entry.phase} ${e.backend}`] : []));
+    expect(backends).toEqual(expect.arrayContaining(["PLAN codex", "IMPLEMENT claude", "CODE_REVIEW codex"]));
+    expect(h.events.some((e) => e.type === "usage.summary")).toBe(false);
+    expect(readRun("report.md")).toContain("by CLI: Claude $0.02, 2 calls · Codex 4k tok, 3 calls");
+  });
+
+  it("with display.usage_summary on, ends a run (done or stopped) with what it used by CLI", async () => {
+    expect(await start(happy(), { display: { usage_summary: true } })).toBe(0);
+    const finished = h.events.findIndex((e) => e.type === "run.finished");
+    expect(h.events.slice(finished + 1)).toContainEqual({ type: "usage.summary", of: "run", id: stateOf(h).taskId, usage: stateOf(h).usageByAgent });
+
+    h.events.length = 0;
+    expect(await start({ ...happy(), implementer: [{ output: impl("blocked", [], "API key needed") }] }, { display: { usage_summary: true } })).toBe(2);
+    const summaries = h.events.flatMap((e) => (e.type === "usage.summary" ? [e] : []));
+    expect(summaries).toHaveLength(1);
+    expect(summaries[0]!.usage.claude).toMatchObject({ calls: 2 });
+  });
+});
+
 describe("Workflow: the run's budget", () => {
   const budgetWarnings = () => stateOf(h).warnings.filter((w) => w.startsWith("budget:"));
   const decisionItems = () => messages().filter((m) => m.kind === "decision").map((m) => m.items);

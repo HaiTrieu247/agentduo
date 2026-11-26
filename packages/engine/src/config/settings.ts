@@ -277,6 +277,7 @@ export const SETTING_KEYS: SettingKey[] = [
   { key: "claude.permission_prompts", path: ["claude", "permission_prompts"], kind: "prompts", live: "next-call", removable: false },
   // Structured questions from the agents; independent of permission prompts (it never allows a tool).
   { key: "clarification.enabled", path: ["clarification", "enabled"], kind: "toggle", live: "next-call", removable: false },
+  { key: "display.usage_summary", path: ["display", "usage_summary"], kind: "toggle", live: "next-call", removable: false },
   // A run keeps the profile it started with: a change applies to the runs started after it.
   { key: "pipeline.profile", path: ["pipeline", "profile"], kind: "profile", live: "next-run", removable: false },
   ...AGENT_ROLES.map((role): SettingKey => ({ key: `agents.${role}`, path: ["agents", role], kind: "backend", live: "next-run", removable: false })),

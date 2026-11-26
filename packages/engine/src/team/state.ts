@@ -3,6 +3,7 @@
 // and its usage. Saved whole after every change in <runs>/teams/<id>/state.json.
 import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import type { UsageByCli } from "../events.js";
 import type { ClarificationEntry } from "../clarification/clarification.js";
 import type { Attachment } from "../inputs/attachment-types.js";
 import type { RunBudget, RunGit } from "../workflow/state.js";
@@ -248,6 +249,8 @@ export interface TeamUsage {
   /** Seconds of agent work (waiting for the user left out), for the budget's minutes. */
   workSec: number;
   byMember: Record<string, { calls: number; costUsd: number; tokens: number }>;
+  /** By CLI; absent in older runs (one resumed since counts its calls from then on). */
+  byCli?: UsageByCli;
 }
 
 export interface TeamState {
@@ -320,6 +323,8 @@ export interface TeamState {
   rulesStore?: { teamId: string; workspaceKey: string };
   waiting: Approval | null;
   usage: TeamUsage;
+  /** `usage.byCli` when the run last stopped: a usage summary shows what it used since. Absent: it never stopped. */
+  usageMark?: UsageByCli;
   budget: RunBudget | null;
   /** Where the result went: the files written, and the tree. */
   applied: { tree: string; files: string[]; at: string } | null;

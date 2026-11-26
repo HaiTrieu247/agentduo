@@ -1,6 +1,7 @@
 import { answerSummary, type ClarificationAnswer, type ClarificationQuestion, type ClarificationResponse } from "@agentduo/engine/clarification/clarification";
 import { decisionCommand } from "@agentduo/engine/workflow/decisions";
 import type { Activity, ClarificationDecider, Decider, DuoEvent, EventBus, PermissionAnswer, PermissionDecider } from "@agentduo/engine/events";
+import { cliTokensText, cliUsageText, usageSummaryText } from "@agentduo/engine/cli-usage";
 import {
   activityText, DISCUSSION_LINES, discussionAuthor, discussionOutcome, discussionStepText, firstLines, formatDuration, messageHeadline, modelText, permissionAnswerText, PROVIDERS, roleLabel,
   statusIcon, usageText, verdictText, budgetText,
@@ -161,7 +162,7 @@ export function attachPlainRenderer(bus: EventBus, out: TextSink, o: PlainOption
         break;
       case "turn.finished": {
         const p = PROVIDERS[e.backend];
-        const tail = [formatDuration(e.durationSec), usageText(e.costUsd, e.tokens)].filter(Boolean).join(" · ");
+        const tail = [formatDuration(e.durationSec), cliTokensText(e.backend, e.costUsd, e.tokens)].filter(Boolean).join(" · ");
         const place = e.discussion;
         const step = place ? ` · ${discussionStepText(place)}${place.step === "critique" ? ` · ${verdictText(place.verdict)}` : ""}` : "";
         const head = `${p.mark} ${p.agent} (${p.company}) · model ${modelText(e.model)}${step}${tail ? paint("dim", ` (${tail})`) : ""}`;
@@ -182,7 +183,7 @@ export function attachPlainRenderer(bus: EventBus, out: TextSink, o: PlainOption
         break;
       }
       case "discussion.finished": {
-        const tail = [formatDuration(e.durationSec), usageText(e.costUsd, e.tokens)].filter(Boolean).join(" · ");
+        const tail = [formatDuration(e.durationSec), cliUsageText(e.byCli) || usageText(e.costUsd, e.tokens)].filter(Boolean).join(" · ");
         const mark = e.status === "agreed" ? paint("green", "✓") : e.status === "error" ? paint("red", "✗") : paint("yellow", e.status === "disputed" ? "▲" : "■");
         line(`${mark} ${paint("bold", `discussion: ${discussionOutcome(e)}`)}${tail ? paint("dim", ` (${tail})`) : ""}${e.error ? `: ${e.error}` : ""}`, "", "discuss");
         if (e.answer !== null) {
@@ -220,13 +221,16 @@ export function attachPlainRenderer(bus: EventBus, out: TextSink, o: PlainOption
       }
       case "step.completed": {
         const en = e.entry;
-        const tail = [formatDuration(e.durationSec), usageText(e.costUsd, e.tokens)].filter(Boolean).join(" · ");
+        const tail = [formatDuration(e.durationSec), e.backend ? cliTokensText(e.backend, e.costUsd, e.tokens) : usageText(e.costUsd, e.tokens)].filter(Boolean).join(" · ");
         const icon = en.kind === "warn" ? paint("yellow", "▲") : paint("green", "●");
         line(`${icon} ${en.status}: ${en.summary}${tail ? paint("dim", ` (${tail})`) : ""}`, en.agent.toLowerCase(), `${en.phase} r${en.round}`);
         break;
       }
       case "warning":
         out.write(`${paint("yellow", "warning: ")}${e.text}\n`);
+        break;
+      case "usage.summary":
+        out.write(`${paint("dim", usageSummaryText(e.of, e.usage, e.total))}\n`);
         break;
       case "permission.requested": {
         const r = e.request;

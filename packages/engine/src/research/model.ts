@@ -1,6 +1,7 @@
 // What a research run holds (docs/superpowers/specs/2026-11-20-agentduo-research-design.md): the brief, the two ledgers
 // of evidence (sources and statements), the topics, gaps, ideas, rankings and plans, and the user's decisions. Types
 // only, no Node: the ledgers, the board, the ranking and the dossier are pure functions of it.
+import type { UsageByCli } from "../events.js";
 import type { ClarificationEntry } from "../clarification/clarification.js";
 import type { Attachment } from "../inputs/attachment-types.js";
 import type { MemberSession } from "../team/state.js";
@@ -278,6 +279,8 @@ export interface ResearchUsage {
   /** Seconds of agent work (waiting for the user left out), for the budget's minutes. */
   workSec: number;
   byMember: Record<string, { calls: number; costUsd: number; tokens: number }>;
+  /** By CLI; absent in older runs (one resumed since counts its calls from then on). */
+  byCli?: UsageByCli;
 }
 
 /** One member call of the run (a job), as the screens and the final report show it (packages/engine/src/research/jobs.ts). */
@@ -633,6 +636,8 @@ export interface ResearchState {
   clarifications: ClarificationEntry[];
   waiting: ResearchWaiting | null;
   usage: ResearchUsage;
+  /** `usage.byCli` when the run last stopped: a usage summary shows what it used since. Absent: it never stopped. */
+  usageMark?: UsageByCli;
   budget: RunBudget | null;
   warnings: string[];
   seq: number;

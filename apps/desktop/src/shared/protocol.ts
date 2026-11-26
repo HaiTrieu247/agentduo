@@ -10,7 +10,8 @@ import {
 import type { AccountUsage } from "@agentduo/host/protocol";
 import type { Check } from "@agentduo/engine/system/doctor";
 import type { TeamIdentityFile, TeamInfo } from "@agentduo/engine/team/model";
-import type { TeamEdit } from "@agentduo/engine/config/configuration";
+import type { ResearchInfo, TeamEdit } from "@agentduo/engine/config/configuration";
+import { RESEARCH_ROLES, type ResearchMemberEntry } from "@agentduo/engine/research/config";
 import {
   DOCUMENT_CLOSE_OUTCOMES, DOCUMENT_ID, DOCUMENT_LINK_ID, DOCUMENT_REQUEST_ID, DOCUMENT_REVISION, MAX_DOCUMENT_CHARS, isWritableText,
   type DocumentCloseOutcome, type DocumentCloseReason, type DocumentInfo, type DocumentLinkGrant, type DocumentOpened, type DocumentSaved,
@@ -25,7 +26,7 @@ export const EVENT_CHANNEL = "agentduo:event";
 
 export const THEMES = ["system", "light", "dark"] as const;
 export type Theme = (typeof THEMES)[number];
-export const FONT_SIZES = { min: 11, max: 20, default: 13 } as const;
+export const FONT_SIZES = { min: 11, max: 20, default: 14 } as const;
 /** The conversations sidebar's width in px, as its edge is dragged; `step` is an arrow key's. */
 export const SIDEBAR_WIDTHS = { min: 180, max: 480, default: 248, step: 16 } as const;
 /** Settings → Team: the Team column's share (%) beside Roles, as the divider between them was set. */
@@ -248,6 +249,12 @@ export type DesktopRequest =
   | { method: "team.identity.reset"; projectId: string | null; scope: "global" | "project"; kind: TeamIdentityFile["kind"]; name: string }
   /** Writes agentduo's text of every role and level the team uses into the project's .agentduo/team, where there is no file yet. */
   | { method: "team.identity.defaults"; projectId: string }
+  /** Who plays each research role (research.members) for the project, or the user config with none, and the levels they run at. */
+  | { method: "research.read"; projectId: string | null }
+  /** Saves research.members whole into the user config or the project's file; research runs started after it use it. */
+  | { method: "research.save"; projectId: string | null; scope: "global" | "project"; members: ResearchMemberEntry[] }
+  /** Takes research.members out of that file: the other file's (or agentduo's) hold again. */
+  | { method: "research.reset"; projectId: string | null; scope: "global" | "project" }
   | { method: "folder.open"; projectId: string | null; folder: Folder }
   | { method: "cli.status"; projectId: string | null }
   /** A binary picked with the native file dialog becomes `<backend>.bin` in the user config. */
@@ -315,6 +322,9 @@ export interface DesktopResults {
   "team.identity.write": { text: string; source: "project" | "global" | "default" | "none" };
   "team.identity.reset": { text: string; source: "project" | "global" | "default" | "none" };
   "team.identity.defaults": { written: number };
+  "research.read": ResearchInfo;
+  "research.save": ResearchInfo;
+  "research.reset": ResearchInfo;
   "folder.open": { opened: string };
   "cli.status": { clis: CliStatus[]; launcher: LauncherInfo };
   "cli.pick": { clis: CliStatus[]; launcher: LauncherInfo } | null;
@@ -464,7 +474,7 @@ const METHODS: readonly DesktopMethod[] = [
   "app.state", "prefs.set", "project.open", "project.select", "project.forget", "project.restart", "project.runs", "conversation.new", "conversation.open",
   "conversation.select", "conversation.archive", "conversation.archived", "conversation.restore", "conversation.delete", "chat.message", "chat.draft", "run.inspect", "artifact.read", "changes.list", "changes.file", "settings.read", "settings.update",
   "settings.clear", "settings.openFile", "team.read", "team.openIdentity", "team.save", "team.reset", "team.identity.read", "team.identity.write", "team.identity.reset",
-  "team.identity.defaults", "folder.open", "cli.status", "cli.pick", "doctor.run", "account.usage", "diagnostics.collect", "diagnostics.export",
+  "team.identity.defaults", "research.read", "research.save", "research.reset", "folder.open", "cli.status", "cli.pick", "doctor.run", "account.usage", "diagnostics.collect", "diagnostics.export",
   "link.open", "document.open", "document.reload", "document.save", "document.dirty", "document.close", "document.closeResponse", "update.check", "update.install",
 ];
 
@@ -564,6 +574,30 @@ function teamEdit(v: unknown): TeamEdit {
   };
 }
 
+/**
+ * The research members Settings saves: only their shape and sizes are checked here; whether research can start with
+ * them (one advisor and one PI, known levels, efforts the CLI takes) is the configuration's check, in main, before
+ * anything is written.
+ */
+function researchMembers(v: unknown): ResearchMemberEntry[] {
+  if (!Array.isArray(v) || v.length > 50) throw new ProtocolError("members must be a list of at most 50");
+  return v.map((m, i) => {
+    const e = obj(m, `members[${i}]`);
+    const entry: ResearchMemberEntry = { role: oneOf(e.role, RESEARCH_ROLES, "role"), level: name(e.level, "level"), cli: oneOf(e.cli, BACKENDS, "cli") };
+    if (e.count !== undefined) entry.count = int(e.count, "count", 20);
+    if (e.name !== undefined) entry.name = name(e.name, "name");
+    const model = modelOrNull(e.model, "model");
+    if (model !== undefined) entry.model = model;
+    const effort = modelOrNull(e.effort, "effort");
+    if (effort !== undefined) entry.effort = effort;
+    if (e.args !== undefined) {
+      if (!Array.isArray(e.args) || e.args.length > 40) throw new ProtocolError("args must be a list of at most 40");
+      entry.args = e.args.map((a) => short(a, "an argument", 2000));
+    }
+    return entry;
+  });
+}
+
 /** Checks a request from the renderer; anything else throws ProtocolError and is refused. */
 export function parseDesktopRequest(v: unknown): DesktopRequest {
   const o = obj(v, "request");
@@ -631,6 +665,12 @@ export function parseDesktopRequest(v: unknown): DesktopRequest {
     case "team.save":
       return { method, projectId: maybeProject(o.projectId), scope: oneOf(o.scope, ["global", "project"] as const, "scope"), team: teamEdit(o.team) };
     case "team.reset":
+      return { method, projectId: maybeProject(o.projectId), scope: oneOf(o.scope, ["global", "project"] as const, "scope") };
+    case "research.read":
+      return { method, projectId: maybeProject(o.projectId) };
+    case "research.save":
+      return { method, projectId: maybeProject(o.projectId), scope: oneOf(o.scope, ["global", "project"] as const, "scope"), members: researchMembers(o.members) };
+    case "research.reset":
       return { method, projectId: maybeProject(o.projectId), scope: oneOf(o.scope, ["global", "project"] as const, "scope") };
     case "folder.open":
       return { method, projectId: maybeProject(o.projectId), folder: oneOf(o.folder, ["runs", "userData", "logs", "project"] as const, "folder") };

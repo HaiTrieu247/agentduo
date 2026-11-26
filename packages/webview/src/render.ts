@@ -16,6 +16,7 @@ import {
   usageRows, usageText, verdictText, whoLabel,
 } from "@agentduo/engine/format";
 import type { ClarificationReplyPayload, DecisionChoice, Route, SettingRequest, WebviewCommand } from "@agentduo/host/protocol";
+import { addCliAmount, cliTokensText, cliUsageText, usageSummaryText, withLive, type CliAmounts } from "@agentduo/engine/cli-usage";
 import { h, icon, providerMark, type Child } from "./dom.js";
 import { parseInline, parseMarkdown, type Block, type Inline } from "./markdown.js";
 import {
@@ -291,10 +292,22 @@ function cardHead(who: HTMLElement, extra: Child[], meta: string): HTMLElement {
   return h("header", { class: "turn-head" }, who, ...extra, h("span", { class: "meta" }, meta));
 }
 
+/** A step's tokens, named by the CLI whose call it was (a view saved before steps knew it: its party, else unnamed). */
+function stepUsage(step: StepCard): string {
+  const cli = step.backend ?? (step.agent === "claude" || step.agent === "codex" ? step.agent : null);
+  return cli ? cliTokensText(cli, step.costUsd, step.tokens) : usageText(step.costUsd, step.tokens);
+}
+
+/** A view's usage by CLI (`live`: with the call under way), or its one total when the view was saved before it was split. */
+export function viewUsageText(s: Pick<ViewState, "totals" | "live" | "totalsBy" | "liveBy">, live: boolean): string {
+  if (!s.totalsBy) return live ? usageText(s.totals.costUsd + s.live.costUsd || undefined, s.totals.tokens + s.live.tokens || undefined) : usageText(s.totals.costUsd || undefined, s.totals.tokens || undefined);
+  return cliUsageText(live ? withLive(s.totalsBy, s.liveBy) : s.totalsBy);
+}
+
 function stepCard(step: StepCard, actions: Actions, live: { now: number } | null): HTMLElement {
   const warn = step.entry?.kind === "warn";
   const time = live ? formatClock((live.now - step.startedAt) / 1000) : formatDuration(step.durationSec);
-  const meta = [`${stageName(step.phase)} r${step.round}`, time, live ? "" : usageText(step.costUsd, step.tokens)].filter(Boolean).join(" · ");
+  const meta = [`${stageName(step.phase)} r${step.round}`, time, live ? "" : stepUsage(step)].filter(Boolean).join(" · ");
   const rows = [
     ...activityRows(step.activities, step.dropped, !!live, actions),
     ...(live && !step.message ? working(step.activities, "Working…") : []),
@@ -316,7 +329,7 @@ function verdictChip(place: NonNullable<TurnCard["discussion"]>): HTMLElement | 
 function answerCard(t: TurnCard, actions: Actions, live: { now: number } | null, site?: { itemId: string; part: string }): HTMLElement {
   const p = PROVIDERS[t.backend];
   const time = live ? formatClock((live.now - t.startedAt) / 1000) : formatDuration(t.durationSec);
-  const meta = [time, live ? "" : usageText(t.costUsd, t.tokens)].filter(Boolean).join(" · ");
+  const meta = [time, live ? "" : cliTokensText(t.backend, t.costUsd, t.tokens)].filter(Boolean).join(" · ");
   const place = t.discussion;
   // In a discussion the step says what the turn is; the model is in the tooltip.
   const head = place
@@ -350,7 +363,8 @@ function discussionCard(d: DiscussionCard, actions: Actions, live: { now: number
   }
   const o = OUTCOME_ICON[d.status ?? "error"];
   const status = { status: d.status ?? "error", answerer: d.answerer, critic: d.critic, rounds: d.rounds ?? 0 };
-  const meta = [formatDuration(d.durationSec), usageText(d.costUsd, d.tokens)].filter(Boolean).join(" · ");
+  const split = d.turns.reduce<CliAmounts>((by, t) => addCliAmount(by, t.backend, t.costUsd, t.tokens), {});
+  const meta = [formatDuration(d.durationSec), cliUsageText(split) || usageText(d.costUsd, d.tokens)].filter(Boolean).join(" · ");
   const n = d.turns.length;
   const by = discussionAuthor(d);
   return h("article", { class: `turn discussion outcome-${o.tone}`, label: `Discussion: ${discussionOutcome(status)}` },
@@ -528,6 +542,8 @@ function timelineItem(item: TimelineItem, actions: Actions): HTMLElement {
       return jobRow(item, actions);
     case "exprun":
       return expRunRow(item.run);
+    case "usage":
+      return h("div", { class: "info-note usage-note", role: "status" }, icon("graph", "note-icon"), h("span", { class: "text" }, usageSummaryText(item.of, item.usage, item.total)));
     case "finish": {
       const f = FINISH[item.phase] ?? { icon: "circle-outline", tone: "warn", text: item.phase };
       return h("div", { class: `finish finish-${f.tone}`, role: "status" },
@@ -1516,7 +1532,7 @@ export function createUi(root: HTMLElement, actions: Actions, initialDraft = "")
       class: `stage stage-${p.status}`, title: [p.agent ? partyLabel(p.agent) : "", p.role ? roleLabel(p.role) : ""].filter(Boolean).join(" · ") || undefined,
       attrs: p.status === "active" ? { "aria-current": "step" } : {},
     }, icon(STAGE_ICON[p.status], "stage-icon"), h("span", { class: "sr-only" }, `${STAGE_WORD[p.status]}: `), stageName(p.label))));
-    const usage = usageText(s.totals.costUsd + s.live.costUsd || undefined, s.totals.tokens + s.live.tokens || undefined);
+    const usage = viewUsageText(s, true);
     progressMeta.textContent = [`plan ${s.planning.round}/${s.planning.limit || "–"}`, `impl ${s.impl.round}/${s.impl.limit || "–"}`, usage, budgetText(s.budget),
       s.profile && s.profile !== "standard" ? s.profile : ""]
       .filter(Boolean).join(" · ");
@@ -1661,7 +1677,7 @@ export function createUi(root: HTMLElement, actions: Actions, initialDraft = "")
     targetDetail.textContent = agentTarget ? shortModel(s.models?.[agentTarget]) : t === "discuss" ? `${AGENT_NAMES[s.recipient]} answers` : "";
     targetDetail.hidden = !targetDetail.textContent;
     const m = agentTarget ? s.models?.[agentTarget] : null;
-    const session = usageText(s.totals.costUsd || undefined, s.totals.tokens || undefined);
+    const session = viewUsageText(s, false);
     const says = t === "pipeline" ? "The next message is a task for the pipeline"
       : t === "discuss" ? `The next message is a question to discuss: ${AGENT_NAMES[s.recipient]} answers, ${AGENT_NAMES[otherAgent(s.recipient)]} reviews (/discuss)`
         : t === "team" ? "The next message is a request for a team: you then talk to its PM (/team)"

@@ -61,9 +61,10 @@ const acceptance = (status: "met" | "not_met" = "met") => ({
   action: { kind: "acceptance", criteria: [{ id: "AC1", status, evidence: "qa-1: C1" }, { id: "AC2", status, evidence: "qa-1: C2" }], summary: "Done." },
 });
 
-function teamRun(o: { decider?: ClarificationDecider; request?: string; gates?: boolean; members?: TeamMemberEntry[]; attachments?: Attachment[] } = {}) {
+function teamRun(o: { decider?: ClarificationDecider; request?: string; gates?: boolean; members?: TeamMemberEntry[]; attachments?: Attachment[]; summary?: boolean } = {}) {
   const cfg = testConfig(fake, o.gates ? {} : { gates: [] });
   if (o.members) cfg.team.members = o.members;
+  if (o.summary) cfg.display.usage_summary = true;
   return TeamRun.create({
     runsDir: join(repo, ".agentduo", "runs"), request: o.request ?? "Add subtraction, and document it", cfg, workspace: repo, bus,
     decider: o.decider, env: { ...process.env, ...userDataEnv(join(t.path, "data")) }, reportIntervalMs: 0, attachments: o.attachments,
@@ -421,6 +422,28 @@ describe("a team run", () => {
     const again = TeamRun.resume({ runsDir: join(repo, ".agentduo", "runs"), id: "latest", workspace: repo, bus: new EventBus(), decider: decider(), env: { ...process.env, ...userDataEnv(join(t.path, "data")) }, reportIntervalMs: 0 });
     expect(await again.run()).toBe("done");
     expect(readFileSync(join(repo, "app.txt"), "utf8")).toBe("fixed\n");
+  });
+
+  it("with display.usage_summary on, says what each stretch used by CLI, and the run's whole once an earlier stretch counted", async () => {
+    fake.setScenario(happy({
+      team_plan: [{ output: teamPlan([task("T1", { criteria: ["AC1", "AC2"] })]) }],
+      "team_work:dev-1": [{ output: teamWork(), write: { "app.txt": "fixed\n" }, sleep: 3000 }],
+    }));
+    const first = teamRun({ decider: decider(), summary: true });
+    bus.on((e) => {
+      if (e.type === "team.member" && e.member === "dev-1" && e.job === "work" && e.state === "busy") setTimeout(() => first.stop(), 300);
+    });
+    expect(await first.run()).toBe("stopped");
+    const summaries = () => events.flatMap((e) => (e.type === "usage.summary" ? [e] : []));
+    expect(summaries()).toEqual([{ type: "usage.summary", of: "team", id: first.id, usage: first.state.usage.byCli }]);
+    expect(first.state.usageMark).toEqual(first.state.usage.byCli);
+
+    const again = TeamRun.resume({ runsDir: join(repo, ".agentduo", "runs"), id: "latest", workspace: repo, bus, decider: decider(), env: { ...process.env, ...userDataEnv(join(t.path, "data")) }, reportIntervalMs: 0 });
+    expect(await again.run()).toBe("done");
+    const second = summaries()[1]!;
+    expect(second.total).toEqual(again.state.usage.byCli);
+    const calls = (u: typeof second.usage) => (u.claude?.calls ?? 0) + (u.codex?.calls ?? 0);
+    expect(calls(second.usage) + calls(summaries()[0]!.usage)).toBe(calls(second.total!));
   });
 
   it("stops and says so when the PM keeps failing, rather than wait for it", async () => {

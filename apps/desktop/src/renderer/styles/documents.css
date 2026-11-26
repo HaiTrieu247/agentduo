@@ -28,7 +28,7 @@
 .doc-status.status-error::before { content: "! "; }
 .doc-status.status-read-only { border: 1px solid var(--line-strong); }
 .btn.doc-save { flex: none; }
-.icon-btn.doc-close { flex: none; width: var(--control-md); height: var(--control-md); justify-content: center; padding: 0; border-radius: var(--r-sm); }
+.icon-btn.doc-close { flex: none; width: var(--control-md); height: var(--control-md); justify-content: center; padding: 0; border-radius: var(--r-md); }
 
 /* What went wrong: its title in the tone's colour, the message in the text colour, and what can be done. */
 .doc-banner { flex: none; display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--space-2) var(--space-3); margin: var(--space-2) var(--space-4) 0; padding: var(--space-2) var(--space-3); border-radius: var(--r-md); border-left: 3px solid currentColor; }
@@ -56,7 +56,7 @@
 .doc-tools { position: sticky; top: 0; z-index: 2; background: var(--bg); border-bottom: 1px solid var(--line); }
 .doc-toolbar { display: flex; align-items: center; gap: 2px; padding: var(--space-1) var(--space-4); overflow-x: auto; }
 .doc-kind { flex: none; min-height: var(--control-sm); margin-right: var(--space-2); padding: 2px var(--space-2); font-size: var(--text-sm); }
-.icon-btn.doc-tool { flex: none; width: var(--control-md); height: var(--control-md); justify-content: center; padding: 0; border-radius: var(--r-sm); }
+.icon-btn.doc-tool { flex: none; width: var(--control-md); height: var(--control-md); justify-content: center; padding: 0; border-radius: var(--r-md); }
 .icon-btn.doc-tool[aria-pressed="true"] { color: var(--fg); background: var(--select-bg); }
 .doc-tool-sep { flex: none; width: 1px; height: var(--icon-size); margin: 0 var(--space-1); background: var(--line-strong); }
 .doc-linkbar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); padding: var(--space-1) var(--space-4) var(--space-2); }

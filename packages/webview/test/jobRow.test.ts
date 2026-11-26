@@ -23,9 +23,9 @@ describe("a research job's row", () => {
   });
 
   it("folded, shows the state, the time, the usage and what came of it, or why it failed", () => {
-    expect(jobMeta(item(job(), { tokens: 2400 }), START + 75_000)).toBe("running · 1:15 · 2k tok");
+    expect(jobMeta(item(job(), { tokens: 2400 }), START + 75_000)).toBe("running · 1:15 · Claude 2k tok");
     const done = job({ state: "done", endedAt: new Date(START + 180_000).toISOString(), result: "a revised plan, answering 3 issues", tokens: 9000, costUsd: 0.42 });
-    expect(jobMeta(item(done), START + 999_000)).toBe("done · 3 min · $0.42 · 9k tok · a revised plan, answering 3 issues");
+    expect(jobMeta(item(done), START + 999_000)).toBe("done · 3 min · Claude 9k tok ($0.42) · a revised plan, answering 3 issues");
     const failed = job({ state: "failed", attempt: 3, endedAt: new Date(START + 5_400_000).toISOString(), error: "the agent timed out after 1800 s" });
     expect(jobMeta(item(failed), START)).toBe("failed (after 3 attempts) · 1 h 30 min · the agent timed out after 1800 s");
   });

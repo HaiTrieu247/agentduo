@@ -504,6 +504,11 @@ describe("Chat: /discuss", () => {
     // The discussion's usage adds up its turns, the synthesis too.
     expect(discussions()[0]!.tokens).toBe(answers().reduce((n, a) => n + (a.tokens ?? 0), 0));
     expect(answers()[2]!.tokens).toBeGreaterThan(0);
+    // …and tells each CLI's part apart: two Codex turns (the answer and the synthesis), one of Claude's.
+    expect(discussions()[0]!.byCli).toMatchObject({ codex: { calls: 2 }, claude: { calls: 1 } });
+    expect(discussions()[0]!.byCli!.codex!.tokens + discussions()[0]!.byCli!.claude!.tokens).toBe(discussions()[0]!.tokens);
+    // The summary line is off by default.
+    expect(events.some((e) => e.type === "usage.summary")).toBe(false);
     expect(ui.statuses.at(-1)).toBe("idle");
 
     // What came of it is context for what follows; the drafts and reviews are not.
@@ -515,6 +520,18 @@ describe("Chat: /discuss", () => {
     expect(next).toContain("**Codex, after discussing it with Claude Code:**");
     expect(next).not.toContain("Use Postgres with SKIP LOCKED.");
     expect(next).not.toContain("it keeps one store");
+  });
+
+  it("with display.usage_summary on, ends a discussion with what each CLI used", async () => {
+    const chat = newChat({ cfg: testConfig(fake, { display: { usage_summary: true } }) });
+    fake.setScenario({
+      discuss_answer: [{ answer: "Use Postgres." }], discuss_critique: [{ answer: "Right.\nVERDICT: AGREE" }], discuss_synthesis: [{ answer: "Postgres." }],
+    });
+    await chat.submit("/discuss Redis or Postgres?");
+    await chat.idle();
+    const finished = events.findIndex((e) => e.type === "discussion.finished");
+    const summary = events.slice(finished + 1).find((e) => e.type === "usage.summary");
+    expect(summary).toMatchObject({ of: "discussion", usage: discussions()[0]!.byCli });
   });
 
   it("revises until the reviewer agrees, each version seeing the discussion so far, and Codex synthesizes it all for Claude's question", async () => {

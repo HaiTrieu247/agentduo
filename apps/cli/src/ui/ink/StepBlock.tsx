@@ -4,6 +4,7 @@ import {
   activityText, DISCUSSION_LINES, discussionAuthor, discussionOutcome, discussionStepText, firstLines, formatDuration, messageHeadline, modelText, partyLabel, PROVIDERS, roleLabel,
   statusIcon, usageText, verdictText,
 } from "@agentduo/engine/format";
+import { cliTokensText, cliUsageText } from "@agentduo/engine/cli-usage";
 import type { DiscussionView, StepView, TurnView } from "./store.js";
 
 const MAX_ACTIVITIES = 6;
@@ -56,7 +57,7 @@ export function Speaker({ backend, model }: { backend: Agent; model: ModelIdenti
 export function AnswerBlock({ turn }: { turn: TurnView }) {
   const shown = turn.verbose ? turn.activities : turn.activities.filter((a) => a.kind !== "think").slice(-MAX_ACTIVITIES);
   const hidden = turn.activities.filter((a) => turn.verbose || a.kind !== "think").length - shown.length;
-  const right = [formatDuration(turn.durationSec), usageText(turn.costUsd, turn.tokens)].filter(Boolean).join(" · ");
+  const right = [formatDuration(turn.durationSec), cliTokensText(turn.backend, turn.costUsd, turn.tokens)].filter(Boolean).join(" · ");
   const place = turn.discussion;
   const text = place && !turn.verbose ? firstLines(turn.answer ?? "", DISCUSSION_LINES) : { shown: turn.answer ?? "", more: 0 };
   return (
@@ -100,7 +101,7 @@ const OUTCOME: Record<DiscussionView["status"], { mark: string; color: string }>
 /** A /discuss once it is over: how it ended, then its answer, the response, whole. */
 export function DiscussionBlock({ discussion: d }: { discussion: DiscussionView }) {
   const o = OUTCOME[d.status];
-  const right = [formatDuration(d.durationSec), usageText(d.costUsd, d.tokens)].filter(Boolean).join(" · ");
+  const right = [formatDuration(d.durationSec), cliUsageText(d.byCli) || usageText(d.costUsd, d.tokens)].filter(Boolean).join(" · ");
   const by = discussionAuthor(d);
   const p = PROVIDERS[by];
   return (
@@ -132,7 +133,7 @@ export function StepBlock({ step }: { step: StepView }) {
   const shown = step.verbose ? visible : visible.slice(-MAX_ACTIVITIES);
   const hidden = step.activities.length - shown.length;
   const who = step.agent ? `${partyLabel(step.agent)}${step.role ? ` (${roleLabel(step.role)})` : ""}` : "";
-  const right = [formatDuration(step.durationSec), usageText(step.costUsd, step.tokens)].filter(Boolean).join(" · ");
+  const right = [formatDuration(step.durationSec), step.backend ? cliTokensText(step.backend, step.costUsd, step.tokens) : usageText(step.costUsd, step.tokens)].filter(Boolean).join(" · ");
   return (
     <Box flexDirection="column" marginBottom={1} width="100%">
       <Box>

@@ -1,16 +1,17 @@
 /* Tokens: every colour, size, space, radius and duration the desktop draws with, for each theme, and the VS Code
    theme variables the reused chat styles (webview.css) read, mapped onto them. The areas use these names only; a
    new colour is a new token here, in both themes, with its contrast measured (docs/superpowers/specs/
-   2026-11-12-desktop-ui-redesign.md, test/styles.test.ts, test/style-contract.test.ts). Neutral surfaces and a
-   neutral selection as in the reference: a near-black chat (#191919) beside a warm grey-brown sidebar in dark,
-   white beside warm grey in light. agentduo's own colours stay for what is agentduo's: Codex teal (the accent, links, focus, the primary button)
-   and Claude amber, the two dots of the mark.
+   2026-11-12-desktop-ui-redesign.md, test/styles.test.ts, test/style-contract.test.ts). The design language of the
+   Claude Code app, without its brand: neutral greys (a #191919 chat beside a #1f1f1f sidebar in dark, white beside
+   #f9f9f9 in light), hairlines of the text colour at a low alpha, quiet fills for controls, and an off-white (dark) or
+   near-black (light) primary button. agentduo's own colours stay for what is agentduo's: Codex teal (links, focus,
+   what runs, the chosen tab) and Claude amber, the two dots of the mark.
 
    webview.css defines --gap, --radius, --radius-lg, --ok, --err, --warn, --accent, --muted, --border, --rail,
    --card, --surface, --code-bg, --hover and --*-text on :root for the chat: no token here takes one of those names. */
 
 :root {
-  --font-size: 13px;
+  --font-size: 14px;
   --font-ui: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", Roboto, Ubuntu, Cantarell, "Noto Sans", sans-serif;
   --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
   --codex: #0f9d8a;
@@ -18,16 +19,17 @@
   --sidebar-w: 248px;
   --inspector-w: 380px;
 
-  /* Type: sizes relative to the user's font size (Settings → Appearance), so it scales them all. */
+  /* Type: sizes relative to the user's font size (Settings → Appearance), so it scales them all. Hierarchy comes
+     from size and colour; the weights stay light. */
   --text-xs: 0.8em;
-  --text-sm: 0.92em;
+  --text-sm: 0.9em;
   --text-md: 1em;
   --text-lg: 1.15em;
-  --text-xl: 1.55em;
+  --text-xl: 1.5em;
   --text-2xl: 1.75em;
-  --weight-medium: 550;
+  --weight-medium: 500;
   --weight-strong: 600;
-  --leading-ui: 1.4;
+  --leading-ui: 1.45;
   --leading-read: 1.6;
   /* The chat's reading column: about 76 characters of the body text, centred in the chat. */
   --read-w: 76ch;
@@ -40,10 +42,11 @@
   --space-5: 24px;
   --space-6: 32px;
 
-  /* Radii: small controls, fields and rows, cards and menus, the composer and dialogs, pills. */
+  /* Radii: small marks and inline code, controls and rows, cards and menus, the composer and dialogs, pills. */
   --r-sm: 6px;
   --r-md: 8px;
   --r-lg: 12px;
+  --r-xl: 16px;
   --r-pill: 999px;
 
   /* Controls: heights of a small button or row action, a button or field, a large button or sidebar row. */
@@ -63,24 +66,32 @@
   --ease: cubic-bezier(0.2, 0, 0, 1);
 }
 
-/* Light: white chat, warm grey sidebar. Text contrast on every surface it sits on, measured: --fg ≥ 12.6:1,
-   --fg-muted ≥ 5.1:1, --accent-c ≥ 5.0:1, --ok-c / --warn-c / --err-c ≥ 4.5:1 (also on the selection). */
+/* Light: a white chat beside a #f9f9f9 sidebar. Text contrast on every surface it sits on, measured: --fg ≥ 15:1,
+   --fg-muted ≥ 4.6:1 (on the sidebar's selection; ≥ 5.3:1 elsewhere), --accent-c ≥ 5.3:1, --ok-c / --warn-c / --err-c
+   ≥ 4.9:1 (also on the selection). Lines and fills are black at a low alpha, so they sit on any surface. */
 :root[data-theme="light"] {
   --bg: #ffffff;
-  --bg-side: #f4f2ef;
+  --bg-side: #f9f9f9;
+  --bg-card: rgba(0, 0, 0, 0.02);
   --bg-elev: #ffffff;
-  --bg-raised: #f7f6f4;
+  --bg-raised: #f7f7f7;
   --bg-input: #ffffff;
-  --fg: #1f1d1c;
-  --fg-muted: #5f5b57;
-  --fg-placeholder: #6f6b67;
+  --bubble-bg: rgba(0, 0, 0, 0.05);
+  --fill-control: rgba(0, 0, 0, 0.05);
+  --fill-control-hover: rgba(0, 0, 0, 0.09);
+  --btn-primary-bg: #1f1f1f;
+  --btn-primary-hover: #3a3a3a;
+  --btn-primary-fg: #ffffff;
+  --fg: #1a1a1a;
+  --fg-muted: #666666;
+  --fg-placeholder: #6b6b6b;
   --fg-on-accent: #ffffff;
-  --busy-c: #1f1d1c;
-  --line: #e4e1dd;
-  --line-strong: #cfcbc6;
-  --line-side: #e4e1dd;
-  --hover-bg: rgba(60, 47, 40, 0.06);
-  --select-bg: rgba(60, 47, 40, 0.09);
+  --busy-c: #1a1a1a;
+  --line: rgba(0, 0, 0, 0.09);
+  --line-strong: rgba(0, 0, 0, 0.16);
+  --line-side: rgba(0, 0, 0, 0.07);
+  --hover-bg: rgba(0, 0, 0, 0.04);
+  --select-bg: rgba(0, 0, 0, 0.07);
   --accent-c: #08695b;
   --accent-bg: #0b7d6e;
   --accent-bg-hover: #096b5e;
@@ -91,32 +102,40 @@
   --ok-bg: rgba(22, 114, 58, 0.1);
   --warn-bg: rgba(135, 90, 0, 0.1);
   --err-bg: rgba(185, 31, 42, 0.1);
-  --code-c: rgba(60, 47, 40, 0.06);
+  --code-c: rgba(0, 0, 0, 0.05);
   --add-bg: rgba(26, 127, 55, 0.12);
   --del-bg: rgba(207, 34, 46, 0.1);
-  --scrim: rgba(31, 29, 28, 0.32);
-  --shadow-sm: 0 1px 3px rgba(31, 29, 28, 0.1);
-  --shadow: 0 8px 28px rgba(31, 29, 28, 0.14);
+  --scrim: rgba(0, 0, 0, 0.28);
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.06);
+  --shadow: 0 12px 32px rgba(0, 0, 0, 0.12), 0 2px 6px rgba(0, 0, 0, 0.04);
 }
 
-/* Dark: #191919 chat, warm grey-brown sidebar, as the reference. Measured: --fg ≥ 8.8:1, --fg-muted ≥ 4.8:1 (on the
-   sidebar's selection; ≥ 5.7:1 elsewhere), --accent-c ≥ 5.4:1, --ok-c / --warn-c / --err-c ≥ 5.7:1. */
+/* Dark: a #191919 chat beside a #1f1f1f sidebar. Measured: --fg ≥ 11:1, --fg-muted ≥ 4.7:1 (on the sidebar's
+   selection; ≥ 5.5:1 elsewhere), --accent-c ≥ 5.4:1, --ok-c / --warn-c / --err-c ≥ 5.7:1. Lines and fills are white at a
+   low alpha. */
 :root[data-theme="dark"] {
   --bg: #191919;
-  --bg-side: #292425;
-  --bg-elev: #242424;
-  --bg-raised: #303030;
-  --bg-input: #2a2a2a;
-  --fg: #efefef;
-  --fg-muted: #adadad;
-  --fg-placeholder: #9a9a9a;
+  --bg-side: #1f1f1f;
+  --bg-card: rgba(255, 255, 255, 0.03);
+  --bg-elev: #2a2a2a;
+  --bg-raised: #242424;
+  --bg-input: rgba(255, 255, 255, 0.05);
+  --bubble-bg: rgba(255, 255, 255, 0.06);
+  --fill-control: rgba(255, 255, 255, 0.08);
+  --fill-control-hover: rgba(255, 255, 255, 0.13);
+  --btn-primary-bg: #ececec;
+  --btn-primary-hover: #d4d4d4;
+  --btn-primary-fg: #191919;
+  --fg: #ececec;
+  --fg-muted: #a1a1a1;
+  --fg-placeholder: #999999;
   --fg-on-accent: #ffffff;
   --busy-c: #ffffff;
-  --line: #343434;
-  --line-strong: #4a4a4a;
-  --line-side: #3f3a3b;
+  --line: rgba(255, 255, 255, 0.09);
+  --line-strong: rgba(255, 255, 255, 0.16);
+  --line-side: rgba(255, 255, 255, 0.07);
   --hover-bg: rgba(255, 255, 255, 0.06);
-  --select-bg: rgba(255, 255, 255, 0.11);
+  --select-bg: rgba(255, 255, 255, 0.1);
   --accent-c: #4fd1bd;
   --accent-bg: #0b7d6e;
   --accent-bg-hover: #096b5e;
@@ -127,12 +146,12 @@
   --ok-bg: rgba(92, 201, 122, 0.12);
   --warn-bg: rgba(224, 179, 65, 0.12);
   --err-bg: rgba(255, 138, 128, 0.12);
-  --code-c: rgba(255, 255, 255, 0.06);
+  --code-c: rgba(255, 255, 255, 0.07);
   --add-bg: rgba(92, 201, 122, 0.15);
   --del-bg: rgba(255, 138, 128, 0.14);
   --scrim: rgba(0, 0, 0, 0.55);
-  --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.4);
-  --shadow: 0 8px 28px rgba(0, 0, 0, 0.5);
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --shadow: 0 12px 32px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(255, 255, 255, 0.06);
 }
 
 /* What the reused chat styles read, from VS Code's theme. */
@@ -160,13 +179,13 @@
   --vscode-list-hoverBackground: var(--hover-bg);
   --vscode-badge-background: var(--select-bg);
   --vscode-badge-foreground: var(--fg);
-  --vscode-button-background: var(--accent-bg);
-  --vscode-button-foreground: var(--fg-on-accent);
-  --vscode-button-hoverBackground: var(--accent-bg-hover);
+  --vscode-button-background: var(--btn-primary-bg);
+  --vscode-button-foreground: var(--btn-primary-fg);
+  --vscode-button-hoverBackground: var(--btn-primary-hover);
   --vscode-button-border: transparent;
-  --vscode-button-secondaryBackground: var(--hover-bg);
+  --vscode-button-secondaryBackground: var(--fill-control);
   --vscode-button-secondaryForeground: var(--fg);
-  --vscode-button-secondaryHoverBackground: var(--select-bg);
+  --vscode-button-secondaryHoverBackground: var(--fill-control-hover);
   --vscode-input-background: var(--bg-input);
   --vscode-input-border: var(--line);
   --vscode-input-foreground: var(--fg);
