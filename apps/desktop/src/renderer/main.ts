@@ -149,7 +149,15 @@ const documentPane = new DocumentPane(el("section", { class: "doc-view" }), docu
 const inspector = new Inspector(() => {
   const m = chats.active();
   return { projectId: snapshot?.active.projectId ?? null, conversationId: snapshot?.active.conversationId ?? m?.conversationId ?? null, state: m?.state ?? null };
-}, (change) => void documents.openChange(change));
+}, (change) => void documents.openChange(change), (link) => {
+  // A link of the Plan or the Report: a file opens in a tab, a web page in the browser (main gives it the URL it holds).
+  if (!link.web) return void documents.openLink(link);
+  void call({ method: "document.openWeb", projectId: link.projectId, conversationId: link.conversationId, view: link.view, linkId: link.linkId })
+    .then((r) => {
+      if (!r.ok) showError(r.error.message);
+    })
+    .catch(showError);
+});
 const panel = new Panel(inspectorEl, inspector, documents, documentPane, {
   reveal: () => {
     if (!inspectorShown()) void toggleInspector(true);

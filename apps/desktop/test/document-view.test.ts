@@ -3,7 +3,7 @@
 // and a fake viewer; the chat's link ids; and the chat drawing its links with the ordinals main counts. The DOM of the
 // editor itself is exercised by the Electron E2E (test/e2e).
 import { describe, expect, it, vi } from "vitest";
-import { markdownLinkRefs, type DocumentInfo } from "../src/shared/documents.js";
+import { inlineLinkRefs, markdownLinkRefs, type DocumentInfo } from "../src/shared/documents.js";
 import { parseMarkdownDocument, type MdBlock, type MdInline } from "../src/shared/markdown-document.js";
 import {
   caretLength, containerOf, nodeAt, prune, reconcileInlines, removeAt, replaceAt, setTextKind, slug, splitAt, tidyInlines, toggleList, type DocumentViewer, type ViewerContext,
@@ -211,15 +211,21 @@ function setup(o: { answers?: LeaveChoice[]; confirm?: boolean; opened?: Documen
   let holdSave = false;
   let holdReload: ((v: unknown) => void) | null | false = null;
   const saveResults: unknown[] = [];
+  const webResults: unknown[] = [];
+  const notes: string[] = [];
   const asked: Array<{ names: string[]; reason: string }> = [];
   const deps: ControllerDeps = {
+    notify: (m) => void notes.push(m),
     request: (async (r: Record<string, unknown>) => {
       requests.push(r);
       switch (r.method) {
-        case "document.open": {
+        case "document.open":
+        case "document.follow": {
           const next = opened.shift();
           return next ? { ok: true, document: next, existing: false } : { ok: false, error: { code: "not-found", retryable: true, message: "docs/x.md does not exist." } };
         }
+        case "document.followWeb":
+          return webResults.shift() ?? { ok: true, opened: true };
         case "document.reload":
           if (holdReload === false) return new Promise((resolve) => (holdReload = resolve as (v: unknown) => void));
           return { ok: true, document: info({ revision: "c".repeat(16), text: "# From disk\n" }), existing: true };
@@ -251,7 +257,7 @@ function setup(o: { answers?: LeaveChoice[]; confirm?: boolean; opened?: Documen
   const c = new DocumentController(deps);
   const link = { projectId: "p1", conversationId: "c1", view: 3, linkId: "k7", label: "notes" };
   return {
-    c, requests, viewers, asked, link, saveResults,
+    c, requests, viewers, asked, link, saveResults, webResults, notes,
     methods: () => requests.map((r) => r.method),
     hold: () => (holdSave = true),
     /** The next reload is answered only by `answerReload`. */
@@ -271,6 +277,29 @@ function setup(o: { answers?: LeaveChoice[]; confirm?: boolean; opened?: Documen
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
 describe("the document controller", () => {
+  it("follows a document's link by its destination as written: its own heading in place, a web page through main, a file in a tab", async () => {
+    const t = setup({ opened: [info(), info({ documentId: "d2", name: "util.md", position: { line: 2, column: null } })] });
+    await t.c.openLink(t.link);
+    const v = t.viewers[0]!;
+    v.ctx.follow!("#Later%20part", "later");
+    expect(v.reveal).toHaveBeenLastCalledWith(null, "Later part");
+    expect(t.methods()).toEqual(["document.open"]);
+    v.ctx.follow!("https://example.com/a", "web");
+    await flush();
+    expect(t.requests.at(-1)).toEqual({ method: "document.followWeb", documentId: "d1", destination: "https://example.com/a" });
+    t.webResults.push({ ok: false, error: { code: "link-unsaved", retryable: false, message: "Save the file first." } });
+    v.ctx.follow!("https://example.com/b", "web");
+    await flush();
+    expect(t.notes).toEqual(["Save the file first."]);
+    expect(t.c.tabs()).toHaveLength(1);
+    v.ctx.follow!("../src/util.md#L2", "the util");
+    await flush();
+    expect(t.requests.at(-1)).toEqual({ method: "document.follow", documentId: "d1", destination: "../src/util.md#L2" });
+    expect(t.c.tabs().map((x) => [x.name, x.state])).toEqual([["notes.md", "open"], ["util.md", "open"]]);
+    expect(t.c.document?.documentId).toBe("d2");
+    expect(t.viewers[1]!.reveal).toHaveBeenCalledWith({ line: 2, column: null }, null);
+  });
+
   it("opens a link by its id only (no path), shows the document and where it pointed", async () => {
     const t = setup({ opened: [info({ position: { line: 4, column: null } })] });
     await t.c.openLink(t.link);
@@ -660,20 +689,22 @@ describe("main's close requests (quit, closing the window)", () => {
 
 // ------------------------------------------------------------------ the chat's links (AC1)
 describe("the chat's link ids", () => {
-  const grant = (view: number, links: Array<[string, string, number, string]>, revoked: string[] = []) => ({
+  const grant = (view: number, links: Array<[string, string, number, string, true?]>, revoked: string[] = []) => ({
     type: "documentLinks" as const, projectId: "p1", conversationId: "c1", view, revoked,
-    links: links.map(([linkId, itemId, ordinal, part]) => ({ linkId, itemId, part, ordinal })),
+    links: links.map(([linkId, itemId, ordinal, part, web]) => ({ linkId, itemId, part, ordinal, ...(web ? { web } : {}) })),
   });
 
   it("keeps the ids of the chat's view, drops revoked ones, and forgets an earlier view's", () => {
-    const mount = { view: 2, links: { view: 0, ids: new Map<string, string>() } };
+    const mount = { view: 2, links: { view: 0, ids: new Map<string, string>(), web: new Set<string>() } };
     expect(applyGrants(mount, grant(1, [["k1", "i1", 0, "text"]]))).toBe(false);
-    expect(applyGrants(mount, grant(2, [["k2", "i1", 0, "text"], ["k3", "i2", 1, "answer"]]))).toBe(true);
+    expect(applyGrants(mount, grant(2, [["k2", "i1", 0, "text"], ["k3", "i2", 1, "answer"], ["k4", "i2", 2, "answer", true]]))).toBe(true);
     expect(mount.links.ids.get(siteKey({ itemId: "i2", part: "answer", ordinal: 1 }))).toBe("k3");
-    applyGrants(mount, grant(2, [], ["k2"]));
+    expect([...mount.links.web]).toEqual(["k4"]);
+    applyGrants(mount, grant(2, [], ["k2", "k4"]));
     expect([...mount.links.ids.values()]).toEqual(["k3"]);
+    expect(mount.links.web.size).toBe(0);
     applyGrants(mount, grant(3, [["k9", "i1", 0, "text"]]));
-    expect(mount.links).toEqual({ view: 3, ids: new Map([["i1|text|0", "k9"]]) });
+    expect(mount.links).toEqual({ view: 3, ids: new Map([["i1|text|0", "k9"]]), web: new Set() });
   });
 
   it("draws a link with an id as a link (reached with Tab, opened with Enter), and takes it back when revoked", () => {
@@ -689,8 +720,15 @@ describe("the chat's link ids", () => {
     expect(el.dataset.linkId).toBe("k4");
     expect(classes.has("md-link-open")).toBe(true);
     expect(Object.fromEntries(attrs)).toMatchObject({ role: "link", tabindex: "0" });
+    expect(el.dataset.web).toBeUndefined();
+    expect(attrs.get("aria-description")).toBe("Mở trong AgentDuo");
+    // A link to a web page is a link too, said to open in the browser.
+    markLink(el, "k5", true);
+    expect(el.dataset).toMatchObject({ linkId: "k5", web: "" });
+    expect(attrs.get("aria-description")).toBe("Mở trong trình duyệt");
     markLink(el, undefined);
     expect(el.dataset.linkId).toBeUndefined();
+    expect(el.dataset.web).toBeUndefined();
     expect(classes.size).toBe(0);
     expect(attrs.size).toBe(0);
   });
@@ -754,6 +792,26 @@ describe("the chat's Markdown links and main's count", () => {
       walk(plain);
       expect(spans.length).toBe(refs.length);
       expect(spans.every((s) => s.attrs.size === 0)).toBe(true);
+    } finally {
+      g.document = before;
+    }
+  });
+
+  it("a step's hand-off line (headline, item) is numbered as main reads it, as one line even when it starts like a list or a heading", async () => {
+    const g = globalThis as unknown as { document?: unknown };
+    const before = g.document;
+    g.document = { createElement: (t: string) => new El(t), createTextNode: (t: string) => t };
+    try {
+      const { inlineText } = await import("@agentduo/webview/render");
+      for (const line of ['1. Plan v1 "Fix [app](src/app.ts)" · [**[x](n.md)**](o.md)', "# [h](a.md) `[not](b.md)` [web](https://example.com)", "- no link"]) {
+        const seen: Array<{ ordinal: number; title: string; part: string }> = [];
+        const actions = { link: (el: HTMLElement, site: { itemId: string; part: string; ordinal: number }) => seen.push({ ordinal: site.ordinal, title: el.title, part: site.part }) };
+        inlineText(line, actions, { itemId: "step-3", part: "message.item.0" });
+        const refs = inlineLinkRefs(line);
+        expect(seen.map((s) => s.ordinal).sort((a, b) => a - b), line).toEqual(refs.map((_, k) => k));
+        for (const s of seen) expect(s.title).toBe(refs[s.ordinal]!.href);
+        expect(new Set(seen.map((s) => s.part))).toEqual(new Set(refs.length ? ["message.item.0"] : []));
+      }
     } finally {
       g.document = before;
     }

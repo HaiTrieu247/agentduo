@@ -554,7 +554,9 @@ the extension: a sidebar of projects and conversations, the three-way chat, an i
 diff and the checks, Settings with global/project/session scopes, a first-run check of both CLIs, and *Mở*: a link to a
 file in the chat (or Open on a changed file of a run) opens it in a tab of the right-hand panel beside the chat, a
 `.md` file formatted and any other text file in a code editor (Monaco) with the lines changed since Git HEAD (or since
-the run started) marked, to edit in place and save on purpose. It runs the engine
+the run started) marked, to edit in place and save on purpose; a link to a web page opens in your browser. Every link
+drawn as one opens: in the chat, in a step's hand-off and in the plan or report (a click), and in a `.md` file in Mở
+(⌘/Ctrl+click, or Open in its link bar). It runs the engine
 on the Node inside Electron, so it needs no Node of its own; it does need Claude Code and Codex CLI installed and signed
 in.
 Build it from source (`npm ci`, then `npm ci --prefix apps/desktop`, then `npm --prefix apps/desktop run dev`). A pushed

@@ -919,3 +919,47 @@ describe("every file of a codebase, and what it is compared with", () => {
     expect(await none.base(d2.documentId, "head")).toMatchObject({ ok: false, error: { code: "base-unavailable" } });
   });
 });
+
+describe("following a link of an open Markdown document", () => {
+  it("opens a link of the saved text from the document's own folder, with its line, for the document's conversation", async () => {
+    const ws = join(root, "ws");
+    file("ws/docs/guide.md", "# Guide\n\nSee [the util](../src/util.py#L2), [web](https://example.com/a?b=1) and [mail](mailto:a@example.test).\n");
+    file("ws/src/util.py", "a\nb\n");
+    // What the same text names from the workspace (`ws/../src`): the link is never read from there.
+    file("src/util.py", "decoy\n");
+    const s = service();
+    const guide = doc(await openLink(s, "docs/guide.md", ws));
+    const util = doc(await s.follow(guide.documentId, "../src/util.py#L2"));
+    expect(util.text).toBe("a\nb\n");
+    expect(util.location).toBe(join(ws, "src", "util.py"));
+    expect(util.position).toEqual({ line: 2, column: null });
+    expect(util.origin).toEqual({ projectId: P, conversationId: C });
+    // A web page goes to the browser by followWeb only; a mail link opens nothing.
+    expect(s.followWeb(guide.documentId, "https://example.com/a?b=1")).toEqual({ ok: true, url: "https://example.com/a?b=1" });
+    expect(await s.follow(guide.documentId, "https://example.com/a?b=1")).toMatchObject({ ok: false, error: { code: "link-not-file" } });
+    expect(s.followWeb(guide.documentId, "../src/util.py#L2")).toMatchObject({ ok: false, error: { code: "link-invalid" } });
+    expect(await s.follow(guide.documentId, "mailto:a@example.test")).toMatchObject({ ok: false, error: { code: "link-not-file" } });
+  });
+
+  it("refuses a destination the saved file does not link to, whatever it names; once saved with it, it opens", async () => {
+    const ws = join(root, "ws");
+    file("ws/notes.md", "[a](a.md)\n");
+    file("ws/a.md", "A\n");
+    file("ws/b.md", "B\n");
+    const s = service();
+    const notes = doc(await openLink(s, "notes.md", ws));
+    for (const destination of ["b.md", "../../etc/passwd", join(ws, "a.md")]) {
+      expect(await s.follow(notes.documentId, destination)).toMatchObject({ ok: false, error: { code: "link-unsaved" } });
+    }
+    expect(s.followWeb(notes.documentId, "https://evil.example/")).toMatchObject({ ok: false, error: { code: "link-unsaved" } });
+    const saved = await s.save(notes.documentId, notes.revision, "[a](a.md) [b](b.md)\n", false);
+    expect(saved.ok).toBe(true);
+    expect(doc(await s.follow(notes.documentId, "b.md")).text).toBe("B\n");
+    // A code file has no links to follow, and a closed document none at all.
+    const code = file("ws/x.ts", "// [a](a.md)\n");
+    const x = doc(await openLink(s, code, ws));
+    expect(await s.follow(x.documentId, "a.md")).toMatchObject({ ok: false, error: { code: "link-unsaved" } });
+    s.close(notes.documentId);
+    expect(await s.follow(notes.documentId, "a.md")).toMatchObject({ ok: false, error: { code: "session-unknown" } });
+  });
+});

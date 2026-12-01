@@ -152,11 +152,11 @@ describe("T1 QA · AC1/AC8: main grants scoped IDs; the click carries no path", 
   it("adds a format through the registry while using the same grants and document.open request", () => {
     const timeline: TimelineItem[] = [{ kind: "pm", id: "pm-formats", text:
       "[web](https://example.test) [text](/files/notes.txt) [markdown](/files/notes.md#L2)" }];
-    // Every link to a file has an id: a .txt opens as text.
-    expect(documentLinkSites(timeline).map((s) => s.ordinal)).toEqual([1, 2]);
+    // Every link that opens has an id: the web page (marked web), and a .txt as text.
+    expect(documentLinkSites(timeline).map((s) => [s.ordinal, s.web ?? false])).toEqual([[0, true], [1, false], [2, false]]);
     expect(formatForPath("/files/notes.txt")?.id).toBe("code");
     const formats: readonly DocumentFormat[] = [{ id: "qa-text", label: "QA text", extensions: [".txt"], maxBytes: 1024 }, ...DOCUMENT_FORMATS];
-    const sites = documentLinkSites(timeline, formats);
+    const sites = documentLinkSites(timeline, formats).filter((s) => !s.web);
     expect(sites.map((s) => s.ordinal)).toEqual([1, 2]);
     expect(formatForPath("/files/NOTES.TXT", formats)?.id).toBe("qa-text");
     const grants = new DocumentLinkTable().sync(owner, 7, sites).grants;

@@ -7,9 +7,11 @@ import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { TimelineItem } from "@agentduo/host/viewState";
 import {
-  DOCUMENT_FORMATS, DocumentLinkTable, MAX_DOCUMENT_CHARS, MAX_LINKS_PER_VIEW, decodeOnce, decodeUtf8Strict, documentError, documentLinkSites, encodeUtf8, extensionOf,
-  formatById, formatForPath, isWritableText, linkFormat, linkParts, linkTarget, markdownLinks, splitHref, type DocumentFormat, type DocumentLinkSite,
+  DOCUMENT_FORMATS, DocumentLinkTable, MAX_DOCUMENT_CHARS, MAX_LINKS_PER_VIEW, artifactLinkSites, decodeOnce, decodeUtf8Strict, documentError, documentLinkSites,
+  encodeUtf8, extensionOf, formatById, formatForPath, inlineLinkRefs, isWritableText, linkFormat, linkParts, linkTarget, markdownLinks, splitHref, webLink,
+  type DocumentFormat, type DocumentLinkSite,
 } from "../src/shared/documents.js";
+import { linkDestinations } from "../src/shared/markdown-document.js";
 import { parseDesktopRequest, trustedSender, type SenderInfo } from "../src/shared/protocol.js";
 import { Dispatcher, type DispatcherOptions } from "../src/main/ipc.js";
 
@@ -212,6 +214,17 @@ describe("the registry of formats", () => {
     expect(documentLinkSites(items).map((s) => s.href)).toEqual(["/a/n.txt", "/a/p.md"]);
   });
 
+  it("reads a link to a web page: an absolute http or https URL with a host, never another scheme or credentials", () => {
+    expect(webLink("https://docs.github.com/en/get-started")).toBe("https://docs.github.com/en/get-started");
+    expect(webLink(" <HTTP://Example.com/a b?q=1#h> ")).toBe("http://example.com/a%20b?q=1#h");
+    expect(webLink("https://example.com")).toBe("https://example.com/");
+    for (const href of [
+      "mailto:a@b.test", "javascript:alert(1)", "file:///etc/passwd", "ftp://example.com/x", "agentduo://app/index.html", "data:text/html,x",
+      "//example.com/a", "example.com", "docs/a.md", "https://", "https://user:pw@example.com/", "https://user@example.com/", "https://exa\u0000mple.com",
+      `https://example.com/${"a".repeat(5000)}`,
+    ]) expect(webLink(href), href).toBeNull();
+  });
+
   it("knows a link's format from what it names, not its scheme, query or anchor; a web link or a folder is no file", () => {
     expect(linkFormat("file:///a/b.md?x=1#top")?.id).toBe("markdown");
     expect(linkFormat("a/my%20file.md:4")?.id).toBe("markdown");
@@ -248,9 +261,10 @@ describe("links in the chat's text", () => {
       "docs/my notes.md", "docs/plan.md", "docs/a(1).md#L4", "https://example.com/x(1)", "C:\\My Docs\\a.md:7", "file:///tmp/my%20notes.md", "src/a.ts", "docs/t.md", "docs/my%20notes.md",
     ]);
     const sites = documentLinkSites([pm("pm-1", text)]);
-    // Only links to files get an id (the web link has none), each with its own ordinal among every link of the text.
-    expect(sites.map((s) => [s.ordinal, s.href])).toEqual([
-      [0, "docs/my notes.md"], [1, "docs/plan.md"], [2, "docs/a(1).md#L4"], [4, "C:\\My Docs\\a.md:7"], [5, "file:///tmp/my%20notes.md"], [6, "src/a.ts"], [7, "docs/t.md"], [8, "docs/my%20notes.md"],
+    // Every link that opens gets an id (the web link marked so), each with its own ordinal among every link of the text.
+    expect(sites.map((s) => [s.ordinal, s.href, s.web ?? false])).toEqual([
+      [0, "docs/my notes.md", false], [1, "docs/plan.md", false], [2, "docs/a(1).md#L4", false], [3, "https://example.com/x(1)", true],
+      [4, "C:\\My Docs\\a.md:7", false], [5, "file:///tmp/my%20notes.md", false], [6, "src/a.ts", false], [7, "docs/t.md", false], [8, "docs/my%20notes.md", false],
     ]);
     const where = (href: string) => {
       const t = target(href);
@@ -263,7 +277,7 @@ describe("links in the chat's text", () => {
     expect(target("C:\\My Docs\\a.md:7", null)).toMatchObject({ path: "C:\\My Docs\\a.md", position: { line: 7, column: null } });
   });
 
-  it("takes links only from the Markdown the chat draws, and only to files", () => {
+  it("takes links only from the Markdown the chat draws: to files, and to web pages", () => {
     const items: TimelineItem[] = [
       { id: "user-1", kind: "user", text: "open [x](/a/user.md)" },
       pm("pm-2", "Here: [brief](/a/brief.md), [site](https://example.com), [code](/a/main.ts), [plan](docs/plan.md#L3)."),
@@ -272,6 +286,7 @@ describe("links in the chat's text", () => {
     ];
     expect(documentLinkSites(items)).toEqual([
       { itemId: "pm-2", part: "text", ordinal: 0, href: "/a/brief.md" },
+      { itemId: "pm-2", part: "text", ordinal: 1, href: "https://example.com", web: true },
       { itemId: "pm-2", part: "text", ordinal: 2, href: "/a/main.ts" },
       { itemId: "pm-2", part: "text", ordinal: 3, href: "docs/plan.md#L3" },
     ]);
@@ -292,6 +307,42 @@ describe("links in the chat's text", () => {
     expect(linkParts(failed)).toEqual([]);
     expect(linkParts(discussion).map((p) => p.part)).toEqual(["answer", "turn.0"]);
     expect(documentLinkSites([answer, discussion]).map((s) => `${s.itemId}/${s.part}/${s.ordinal}`)).toEqual(["answer-5/answer/0", "discussion-7/answer/0", "discussion-7/turn.0/0"]);
+  });
+
+  it("names a finished step's hand-off: its headline and each item, read as one line each (a list marker or # is text there)", () => {
+    const step = (message: unknown): TimelineItem => ({ id: "step-8", kind: "step", step: { phase: "PLAN", round: 1, agent: "codex", startedAt: 0, activities: [], dropped: 0, message } } as never);
+    const item = step({
+      from: "codex", to: "claude", kind: "review",
+      headline: '1. Plan v1 "Fix [app](src/app.ts)" · [docs](https://example.com/d)',
+      items: ["# [one](a.md) and [two](b.md)", "no link", "mail [me](mailto:x@example.test)", "[nine](i.md)"],
+    });
+    expect(linkParts(item).map((p) => [p.part, p.inline])).toEqual([
+      ["message.headline", true], ["message.item.0", true], ["message.item.1", true], ["message.item.2", true], ["message.item.3", true],
+    ]);
+    // A headline that reads as a list item, or an item as a heading, as a whole text: its links are the same ones, in order.
+    expect(inlineLinkRefs("1. a [x](x.md)").map((r) => r.href)).toEqual(["x.md"]);
+    expect(documentLinkSites([item]).map((s) => [s.part, s.ordinal, s.href, s.web ?? false])).toEqual([
+      ["message.headline", 0, "src/app.ts", false],
+      ["message.headline", 1, "https://example.com/d", true],
+      ["message.item.0", 0, "a.md", false],
+      ["message.item.0", 1, "b.md", false],
+      ["message.item.3", 0, "i.md", false],
+    ]);
+    expect(linkParts(step(undefined))).toEqual([]);
+  });
+
+  it("numbers a run's document's links in its body, after agentduo's comment, as the inspector draws it", () => {
+    const text = "<!-- final plan v2, sha256 [x](comment.md) -->\n# Fix [app](src/app.ts)\n\nSee [site](https://example.com), [dir](src/), [img](a.png) and [plan](docs/plan.md#L3).\n";
+    expect(artifactLinkSites("plan", text)).toEqual([
+      { itemId: "artifact:plan", part: "body", ordinal: 0, href: "src/app.ts" },
+      { itemId: "artifact:plan", part: "body", ordinal: 1, href: "https://example.com", web: true },
+      { itemId: "artifact:plan", part: "body", ordinal: 4, href: "docs/plan.md#L3" },
+    ]);
+  });
+
+  it("reads a Markdown document's link destinations as its editor does: nested, in lists and quotes, never in code", () => {
+    const text = "# [h](a.md)\n\nText **[b](<b c.md>)** and [p](docs/plan\\(1\\).md \"t\")\n\n- [one](1.md)\n  - [two](2.md)\n\n> [q](q.md)\n\n```\n[not](code.md)\n```\n\n`[not](span.md)` [web](https://example.com)\n";
+    expect(linkDestinations(text)).toEqual(["a.md", "b c.md", "docs/plan(1).md", "1.md", "2.md", "q.md", "https://example.com"]);
   });
 });
 
@@ -393,6 +444,21 @@ describe("document requests", () => {
 
   it("accepts each request, with ids, and drops anything else it carries (never a path)", () => {
     expect(parseDesktopRequest({ ...open, path: "/etc/passwd", href: "/etc/passwd", file: "/etc/passwd" })).toEqual(open);
+    // A web link is named by its id too: a URL the page sends is dropped, and only an id is accepted.
+    const web = { ...open, method: "document.openWeb" };
+    expect(parseDesktopRequest({ ...web, url: "https://evil.example" })).toEqual(web);
+    expect(() => parseDesktopRequest({ ...web, linkId: "https://evil.example" })).toThrow();
+    // A document's link is named by its destination as the document writes it (main finds it in the saved file), never a path.
+    for (const method of ["document.follow", "document.followWeb"]) {
+      const follow = { method, documentId: "d4", destination: "../src/util.py#L3" };
+      expect(parseDesktopRequest({ ...follow, path: "/etc/passwd", url: "https://evil.example" })).toEqual(follow);
+      expect(() => parseDesktopRequest({ ...follow, destination: "" })).toThrow();
+      expect(() => parseDesktopRequest({ ...follow, destination: "a\u0000b" })).toThrow();
+      expect(() => parseDesktopRequest({ ...follow, destination: "a\nb" })).toThrow();
+      expect(() => parseDesktopRequest({ ...follow, destination: "x".repeat(4097) })).toThrow();
+      expect(() => parseDesktopRequest({ ...follow, destination: 3 })).toThrow();
+      expect(() => parseDesktopRequest({ ...follow, documentId: "/etc/passwd" })).toThrow();
+    }
     expect(parseDesktopRequest({ method: "document.reload", documentId: "d4", path: "/x" })).toEqual({ method: "document.reload", documentId: "d4" });
     expect(parseDesktopRequest({ method: "document.close", documentId: "d4" })).toEqual({ method: "document.close", documentId: "d4" });
     expect(parseDesktopRequest({ method: "document.dirty", documentId: "d4", dirty: true })).toEqual({ method: "document.dirty", documentId: "d4", dirty: true });

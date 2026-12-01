@@ -224,7 +224,14 @@ export function markdownBody(text: string, actions: Pick<Actions, "copy" | "link
   return h("div", { class: "md" }, ...blockNodes(parseMarkdown(text), actions, links));
 }
 
-const inlineText = (text: string): Node[] => inlineNodes(parseInline(text));
+/**
+ * One line of inline Markdown (a step's headline, one of its items). `site` names the timeline item and the part, so its
+ * links go to `actions.link` with their ordinals, as `markdownBody`'s do.
+ */
+export function inlineText(text: string, actions?: Pick<Actions, "link">, site?: { itemId: string; part: string }): Node[] {
+  const links: LinkCounter | null = site && actions?.link ? { itemId: site.itemId, part: site.part, next: 0, hook: actions.link.bind(actions) } : null;
+  return inlineNodes(parseInline(text), links);
+}
 
 // ------------------------------------------------------------------ the rail: activities, steps, answers
 const STATUS_CLASS: Record<Activity["status"], string> = { running: "s-run", ok: "s-ok", error: "s-err", denied: "s-warn" };
@@ -274,13 +281,15 @@ const MESSAGE_VIEWS: Partial<Record<Message["kind"], { command: WebviewCommand; 
   review: { command: "openReview", label: "Open review" },
 };
 
-function messageRow(m: Message, actions: Actions): HTMLElement {
+/** `itemId`: the timeline item the step is, for the links of its headline (`message.headline`) and items (`message.item.<n>`). */
+function messageRow(m: Message, actions: Actions, itemId?: string): HTMLElement {
   const items = m.items.slice(0, 8);
   const view = MESSAGE_VIEWS[m.kind];
+  const site = (part: string) => (itemId === undefined ? undefined : { itemId, part });
   return row("row-msg",
     h("div", { class: "handoff" }, `${partyLabel(m.from)} → ${partyLabel(m.to)}`),
-    h("div", { class: "headline" }, ...inlineText(m.headline)),
-    items.length ? h("ul", { class: "md-list items" }, ...items.map((i) => h("li", {}, ...inlineText(i)))) : null,
+    h("div", { class: "headline" }, ...inlineText(m.headline, actions, site("message.headline"))),
+    items.length ? h("ul", { class: "md-list items" }, ...items.map((i, n) => h("li", {}, ...inlineText(i, actions, site(`message.item.${n}`))))) : null,
     m.items.length > items.length ? h("div", { class: "muted small" }, `… ${m.items.length - items.length} more`) : null,
     view ? linkButton(view.label, "go-to-file", () => actions.command(view.command)) : null);
 }
@@ -304,14 +313,15 @@ export function viewUsageText(s: Pick<ViewState, "totals" | "live" | "totalsBy" 
   return cliUsageText(live ? withLive(s.totalsBy, s.liveBy) : s.totalsBy);
 }
 
-function stepCard(step: StepCard, actions: Actions, live: { now: number } | null): HTMLElement {
+/** `itemId`: the timeline item a finished step is (a step under way has none: its links open once it is one). */
+function stepCard(step: StepCard, actions: Actions, live: { now: number } | null, itemId?: string): HTMLElement {
   const warn = step.entry?.kind === "warn";
   const time = live ? formatClock((live.now - step.startedAt) / 1000) : formatDuration(step.durationSec);
   const meta = [`${stageName(step.phase)} r${step.round}`, time, live ? "" : stepUsage(step)].filter(Boolean).join(" · ");
   const rows = [
     ...activityRows(step.activities, step.dropped, !!live, actions),
     ...(live && !step.message ? working(step.activities, "Working…") : []),
-    step.message ? messageRow(step.message, actions) : null,
+    step.message ? messageRow(step.message, actions, itemId) : null,
     step.entry && (!step.message || warn) ? row(`row-text ${warn ? "s-warn" : "s-ok"}`, h("span", { class: warn ? "warn-text" : "" }, `${step.entry.status}: ${step.entry.summary}`)) : null,
   ];
   return h("article", { class: `turn${live ? " live" : warn ? " warn" : ""}`, label: `${step.phase} round ${step.round}` },
@@ -518,7 +528,7 @@ function timelineItem(item: TimelineItem, actions: Actions): HTMLElement {
     case "run":
       return h("div", { class: "run-divider" }, h("span", { class: "run-id" }, `Run ${item.runId}`), h("span", { class: "run-task" }, item.task.split("\n")[0]!.slice(0, 200)));
     case "step":
-      return stepCard(item.step, actions, null);
+      return stepCard(item.step, actions, null, item.id);
     case "answer":
       return answerCard(item.turn, actions, null, { itemId: item.id, part: "answer" });
     case "discussion":

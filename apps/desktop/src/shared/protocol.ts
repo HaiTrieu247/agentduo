@@ -14,8 +14,8 @@ import type { ResearchInfo, TeamEdit } from "@agentduo/engine/config/configurati
 import { RESEARCH_ROLES, type ResearchMemberEntry } from "@agentduo/engine/research/config";
 import {
   DOCUMENT_BASES, DOCUMENT_CLOSE_OUTCOMES, DOCUMENT_ID, DOCUMENT_LINK_ID, DOCUMENT_REQUEST_ID, DOCUMENT_REVISION, MAX_DOCUMENT_CHARS, isWritableText,
-  type DocumentBase, type DocumentBaseKind, type DocumentCloseOutcome, type DocumentCloseReason, type DocumentInfo, type DocumentLinkGrant, type DocumentOpened,
-  type DocumentSaved,
+  type ArtifactLinks, type DocumentBase, type DocumentBaseKind, type DocumentCloseOutcome, type DocumentCloseReason, type DocumentInfo, type DocumentLinkGrant,
+  type DocumentOpened, type DocumentSaved, type DocumentWebOpened,
 } from "./documents.js";
 
 export { ProtocolError };
@@ -274,6 +274,11 @@ export type DesktopRequest =
   // never sends a path to read or write.
   /** Opens the file a link of the chat's text points to. `view`: the attachment the page was shown by, as chat.message's. */
   | { method: "document.open"; projectId: string; conversationId: string; view: number; linkId: string }
+  /** Opens the web page (http or https) a link of the chat's text points to, in the browser: by the id main granted, never a URL. */
+  | { method: "document.openWeb"; projectId: string; conversationId: string; view: number; linkId: string }
+  /** A link of an open Markdown document, by its destination as the saved file writes it (main checks the file has it). */
+  | { method: "document.follow"; documentId: string; destination: string }
+  | { method: "document.followWeb"; documentId: string; destination: string }
   /**
    * Opens the workspace's file of a change a run made, by the list main handed out and its index (as `changes.file`),
    * for the conversation whose run it is.
@@ -322,7 +327,8 @@ export interface DesktopResults {
   "chat.message": { accepted: boolean };
   "chat.draft": { saved: true };
   "run.inspect": FocusedRun | null;
-  "artifact.read": ArtifactContent;
+  /** With the ids of its links that open, for the conversation's view (null: none are granted, they are drawn as text). */
+  "artifact.read": ArtifactContent & { links: ArtifactLinks | null };
   "changes.list": ChangeListView;
   "changes.file": ChangeFile;
   "settings.read": ConfigurationView;
@@ -349,6 +355,9 @@ export interface DesktopResults {
   "diagnostics.export": { file: string } | null;
   "link.open": { opened: true };
   "document.open": DocumentOpened;
+  "document.openWeb": DocumentWebOpened;
+  "document.follow": DocumentOpened;
+  "document.followWeb": DocumentWebOpened;
   "document.openChange": DocumentOpened;
   "document.base": DocumentBase;
   "document.reload": DocumentOpened;
@@ -393,6 +402,8 @@ const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !
 /** Projects use a hash of their canonical path; Conversations uses its reserved id above. */
 export const PROJECT_ID = /^[a-f0-9]{16}$/;
 const LIST_ID = /^l[0-9]{1,9}$/;
+/** A link's destination as a document writes it: main compares it with the saved file's links, so it is never longer than one. */
+const MAX_DESTINATION = 4096;
 
 function obj(v: unknown, what: string): Obj {
   if (!isObj(v)) throw new ProtocolError(`${what} must be an object`);
@@ -498,7 +509,7 @@ const METHODS: readonly DesktopMethod[] = [
   "conversation.select", "conversation.archive", "conversation.archived", "conversation.restore", "conversation.delete", "chat.message", "chat.draft", "run.inspect", "artifact.read", "changes.list", "changes.file", "settings.read", "settings.update",
   "settings.clear", "settings.openFile", "team.read", "team.openIdentity", "team.save", "team.reset", "team.identity.read", "team.identity.write", "team.identity.reset",
   "team.identity.defaults", "research.read", "research.save", "research.reset", "folder.open", "cli.status", "cli.pick", "doctor.run", "account.usage", "diagnostics.collect", "diagnostics.export",
-  "link.open", "document.open", "document.openChange", "document.base", "document.reload", "document.save", "document.dirty", "document.close", "document.closeResponse", "update.check", "update.install",
+  "link.open", "document.open", "document.openWeb", "document.follow", "document.followWeb", "document.openChange", "document.base", "document.reload", "document.save", "document.dirty", "document.close", "document.closeResponse", "update.check", "update.install",
 ];
 
 /** A message the chat may send main: the VS Code webview's, without what has no meaning here. */
@@ -703,13 +714,21 @@ export function parseDesktopRequest(v: unknown): DesktopRequest {
       return { method, projectId: projectId(o.projectId) };
     case "link.open":
       return { method, link: oneOf(o.link, Object.keys(LINKS) as LinkName[], "link") };
-    case "document.open": {
+    case "document.open":
+    case "document.openWeb": {
       if (typeof o.linkId !== "string" || !DOCUMENT_LINK_ID.test(o.linkId)) throw new ProtocolError("linkId is not a link id");
       return { method, projectId: projectId(o.projectId), conversationId: conversationId(o.conversationId), view: int(o.view, "view"), linkId: o.linkId };
     }
     case "document.openChange": {
       if (typeof o.listId !== "string" || !LIST_ID.test(o.listId)) throw new ProtocolError("listId is not a change list id");
       return { method, projectId: projectId(o.projectId), conversationId: conversationId(o.conversationId), listId: o.listId, index: int(o.index, "index", 100_000) };
+    }
+    case "document.follow":
+    case "document.followWeb": {
+      if (typeof o.destination !== "string" || !o.destination || o.destination.length > MAX_DESTINATION || /[\u0000-\u001f\u007f]/.test(o.destination)) {
+        throw new ProtocolError("destination is not a link destination");
+      }
+      return { method, documentId: documentId(o.documentId), destination: o.destination };
     }
     case "document.base":
       return { method, documentId: documentId(o.documentId), base: oneOf(o.base, DOCUMENT_BASES, "base") };
@@ -757,5 +776,5 @@ export function trustedSender(s: SenderInfo): boolean {
   }
 }
 
-export type { DocumentBase, DocumentBaseKind, DocumentCloseOutcome, DocumentCloseReason, DocumentInfo, DocumentLinkGrant, DocumentOpened, DocumentSaved };
+export type { ArtifactLinks, DocumentBase, DocumentBaseKind, DocumentCloseOutcome, DocumentCloseReason, DocumentInfo, DocumentLinkGrant, DocumentOpened, DocumentSaved, DocumentWebOpened };
 export type { ArtifactName, ConfigScope, ConfigurationView, HostMessage, WebviewMessage };

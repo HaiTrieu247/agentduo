@@ -310,6 +310,8 @@ export interface ViewerContext {
   save?(): void;
   /** The viewer's text moved into or out of the code frame (`DocumentViewer.inFrame`): the pane shows it again. */
   reshaped?(): void;
+  /** The user followed a link of the document (⌘/Ctrl+click, the link bar's Open): its destination as written, and its text. */
+  follow?(destination: string, label: string): void;
 }
 
 /** What a format's viewer gives the "Mở" panel (documents.ts); a new format registers one in `VIEWERS` there. */
@@ -410,6 +412,11 @@ export function createMarkdownViewer(ctx: ViewerContext): DocumentViewer {
     return s;
   };
 
+  // How a link is followed, said in its tooltip under its destination: a click edits it unless the file is open to read.
+  const mac = /mac/i.test(win.navigator?.platform ?? "");
+  const followHint = ctx.readOnly ? "Bấm để mở" : `${mac ? "⌘" : "Ctrl"}+bấm để mở`;
+  const linkTitle = (destination: string): string => (destination ? `${destination}\n${followHint}` : "");
+
   let model = parseMarkdownDocument(ctx.info.text);
   const trees = new Map<string, MdBlock[]>();
   const fields = new WeakMap<HTMLElement, Field>();
@@ -503,11 +510,14 @@ export function createMarkdownViewer(ctx: ViewerContext): DocumentViewer {
   // One row in the panel: the field says what it is (its name, and the link icon before it).
   linkInput.setAttribute("aria-label", "Đích liên kết");
   linkInput.placeholder = "Đích liên kết";
+  const linkOpen = make("button", "btn small doc-link-open", "Mở");
+  linkOpen.type = "button";
+  linkOpen.title = "Mở đích liên kết (file đã lưu)";
   const unlinkBtn = make("button", "btn small doc-unlink", "Bỏ liên kết");
   unlinkBtn.type = "button";
   const linkDone = make("button", "btn small doc-link-done", "Xong");
   linkDone.type = "button";
-  linkBar.append(linkLabel, linkInput, unlinkBtn, linkDone);
+  linkBar.append(linkLabel, linkInput, linkOpen, unlinkBtn, linkDone);
   linkBar.hidden = true;
 
   // The toolbar and the link bar stay at the top while the page scrolls under them.
@@ -543,11 +553,16 @@ export function createMarkdownViewer(ctx: ViewerContext): DocumentViewer {
           break;
         }
         case "link": {
-          // A span, never an anchor: the editor follows and loads nothing a document names.
+          // A span, never an anchor: the page loads nothing a document names. A link is followed only by the user
+          // (⌘/Ctrl+click, the link bar's Open, a click or Enter in a file open to read), through main (`ctx.follow`).
           const a = make("span", "doc-link");
           a.dataset.dest = n.destination;
           if (n.title !== null) a.dataset.title = n.title;
-          a.title = n.destination;
+          a.title = linkTitle(n.destination);
+          if (ctx.readOnly) {
+            a.setAttribute("role", "link");
+            a.tabIndex = 0;
+          }
           drawInlines(a, n.children, raws);
           target.append(a);
           break;
@@ -1155,6 +1170,7 @@ export function createMarkdownViewer(ctx: ViewerContext): DocumentViewer {
     currentLink = link;
     linkBar.hidden = !link || ctx.readOnly;
     if (!link) return;
+    linkOpen.disabled = !link.dataset.dest;
     if (doc.activeElement !== linkInput) linkInput.value = link.dataset.dest ?? "";
     if (focusInput) {
       linkInput.focus();
@@ -1168,9 +1184,44 @@ export function createMarkdownViewer(ctx: ViewerContext): DocumentViewer {
     const el = fieldOf(link);
     if (!el || link.dataset.dest === value) return;
     link.dataset.dest = value;
-    link.title = value;
+    link.title = linkTitle(value);
+    linkOpen.disabled = !value;
     sync(el);
   }
+
+  /** Follows a drawn link: its destination as the document writes it, and its text for the tab while it opens. */
+  function followLink(link: HTMLElement): void {
+    const destination = link.dataset.dest ?? "";
+    if (destination) ctx.follow?.(destination, (link.textContent ?? "").trim() || destination);
+  }
+
+  const linkAt = (t: EventTarget | null): HTMLElement | null => {
+    const link = t instanceof win.Element ? t.closest<HTMLElement>(".doc-link") : null;
+    return link && page.contains(link) ? link : null;
+  };
+  // ⌘/Ctrl+click follows a link; a plain click puts the caret in it, to edit it (in a file open to read, a click follows).
+  page.addEventListener("click", (e) => {
+    const link = linkAt(e.target);
+    if (!link || !(ctx.readOnly || e.metaKey || e.ctrlKey)) return;
+    e.preventDefault();
+    followLink(link);
+  });
+  page.addEventListener("keydown", (e) => {
+    const link = ctx.readOnly && e.key === "Enter" && !e.isComposing ? linkAt(e.target) : null;
+    if (!link || link !== e.target) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    followLink(link);
+  });
+  // While ⌘/Ctrl is held over the page, links show the hand: a click on one follows it.
+  const followCue = (e: MouseEvent | KeyboardEvent) => root.classList.toggle("doc-follow", e.metaKey || e.ctrlKey);
+  page.addEventListener("mousemove", followCue);
+  root.addEventListener("keydown", followCue);
+  root.addEventListener("keyup", followCue);
+  page.addEventListener("mouseleave", () => root.classList.remove("doc-follow"));
+  linkOpen.addEventListener("click", () => {
+    if (currentLink?.isConnected) followLink(currentLink);
+  });
 
   linkInput.addEventListener("input", () => setDestination(linkInput.value));
   const backToLink = () => {

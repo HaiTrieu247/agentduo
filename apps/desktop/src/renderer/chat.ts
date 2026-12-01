@@ -8,6 +8,7 @@ import { reduce, type ViewState } from "@agentduo/host/viewState";
 import type { CodexCatalog } from "@agentduo/engine/config/models";
 import type { DesktopEvent } from "../shared/protocol.js";
 import { call, el, errorText } from "./bridge.js";
+import { markLink } from "./link-marks.js";
 
 type Ui = ReturnType<typeof createUi>;
 
@@ -22,8 +23,11 @@ export interface Mount {
   queue: HostMessage[];
   frame: number;
   draftTimer: ReturnType<typeof setTimeout> | null;
-  /** "Mở": the ids main granted to this chat's links to files, for the view they were granted for (by `siteKey`). */
-  links: { view: number; ids: Map<string, string> };
+  /**
+   * "Mở": the ids main granted to this chat's links, for the view they were granted for (by `siteKey`); `web` holds the
+   * ids of links to web pages, which open in the browser instead of the panel.
+   */
+  links: { view: number; ids: Map<string, string>; web: Set<string> };
 }
 
 export interface ChatHooks {
@@ -46,31 +50,20 @@ export const siteKey = (s: LinkSite): string => `${s.itemId}|${s.part}|${s.ordin
  */
 export function applyGrants(mount: Pick<Mount, "view" | "links">, e: Extract<DesktopEvent, { type: "documentLinks" }>): boolean {
   if (e.view < mount.view || e.view < mount.links.view) return false;
-  if (e.view > mount.links.view) mount.links = { view: e.view, ids: new Map() };
+  if (e.view > mount.links.view) mount.links = { view: e.view, ids: new Map(), web: new Set() };
   if (e.revoked.length) {
     const gone = new Set(e.revoked);
     for (const [key, id] of mount.links.ids) if (gone.has(id)) mount.links.ids.delete(key);
+    for (const id of gone) mount.links.web.delete(id);
   }
-  for (const g of e.links) mount.links.ids.set(siteKey(g), g.linkId);
+  for (const g of e.links) {
+    mount.links.ids.set(siteKey(g), g.linkId);
+    if (g.web) mount.links.web.add(g.linkId);
+  }
   return true;
 }
 
-/** Draws a link of the chat as one that opens (an id is granted for it) or as the plain link it is otherwise. */
-export function markLink(el: HTMLElement, linkId: string | undefined): void {
-  if (linkId) {
-    el.classList.add("md-link-open");
-    el.dataset.linkId = linkId;
-    el.setAttribute("role", "link");
-    el.setAttribute("tabindex", "0");
-    el.setAttribute("aria-description", "Mở trong AgentDuo");
-  } else if (el.dataset.linkId !== undefined) {
-    el.classList.remove("md-link-open");
-    delete el.dataset.linkId;
-    el.removeAttribute("role");
-    el.removeAttribute("tabindex");
-    el.removeAttribute("aria-description");
-  }
-}
+export { markLink };
 
 const DRAFT_MS = 400;
 
@@ -106,7 +99,7 @@ export class ChatHost {
     const opening = !mount;
     if (!mount) {
       const root = el("div", { class: "app chat-mount", attrs: { "aria-busy": "true" } });
-      mount = { projectId, conversationId, view: 0, state: null, ui: null, root, queue: [], frame: 0, draftTimer: null, links: { view: 0, ids: new Map() } };
+      mount = { projectId, conversationId, view: 0, state: null, ui: null, root, queue: [], frame: 0, draftTimer: null, links: { view: 0, ids: new Map(), web: new Set() } };
       this.mounts.set(key, mount);
       this.area.append(root);
       this.listenForLinks(mount);
@@ -152,7 +145,7 @@ export class ChatHost {
       findFiles: (seq, query) => send({ type: "findFiles", seq, query }),
       link: (el, site) => {
         el.dataset.docSite = siteKey(site);
-        markLink(el, mount.links.ids.get(el.dataset.docSite));
+        this.markOne(mount, el);
       },
       draft: (text) => {
         if (mount.draftTimer) clearTimeout(mount.draftTimer);
@@ -174,26 +167,49 @@ export class ChatHost {
     });
   }
 
-  /** "Mở": a click (or Enter) on a link that opens goes to the window, with the link's id. */
+  /**
+   * "Mở": a click (or Enter) on a link that opens goes, with the link's id, to the window (a file, shown in the panel) or
+   * to main (a web page, given to the browser).
+   */
   private listenForLinks(mount: Mount): void {
     const linkOf = (t: EventTarget | null): HTMLElement | null => (t instanceof Element ? t.closest<HTMLElement>(".md-link-open[data-link-id]") : null);
+    const follow = (link: HTMLElement): void => {
+      if (link.dataset.web !== undefined) this.openWeb(mount, link.dataset.linkId!);
+      else this.hooks.openDocument(mount, link.dataset.linkId!, (link.textContent ?? "").trim() || link.title);
+    };
     mount.root.addEventListener("click", (e) => {
       const link = linkOf(e.target);
       if (!link || !mount.root.contains(link)) return;
       e.preventDefault();
-      this.hooks.openDocument(mount, link.dataset.linkId!, (link.textContent ?? "").trim() || link.title);
+      follow(link);
     });
     mount.root.addEventListener("keydown", (e) => {
       const link = e.key === "Enter" && !e.isComposing ? linkOf(e.target) : null;
       if (!link || link !== e.target) return;
       e.preventDefault();
-      this.hooks.openDocument(mount, link.dataset.linkId!, (link.textContent ?? "").trim() || link.title);
+      follow(link);
     });
+  }
+
+  /** A link to a web page: main gives it to the browser; when it cannot (the link is no longer this view's), the chat says why. */
+  private openWeb(mount: Mount, linkId: string): void {
+    const fail = (text: string) => this.receive(mount, { type: "actions", actions: [{ type: "note", text, tone: "error" }] });
+    void call({ method: "document.openWeb", projectId: mount.projectId, conversationId: mount.conversationId, view: mount.links.view, linkId })
+      .then((r) => {
+        if (!r.ok) fail(r.error.message);
+      })
+      .catch((e) => fail(errorText(e)));
+  }
+
+  /** One drawn link as main's ids now say. */
+  private markOne(mount: Mount, el: HTMLElement): void {
+    const id = mount.links.ids.get(el.dataset.docSite!);
+    markLink(el, id, id !== undefined && mount.links.web.has(id));
   }
 
   /** Every drawn link of the mount drawn again as main's ids now say. */
   private markLinks(mount: Mount): void {
-    for (const el of Array.from(mount.root.querySelectorAll<HTMLElement>("[data-doc-site]"))) markLink(el, mount.links.ids.get(el.dataset.docSite!));
+    for (const el of Array.from(mount.root.querySelectorAll<HTMLElement>("[data-doc-site]"))) this.markOne(mount, el);
   }
 
   /** Main's ids for a conversation's links to files (new ones, revoked ones). */
@@ -209,7 +225,7 @@ export class ChatHost {
     if (e.view < mount.view) return; // an earlier view's: the conversation was opened again since
     if (e.view > mount.links.view) {
       // A new view: the ids of the earlier one are no longer valid (main revoked them); the new ones follow.
-      mount.links = { view: e.view, ids: new Map() };
+      mount.links = { view: e.view, ids: new Map(), web: new Set() };
       this.markLinks(mount);
     }
     mount.view = e.view;

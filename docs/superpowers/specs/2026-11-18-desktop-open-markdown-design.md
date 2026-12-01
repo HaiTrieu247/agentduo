@@ -2,6 +2,10 @@
 
 Status: implemented (desktop). Built by an agentduo team run (T1–T4: the contract, the Markdown model, the file service, the page), finished by hand (T5: quit, window close and restart into an update). Code: `apps/desktop/src/shared/documents.ts` (types, link rules, the table of link ids, the Markdown model's API), `apps/desktop/src/shared/protocol.ts` (requests, results, events, validation), `shared/markdown-document.ts`, `main/documents.ts`, `main/document-lifecycle.ts`, `renderer/documents.ts`, `renderer/markdown-editor.ts`. Tests: `apps/desktop/test/document-*.test.ts`, `documents*.test.ts`, `markdown-*.test.ts`, and the Electron suites `test/e2e/open-markdown-qa.test.ts`, `open-markdown-editor.test.ts` (the page against the real file service) and `open-lifecycle.test.ts` (the whole app: quit and window close). What was run: `apps/desktop/VERIFICATION.md`.
 
+Amended 2026-12-01 by section 11: a link of the chat to a web page (http, https) opens in the browser, by an id main grants like a file's.
+
+Amended 2026-12-01 by section 12: every link drawn in the link colour opens. A link that opens nothing is drawn as text; the links of a step's hand-off and of the run's documents (Plan, Report) open like the chat's; a link of a Markdown document in Mở opens with ⌘/Ctrl+click or the link bar's Open.
+
 Amended 2026-11-30 by section 10: every text file of a codebase opens (in a code editor, Monaco), with the lines that differ from Git HEAD or from the start of the conversation's run marked, and a file opens in a tab of the right-hand panel beside the chat instead of over it. Where sections 1 to 9 say otherwise, section 10 holds.
 
 Brief: a user clicks a link to a `.md` file in a message of the chat (the PM's, an agent's), sees it as formatted Markdown in the app, edits it in place, and saves it on purpose into the file the link points to. The feature is called "Mở". Desktop only; other file types come later without redesigning the click on a link.
@@ -31,9 +35,9 @@ The target of a link comes from the chat text **main** owns, never from the rend
 
 ## 3. From a link in the chat to an id
 
-1. Which text has clickable links. `linkParts(item)` lists, per timeline item, the parts the chat draws with its Markdown renderer: the PM's `text`, an agent's `answer`, a discussion's final `answer` and each turn's `turn.<n>`. The user's own messages, `document` cards (drawn as plain text) and notes are not sources. A new source is one more case there and the same part name in the renderer.
+1. Which text has clickable links (amended by section 12: a finished step's hand-off too). `linkParts(item)` lists, per timeline item, the parts the chat draws with its Markdown renderer: the PM's `text`, an agent's `answer`, a discussion's final `answer` and each turn's `turn.<n>`. The user's own messages, `document` cards (drawn as plain text) and notes are not sources. A new source is one more case there and the same part name in the renderer.
 2. Which links. `markdownLinks(text)` lists a part's links in document order (inline links of a paragraph or heading, list items in order, a quote's blocks, a table's head cells then rows; links in code are not links). It uses the chat's own parser (`@agentduo/webview/markdown`), so the numbering matches what is drawn. That parser reads the target as written: `<…>` may hold spaces (`[x](<docs/my notes.md>)`), a bare target may hold balanced parentheses (`docs/a(1).md`), a title (`"…"`, `'…'`) is dropped, a backslash stays (a Windows path), and nothing is percent-decoded there (that is `resolveLink`'s one decoding). Links are never read by a second extractor in `documents.ts`: main and the renderer share this one, so their ordinals agree. The renderer must number the links it draws in the same order: a link's **ordinal** is its index in that list.
-3. Which of them open. `documentLinkSites(timeline)` keeps those whose file name has an extension in `DOCUMENT_FORMATS` (`linkFormat`: the extension of the path the link names, after the scheme, query, fragment and `:line` are taken off). A link to anything else gets no id and is drawn as it is today. This is what makes new formats free: the filter is the registry.
+3. Which of them open (amended by section 11: a link to a web page too). `documentLinkSites(timeline)` keeps those whose file name has an extension in `DOCUMENT_FORMATS` (`linkFormat`: the extension of the path the link names, after the scheme, query, fragment and `:line` are taken off). A link to anything else gets no id and is drawn as text (section 12). This is what makes new formats free: the filter is the registry.
 4. Ids. `DocumentLinkTable.sync(owner, view, sites, fresh)` gives each site an id and returns `{ grants, revoked }`. Main posts a `documentLinks` event `{ projectId, conversationId, view, links: [{ linkId, itemId, part, ordinal }], revoked }`. The event never carries the target. The page matches a drawn link to its id by `(itemId, part, ordinal)`; a link with an id is drawn as clickable, and clicking sends `document.open { projectId, conversationId, view, linkId }`. No other behaviour depends on the kind of file.
 
 Mapping and revocation (`DocumentLinkTable`; owner is `<projectId>/<conversationId>`):
@@ -193,3 +197,81 @@ Unsaved changes (amending section 8): closing a tab asks the three choices for t
 ### Out of scope
 
 A side-by-side diff; comparing with any commit but HEAD; creating, renaming or deleting a file ("save as"); reloading a file changed on disk while it is open (a save still refuses `changed-on-disk`, section 6); VS Code and the CLI.
+
+## 11. Links to web pages (2026-12-01)
+
+The user asked: a link of an answer to a page on the web ("Tài liệu GitHub") was drawn as a link and did nothing when
+clicked. It now opens in the system's browser. Files keep everything above; a web link goes beside them through the same
+grants, so the renderer still never names what a link points to.
+
+- Which. `webLink(href)` (`shared/documents.ts`): an absolute `http:` or `https:` URL with a host, as the URL parser
+  writes it, at most 4096 characters, no control characters. Anything else is no web link: `mailto:`, `javascript:`,
+  `file:` (that is a file's link), `data:`, a scheme-relative `//host/…`, a bare `example.com`, and a URL with a user
+  name or password in it.
+- Ids. `documentLinkSites` keeps a web link as a site with `web: true` (before the file check; `linkFormat` refuses a
+  scheme other than `file:` anyway), numbered among every link of the text as before. `DocumentLinkTable` grants it an id
+  like a file's, and its grant carries `web: true`, never the URL. The same view, revocation and limit rules hold.
+- Opening. The page draws a granted web link as a link (`md-link-open`, `data-web`, "Mở trong trình duyệt"; its tooltip
+  is the URL the chat's renderer already shows) and a click or Enter sends `document.openWeb { projectId,
+  conversationId, view, linkId }`. Main checks the view (`ProjectManager.webPage`), takes the URL from its table only for
+  an id granted to a web link (`DocumentService.webPage`; a file's id, or an id of another view, is `link-stale`), and
+  gives it to `shell.openExternal`. No tab opens. A refusal is a note in that chat.
+- Tests: `document-protocol.test.ts` (`webLink`, sites, the request accepts an id and drops a URL),
+  `document-links.test.ts` and `document-links-qa.test.ts` (grants, `webPage`, the dispatcher gives the browser the URL
+  of the id it was asked and nothing else), `document-view.test.ts` (`applyGrants`, `markLink`), and
+  `test/e2e/open-code.test.ts` (a click and Enter on "Tài liệu GitHub" reach `shell.openExternal`, and no tab opens).
+- Out of scope: VS Code's chat. (Links in a Markdown document shown in Mở: section 12.)
+
+## 12. Every link drawn as one opens (2026-12-01)
+
+The user asked: everything drawn in the link colour (green), as against plain text, must open what it points to. Before
+this, four kinds did not: a chat link main gave no id (a folder, a picture, `mailto:`), the links of a step's hand-off
+(its headline and items), the links of the run's documents in the inspector (Plan, Report, Review, Feedback), and the
+links of a Markdown document in Mở (green and underlined, a click only placed the caret). Now each either opens or is
+not drawn as a link. The boundary of section 2 holds throughout: the page names a link by an id main granted, or, in a
+document, by the destination the saved file writes, which main checks.
+
+- What looks like a link. In the desktop, `.md-link` (the chat's renderer, shared with VS Code) is drawn as the text
+  around it (`body.agentduo-desktop .md-link { color: inherit }`, its target still the tooltip); only `.md-link-open`
+  (an id is granted: `markLink`, `renderer/link-marks.ts`) gets the link colour, the underline, the pointer and the focus
+  ring (`styles/documents.css`). A link of an answer still streaming, or of a step under way, has no id yet and is text
+  until its item is in the timeline. VS Code's chat is unchanged.
+- A step's hand-off. `linkParts` gives a finished step's message as `message.headline` and `message.item.<n>` (every
+  item, also those the card folds away: an id for an undrawn link opens nothing), each marked `inline`: it is one line
+  of inline Markdown, read with `inlineLinkRefs` (`parseInline`), so a headline that starts with `1.` or `#` is not read
+  as a list or a heading. The renderer draws the same parts with `inlineText(text, actions, site)` and the timeline
+  item's id (`stepCard`/`messageRow`), so the ordinals agree; the step under way gets no site.
+- The run's documents. `artifact.read` now returns, beside the text, `links: { view, links: [{ linkId, ordinal, web? }] }`
+  or null. Main (`ProjectManager.artifactLinks` → `DocumentService.artifactLinks`) numbers the links of the body as the
+  inspector draws it (`documentParts`, moved to `shared/documents.ts`: agentduo's comment on top is not part of it), in
+  the item `artifact:<name>`, part `body` (`artifactLinkSites`), and grants them in the conversation's table for the
+  view it is shown by: the chat's next sync keeps them (`DocumentService` holds each owner's chat sites and run document
+  sites and syncs them together, the documents' last so the cap keeps them), reading the document again replaces its
+  sites (an unchanged body keeps its ids), and a new view drops them with the rest until the inspector reads the
+  document again. The ids go through `document.open` and `document.openWeb` unchanged; a relative path is read from the
+  conversation's workspace, as a chat link's. No conversation (`conversationId` null) or no view: `links` is null and
+  the links are text. The inspector marks the granted ones (`markLink`) and a click or Enter calls `openLink` (the
+  window: a file through `DocumentController.openLink`, a web page through `document.openWeb`, a refusal as a toast).
+- A Markdown document in Mở. A click on a link still puts the caret in it (it is text to edit); ⌘/Ctrl+click follows
+  it, and so does the link bar's new Open button (`doc-link-open`, off for an empty destination); in a file open to read
+  a click or Enter follows it (the link is `role=link`, focusable). Its tooltip is its destination and how to follow it;
+  while ⌘/Ctrl is held over the page the links show the pointer (`doc-follow`). The viewer calls `ctx.follow(destination,
+  label)`; the controller (`DocumentController.follow`) brings a heading of the document into view for `#…` (decoded
+  once), sends `document.followWeb { documentId, destination }` for a web link (main gives it to the browser; a refusal
+  is a toast, `ControllerDeps.notify`), and `document.follow { documentId, destination }` otherwise, opened in a tab of
+  its own as a chat link is (a refusal is that tab's error). Main (`DocumentService.follow`, `followWeb`) accepts the
+  destination only when the text it holds for the session (as read, reloaded or saved) has a link with exactly that
+  destination, read by the editor's own model (`linkDestinations`, `shared/markdown-document.ts`); else `link-unsaved`
+  ("Save the file, then open the link again"). A code file has none. A relative path is read from the document's own
+  folder (`linkTarget` with its folder as the base), and the new document's origin is the document's. The request
+  carries a destination of at most 4096 characters with no control character, and nothing else is read from it.
+- Tests: `document-protocol.test.ts` (the hand-off's parts and their sites, `artifactLinkSites`, `linkDestinations`,
+  the two new requests), `document-links.test.ts` (a run's document's grants, kept across the chat's sync, replaced on a
+  new read, dropped with a view), `documents.test.ts` (following on real files: the document's folder, the line, a web
+  page, mail, a destination the saved file lacks and the same one after a save, a code file, a closed document),
+  `document-view.test.ts` (the hand-off line's ordinals as drawn, the controller's three ways), and the Electron suites:
+  `open-code.test.ts` (a mail link and a folder link drawn as text; ⌘/Ctrl+click, a plain click, the link bar's Open, a
+  web page and a heading in `guide.md`; an unsaved link refused, then opened after Save) and `desktop.test.ts` (the
+  pipeline's plan title links `app.txt`: the Plan tab's link and the hand-off's open it).
+- Left as it was: a link the parser reads two ways (`ambiguous`, section 3) still gets an id and, clicked, says how to
+  write it; a link to a file that is not there opens a tab that says so.

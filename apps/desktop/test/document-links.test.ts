@@ -21,14 +21,27 @@ const answer = (id: string, text: string) => ({ id, kind: "answer", turn: { stat
 const user = (id: string, text: string) => ({ id, kind: "user", text }) as TimelineItem;
 
 describe("granting ids to the chat's links", () => {
-  it("grants only links to files, numbered among all the links of the text, never sending the target", () => {
+  it("grants links to files and to web pages (marked web), numbered among all the links of the text, never sending the target", () => {
     const { s, events } = make();
-    s.syncLinks(P, C, 1, [pm("a", "[web](https://x.test) [doc](docs/a.md) [code](src/x.ts) [other](<my notes/b.md#h>)")], true);
+    s.syncLinks(P, C, 1, [pm("a", "[web](https://x.test) [doc](docs/a.md) [mail](mailto:a@x.test) [code](src/x.ts) [other](<my notes/b.md#h>)")], true);
     const ev = events[0]!;
-    expect(ev.links.map((l) => [l.itemId, l.part, l.ordinal])).toEqual([["a", "text", 1], ["a", "text", 2], ["a", "text", 3]]);
+    expect(ev.links.map((l) => [l.itemId, l.part, l.ordinal, l.web ?? false])).toEqual([
+      ["a", "text", 0, true], ["a", "text", 1, false], ["a", "text", 3, false], ["a", "text", 4, false],
+    ]);
     expect(JSON.stringify(ev)).not.toContain("docs/a.md");
+    expect(JSON.stringify(ev)).not.toContain("x.test");
     expect(JSON.stringify(ev)).not.toContain("notes");
     expect(ev.links[0]!.linkId).toMatch(/^k\d+$/);
+  });
+
+  it("gives main a web link's page only for its own id and view, and never a file's", () => {
+    const { s, events } = make();
+    s.syncLinks(P, C, 1, [pm("a", "[GitHub docs](https://docs.github.com/en/get-started?x=1#top) [doc](docs/a.md)")], true);
+    const [web, file] = events[0]!.links;
+    expect(s.webPage(P, C, 1, web!.linkId)).toEqual({ ok: true, url: "https://docs.github.com/en/get-started?x=1#top" });
+    expect(s.webPage(P, C, 1, file!.linkId)).toMatchObject({ ok: false, error: { code: "link-stale" } });
+    expect(s.webPage(P, C, 2, web!.linkId)).toMatchObject({ ok: false, error: { code: "link-stale" } });
+    expect(s.webPage(P, "another", 1, web!.linkId)).toMatchObject({ ok: false, error: { code: "link-stale" } });
   });
 
   it("reads the PM's text, an agent's answer, and not the user's own words or code", () => {
@@ -137,6 +150,60 @@ describe("a bare target with escaped parentheses (R29)", () => {
   it("main grants the link with the same target the page reads, so the ids stay in step", () => {
     const { s, events } = make();
     s.syncLinks(P, C, 1, [pm("a", "[w](https://x.test) [open](plan\\(1\\).md) [b](dir\\(x)\\b.md)")], true);
-    expect(events[0]!.links.map((l) => l.ordinal)).toEqual([1, 2]);
+    expect(events[0]!.links.map((l) => l.ordinal)).toEqual([0, 1, 2]);
+  });
+});
+
+describe("the links of a run's document (the inspector's Plan and Report)", () => {
+  const owner = `${P}/${C}`;
+  const PLAN = "<!-- final plan v1, sha256 0123 -->\n# Fix [app](src/app.ts)\n\n[site](https://example.com) [dir](src/) [img](a.png)\n";
+
+  it("grants the ones that open, beside the chat's and for its view: ids and ordinals only, the targets kept by main", () => {
+    const { s, events } = make();
+    s.syncLinks(P, C, 1, [pm("a", "[x](a.md)")], true);
+    const plan = s.artifactLinks(P, C, 1, "plan", PLAN);
+    expect(plan.view).toBe(1);
+    expect(plan.links.map((l) => [l.ordinal, l.web ?? false])).toEqual([[0, false], [1, true]]);
+    expect(JSON.stringify(plan)).not.toContain("src/app.ts");
+    expect(JSON.stringify(plan)).not.toContain("example.com");
+    // The page hears of them as of the chat's, by their item (`artifact:<name>`); `document.open` / `openWeb` take them.
+    expect(events.at(-1)!.links.map((l) => [l.itemId, l.part, l.ordinal])).toEqual([["artifact:plan", "body", 0], ["artifact:plan", "body", 1]]);
+    expect(s.links.href(owner, 1, plan.links[0]!.linkId)).toBe("src/app.ts");
+    expect(s.webPage(P, C, 1, plan.links[1]!.linkId)).toEqual({ ok: true, url: "https://example.com/" });
+    expect(s.webPage(P, C, 1, plan.links[0]!.linkId)).toMatchObject({ ok: false, error: { code: "link-stale" } });
+  });
+
+  it("the chat's next sync keeps them; reading the document again keeps what did not change and revokes what did", () => {
+    const { s, events } = make();
+    s.syncLinks(P, C, 1, [pm("a", "[x](a.md)")], true);
+    const plan = s.artifactLinks(P, C, 1, "plan", PLAN);
+    s.syncLinks(P, C, 1, [pm("a", "[x](a.md)"), pm("b", "[y](b.md)")], false);
+    expect(events.at(-1)!.revoked).toEqual([]);
+    expect(s.links.href(owner, 1, plan.links[0]!.linkId)).toBe("src/app.ts");
+    // agentduo's comment is not part of the body: the same body keeps its ids.
+    expect(s.artifactLinks(P, C, 1, "plan", PLAN.replace("0123", "4567"))).toEqual(plan);
+    const next = s.artifactLinks(P, C, 1, "plan", "# Fix [app](src/main.ts)\n");
+    expect(next.links).toHaveLength(1);
+    expect(next.links[0]!.linkId).not.toBe(plan.links[0]!.linkId);
+    expect(events.at(-1)!.revoked.sort()).toEqual(plan.links.map((l) => l.linkId).sort());
+    // Another document of the run has ids of its own.
+    const report = s.artifactLinks(P, C, 1, "report", "[app](src/main.ts)\n");
+    expect(report.links[0]!.linkId).not.toBe(next.links[0]!.linkId);
+    expect(s.links.href(owner, 1, next.links[0]!.linkId)).toBe("src/main.ts");
+  });
+
+  it("a new view drops them with the chat's, until the inspector reads the document again", () => {
+    const { s, events } = make();
+    s.syncLinks(P, C, 1, [pm("a", "[x](a.md)")], true);
+    const plan = s.artifactLinks(P, C, 1, "plan", PLAN);
+    s.syncLinks(P, C, 2, [pm("a", "[x](a.md)")], true);
+    expect(s.links.href(owner, 2, plan.links[0]!.linkId)).toBeNull();
+    expect(events.at(-1)!.links.map((l) => l.itemId)).toEqual(["a"]);
+    const again = s.artifactLinks(P, C, 2, "plan", PLAN);
+    expect(again.view).toBe(2);
+    expect(s.links.href(owner, 2, again.links[0]!.linkId)).toBe("src/app.ts");
+    // Closing the conversation drops them too.
+    s.revokeConversation(P, C);
+    expect(s.links.href(owner, 2, again.links[0]!.linkId)).toBeNull();
   });
 });

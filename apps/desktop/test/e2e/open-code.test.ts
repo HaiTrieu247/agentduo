@@ -39,6 +39,7 @@ function git(...args: string[]): string {
 }
 
 const link = (label: string) => page.locator(`${SHOWN} .md-link-open`).filter({ hasText: label });
+const GITHUB_DOCS = "https://docs.github.com/vi/get-started";
 const modal = () => page.locator('[role="alertdialog"]:visible');
 const selectedTab = () => page.getByRole("tab", { selected: true });
 const editorFrame = (): FrameLocator => page.frameLocator('iframe[title="Trình soạn mã"]');
@@ -85,6 +86,9 @@ beforeAll(async () => {
   git("add", ".");
   git("commit", "-q", "-m", "first");
   writeFileSync(join(repo, "src", "app.ts"), WORKING);
+  // A Markdown file whose links are relative to its own folder (docs/), to a web page, and to a heading of its own.
+  mkdirSync(join(repo, "docs"), { recursive: true });
+  writeFileSync(join(repo, "docs", "guide.md"), `# Guide\n\nRead [the util](../src/util.py#L2) and [GitHub](${GITHUB_DOCS}).\n\n## Later\n\nBack to [the top](#guide).\n`);
   const config = join(scratch.path, "config");
   env = Object.fromEntries(Object.entries({
     ...process.env, AGENTDUO_DESKTOP_USER_DATA: join(scratch.path, "profile"), AGENTDUO_DESKTOP_LOG: "1",
@@ -106,7 +110,8 @@ beforeAll(async () => {
   await page.locator(`${SHOWN} .composer-input`).waitFor({ timeout: 30_000 });
   const app_ts = join(repo, "src", "app.ts");
   const util_py = join(repo, "src", "util.py");
-  fake.setScenario({ chat_codex: [{ answer: `I changed [the app](<${app_ts}>) and read [the helper](<${util_py}>).` }] });
+  const guide = join(repo, "docs", "guide.md");
+  fake.setScenario({ chat_codex: [{ answer: `I changed [the app](<${app_ts}>) and read [the helper](<${util_py}>), as [Tài liệu GitHub](${GITHUB_DOCS}) says. See [the guide](<${guide}>); questions to [thư](mailto:qa@example.test), files in [the folder](<${join(repo, "src")}/>).` }] });
   const input = page.locator(`${SHOWN} .composer-input`);
   await input.fill("Change the app");
   await input.press("Enter");
@@ -163,7 +168,8 @@ describe("Mở: a source file in the panel's code editor", () => {
     git("commit", "-q", "-am", "second");
     await tools().getByRole("button", { name: "Đọc lại bản để so", exact: true }).click();
     await expect.poll(stats, { timeout: 10_000 }).toBe("Không đổi");
-    expect(await shownEditor().locator(".mark-added, .mark-modified").count()).toBe(0);
+    // Monaco takes its decorations off a frame after the count is drawn.
+    await expect.poll(() => shownEditor().locator(".mark-added, .mark-modified").count(), { timeout: 5000 }).toBe(0);
     await expect.poll(() => tools().locator(".code-note").innerText()).toBe("");
   });
 
@@ -204,5 +210,104 @@ describe("Mở: a source file in the panel's code editor", () => {
     await expect.poll(() => textOf(shownEditor().locator(".view-lines"))).toContain("// more");
     await fileTab("util.py").click();
     await expect.poll(() => textOf(shownEditor().locator(".view-lines"))).toContain("# note");
+  });
+});
+
+describe("a link to a web page in the chat", () => {
+  it("opens in the browser through main, and no tab opens in the panel", async () => {
+    // The browser is main's shell.openExternal: recorded here instead of opened.
+    await app!.evaluate(({ shell }) => {
+      const opened: string[] = [];
+      (globalThis as unknown as { opened: string[] }).opened = opened;
+      shell.openExternal = async (url: string) => void opened.push(url);
+    });
+    const tabs = await page.locator(".panel-tabs .file-tab").count();
+    const web = link("Tài liệu GitHub");
+    await web.waitFor({ timeout: 10_000 });
+    expect(await web.getAttribute("aria-description")).toBe("Mở trong trình duyệt");
+    expect(await web.getAttribute("title")).toBe(GITHUB_DOCS);
+    await web.click();
+    await expect.poll(() => app!.evaluate(() => (globalThis as unknown as { opened: string[] }).opened), { timeout: 10_000 }).toEqual([GITHUB_DOCS]);
+    // Enter on the link opens it too.
+    await web.focus();
+    await page.keyboard.press("Enter");
+    await expect.poll(() => app!.evaluate(() => (globalThis as unknown as { opened: string[] }).opened.length), { timeout: 10_000 }).toBe(2);
+    expect(await page.locator(".panel-tabs .file-tab").count()).toBe(tabs);
+  });
+});
+
+describe("every link drawn as one opens", () => {
+  /** The browser is main's shell.openExternal: recorded here instead of opened. */
+  const stubBrowser = () => app!.evaluate(({ shell }) => {
+    const opened: string[] = [];
+    (globalThis as unknown as { opened: string[] }).opened = opened;
+    shell.openExternal = async (url: string) => void opened.push(url);
+  });
+  const opened = () => app!.evaluate(() => (globalThis as unknown as { opened: string[] }).opened);
+  const colours = (locator: ReturnType<Page["locator"]>) => locator.evaluate((e) => [getComputedStyle(e).color, getComputedStyle(e.parentElement!).color]);
+
+  it("draws a link of the chat that opens nothing (mail, a folder) as the text around it, never in the link colour", async () => {
+    for (const label of ["thư", "the folder"]) {
+      const plain = page.locator(`${SHOWN} .md-link`).filter({ hasText: label });
+      await plain.waitFor({ timeout: 10_000 });
+      expect(await plain.getAttribute("class")).toBe("md-link");
+      expect(await plain.getAttribute("role")).toBeNull();
+      const [own, around] = await colours(plain);
+      expect(own).toBe(around);
+    }
+    const [own, around] = await colours(link("Tài liệu GitHub"));
+    expect(own).not.toBe(around);
+  });
+
+  it("follows a Markdown file's links with ⌘/Ctrl+click or the link bar's Open; a plain click only edits", async () => {
+    await stubBrowser();
+    await link("the guide").click();
+    await expect.poll(() => selectedTab().innerText(), { timeout: 10_000 }).toContain("guide.md");
+    const docLink = (label: string) => page.locator(".doc-view:not([hidden]) .doc-link").filter({ hasText: label });
+    await docLink("the util").waitFor({ timeout: 10_000 });
+    expect(await docLink("the util").getAttribute("title")).toMatch(/^\.\.\/src\/util\.py#L2\n(⌘|Ctrl)\+bấm để mở$/);
+    const tabs = await page.locator(".panel-tabs .file-tab").count();
+    // A plain click puts the caret in the link: nothing opens, the link bar shows its destination.
+    await docLink("the util").click();
+    await page.locator(".doc-linkbar:not([hidden])").waitFor({ timeout: 5_000 });
+    expect(await page.locator(".doc-linkbar-input:visible").inputValue()).toBe("../src/util.py#L2");
+    expect(await page.locator(".panel-tabs .file-tab").count()).toBe(tabs);
+    // ⌘/Ctrl+click: the file opens in a tab, read from the document's own folder, at the line the link names.
+    await docLink("the util").click({ modifiers: ["ControlOrMeta"] });
+    await expect.poll(() => selectedTab().innerText(), { timeout: 10_000 }).toContain("util.py");
+    await shownEditor().waitFor({ timeout: 20_000 });
+    await expect.poll(() => textOf(shownEditor().locator(".view-lines")), { timeout: 10_000 }).toContain("# note");
+    // The web page goes to the browser, and no tab opens.
+    await fileTab("guide.md").click();
+    const count = await page.locator(".panel-tabs .file-tab").count();
+    await docLink("GitHub").click({ modifiers: ["ControlOrMeta"] });
+    await expect.poll(opened, { timeout: 10_000 }).toEqual([GITHUB_DOCS]);
+    expect(await page.locator(".panel-tabs .file-tab").count()).toBe(count);
+    // A link to a heading of its own brings it into view, in the same tab.
+    await docLink("the top").click({ modifiers: ["ControlOrMeta"] });
+    expect(await page.locator(".panel-tabs .file-tab").count()).toBe(count);
+    expect(await selectedTab().innerText()).toContain("guide.md");
+    // The link bar's Open follows the link the caret is in: util.py's tab is shown again (one tab per file).
+    await docLink("the util").click();
+    await page.locator(".doc-linkbar:not([hidden])").getByRole("button", { name: "Mở", exact: true }).click();
+    await expect.poll(() => selectedTab().innerText(), { timeout: 10_000 }).toContain("util.py");
+    expect(await page.locator(".panel-tabs .file-tab").count()).toBe(count);
+  });
+
+  it("opens only a link the saved file has: one added since the last save says to save first", async () => {
+    await fileTab("guide.md").click();
+    const docLink = (label: string) => page.locator(".doc-view:not([hidden]) .doc-link").filter({ hasText: label });
+    await docLink("the util").click();
+    const input = page.locator(".doc-linkbar-input:visible");
+    await input.fill("../src/app.ts");
+    await input.press("Enter");
+    await docLink("the util").click({ modifiers: ["ControlOrMeta"] });
+    await expect.poll(() => page.locator(".doc-view:not([hidden])").innerText(), { timeout: 10_000 }).toMatch(/is not a link of the file as it is saved/);
+    // Saved, it opens.
+    await fileTab("guide.md").click();
+    await page.locator(".doc-view:not([hidden])").getByRole("button", { name: "Lưu", exact: true }).click();
+    await expect.poll(() => readFileSync(join(repo, "docs", "guide.md"), "utf8"), { timeout: 10_000 }).toContain("../src/app.ts");
+    await docLink("the util").click({ modifiers: ["ControlOrMeta"] });
+    await expect.poll(() => selectedTab().innerText(), { timeout: 10_000 }).toContain("app.ts");
   });
 });

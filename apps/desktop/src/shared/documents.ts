@@ -12,7 +12,7 @@
 //    file opens as text (the `fallback` format, the code editor); a new type is one more entry here, a codec in main and
 //    a viewer in the renderer, and no change to the click on a link.
 import type { TimelineItem } from "@agentduo/host/viewState";
-import { parseMarkdown, type Block, type Inline } from "@agentduo/webview/markdown";
+import { parseInline, parseMarkdown, type Block, type Inline } from "@agentduo/webview/markdown";
 
 // ------------------------------------------------------------------ ids
 /** A link id main granted: `k` and a counter. Unforgeable by being looked up, never by its shape. */
@@ -96,6 +96,8 @@ export const formatById = (id: string, formats: readonly DocumentFormat[] = DOCU
 export type DocumentErrorCode =
   /** The link id is not (or no longer) one main granted for that view. */
   | "link-stale"
+  /** A document's link that its saved text does not have (added or changed since the last save): main opens only what is saved. */
+  | "link-unsaved"
   /** The link is not a usable file reference (empty, control characters, too long). */
   | "link-invalid"
   /** The link points elsewhere than a file (http:, mailto:…). */
@@ -132,6 +134,8 @@ export function documentError(code: DocumentErrorCode, subject: string, detail?:
   switch (code) {
     case "link-stale":
       return { code, retryable: false, message: "This link is no longer available. Open the conversation again, then click the link once more." };
+    case "link-unsaved":
+      return { code, retryable: false, message: `“${subject}” is not a link of the file as it is saved. Save the file, then open the link again.` };
     case "link-invalid":
       return { code, retryable: false, message: `“${subject}” is not a link to a file${d}.` };
     case "link-not-file":
@@ -413,6 +417,24 @@ export function resolveLink(link: SplitLink, ctx: LinkContext, shown: string = l
   return { ok: true, value: { path: join(n, style), style, position: link.position, anchor: link.anchor } };
 }
 
+/**
+ * The page a link to the web opens in the browser: an absolute http or https URL with a host, as the URL parser writes
+ * it; null for anything else (a file, mailto:, javascript:, a URL with a user name or password in it).
+ */
+export function webLink(href: string): string | null {
+  let text = href.trim();
+  if (text.startsWith("<") && text.endsWith(">")) text = text.slice(1, -1).trim();
+  if (!/^https?:\/\//i.test(text) || text.length > MAX_LINK || CONTROL.test(text)) return null;
+  let url: URL;
+  try {
+    url = new URL(text);
+  } catch {
+    return null;
+  }
+  if ((url.protocol !== "http:" && url.protocol !== "https:") || !url.hostname || url.username || url.password) return null;
+  return url.href;
+}
+
 /** `splitHref` then `resolveLink`: the target of a link's text in a conversation's context. */
 export function linkTarget(href: string, ctx: LinkContext): Result<LinkTarget> {
   const split = splitHref(href);
@@ -430,6 +452,8 @@ export interface DocumentLinkSite {
   href: string;
   /** The parser could not tell which of two files the target names (`ambiguous` on the link node): it is never opened. */
   ambiguous?: true;
+  /** A link to a web page (`webLink`): main opens it in the browser, never as a file. */
+  web?: true;
 }
 
 /** What the renderer is told: which link of which text has an id. The text itself, it has already. */
@@ -438,6 +462,8 @@ export interface DocumentLinkGrant {
   itemId: string;
   part: string;
   ordinal: number;
+  /** The link opens a web page in the browser, not a file in the panel. */
+  web?: true;
 }
 
 /**
@@ -449,15 +475,26 @@ export function markdownLinks(text: string): string[] {
   return markdownLinkRefs(text).map((l) => l.href);
 }
 
+type LinkRef = { href: string; ambiguous?: true };
+
+/** The links of inline Markdown (a link's own text after the link), into `out`. */
+function inlineRefs(list: readonly Inline[], out: LinkRef[]): LinkRef[] {
+  for (const n of list) {
+    if (n.type === "link") out.push(n.ambiguous ? { href: n.href, ambiguous: true } : { href: n.href });
+    if (n.type === "link" || n.type === "strong" || n.type === "em" || n.type === "del") inlineRefs(n.children, out);
+  }
+  return out;
+}
+
+/** The links of one line of inline Markdown (a step's headline, one of its items), in the order the renderer draws them. */
+export function inlineLinkRefs(text: string): LinkRef[] {
+  return inlineRefs(parseInline(text), []);
+}
+
 /** `markdownLinks` with what the parser says about each target: the one place a link is read, for the page and main alike. */
-export function markdownLinkRefs(text: string): { href: string; ambiguous?: true }[] {
-  const out: { href: string; ambiguous?: true }[] = [];
-  const inline = (list: readonly Inline[]): void => {
-    for (const n of list) {
-      if (n.type === "link") out.push(n.ambiguous ? { href: n.href, ambiguous: true } : { href: n.href });
-      if (n.type === "link" || n.type === "strong" || n.type === "em" || n.type === "del") inline(n.children);
-    }
-  };
+export function markdownLinkRefs(text: string): LinkRef[] {
+  const out: LinkRef[] = [];
+  const inline = (list: readonly Inline[]): void => void inlineRefs(list, out);
   const block = (b: Block): void => {
     switch (b.type) {
       case "paragraph":
@@ -486,10 +523,12 @@ export function markdownLinkRefs(text: string): { href: string; ambiguous?: true
 /**
  * The Markdown the chat shows, by item and part (the renderer draws exactly these with its Markdown renderer, so only
  * their links can be clicked): the PM's message (`text`), an agent's answer (`answer`), a discussion's final answer
- * (`answer`) and each of its turns' answers (`turn.<n>`). The user's own messages and the text drawn as plain text are
- * not sources. A new source is one more case here and the same part name in the renderer.
+ * (`answer`) and each of its turns' answers (`turn.<n>`), and a finished step's hand-off message: its headline
+ * (`message.headline`) and each of its items (`message.item.<n>`), each one line of inline Markdown (`inline`). The user's
+ * own messages and the text drawn as plain text are not sources. A new source is one more case here and the same part
+ * name in the renderer.
  */
-export function linkParts(item: TimelineItem): Array<{ part: string; text: string }> {
+export function linkParts(item: TimelineItem): Array<{ part: string; text: string; inline?: true }> {
   switch (item.kind) {
     case "pm":
       return [{ part: "text", text: item.text }];
@@ -503,22 +542,70 @@ export function linkParts(item: TimelineItem): Array<{ part: string; text: strin
       });
       return parts;
     }
+    case "step": {
+      const m = item.step.message;
+      if (!m) return [];
+      // Every item, also those the card folds away ("… n more"): an id for a link that is not drawn opens nothing.
+      return [{ part: "message.headline", text: m.headline, inline: true }, ...m.items.map((text, n) => ({ part: `message.item.${n}`, text, inline: true as const }))];
+    }
     default:
       return [];
   }
 }
 
-/** Every link of the timeline that points to a file "Mở" can open (every file, with the fallback format), in order. */
+/** A link's site, when it opens: a web page (`webLink`), or a file "Mở" can open (every file, with the fallback format). */
+function openingSite(itemId: string, part: string, ordinal: number, { href, ambiguous }: LinkRef, formats: readonly DocumentFormat[]): DocumentLinkSite | null {
+  if (webLink(href)) return { itemId, part, ordinal, href, web: true };
+  if (linkFormat(href, formats)) return { itemId, part, ordinal, href, ...(ambiguous ? { ambiguous } : {}) };
+  return null;
+}
+
+/** Every link of the timeline that opens, in order (`openingSite`): main opens a file in the panel, a web page in the browser. */
 export function documentLinkSites(timeline: readonly TimelineItem[], formats: readonly DocumentFormat[] = DOCUMENT_FORMATS): DocumentLinkSite[] {
   const sites: DocumentLinkSite[] = [];
   for (const item of timeline) {
-    for (const { part, text } of linkParts(item)) {
-      markdownLinkRefs(text).forEach(({ href, ambiguous }, ordinal) => {
-        if (linkFormat(href, formats)) sites.push({ itemId: item.id, part, ordinal, href, ...(ambiguous ? { ambiguous } : {}) });
+    for (const { part, text, inline } of linkParts(item)) {
+      (inline ? inlineLinkRefs(text) : markdownLinkRefs(text)).forEach((ref, ordinal) => {
+        const site = openingSite(item.id, part, ordinal, ref, formats);
+        if (site) sites.push(site);
       });
     }
   }
   return sites;
+}
+
+// ------------------------------------------------------------------ a run's documents (the inspector's Plan and Report)
+/**
+ * A run's document apart from the comment agentduo puts at its top (`<!-- final plan v2, sha256 … -->`): the inspector
+ * draws `body` as Markdown and the comment as a short line above it (`short`, its hash cut to 12 characters; `meta` whole,
+ * for the tooltip). A comment further down stays in the text as it was written.
+ */
+export function documentParts(text: string): { meta: string | null; short: string | null; body: string } {
+  const m = /^\s*<!--\s*([\s\S]*?)\s*-->[ \t]*\r?\n?/.exec(text);
+  if (!m) return { meta: null, short: null, body: text };
+  const meta = m[1]!;
+  return { meta, short: meta.replace(/\b([0-9a-f]{12})[0-9a-f]{52}\b/g, "$1…"), body: text.slice(m[0].length) };
+}
+
+/** The item a run's document is in the link table (beside the chat's items): `artifact:plan`, `artifact:report`. */
+export const artifactItem = (artifact: string): string => `artifact:${artifact}`;
+/** The one Markdown part of a run's document: its body (`documentParts`). */
+export const ARTIFACT_PART = "body";
+
+/** The links of a run's document that open, numbered in its body as the inspector draws it. */
+export function artifactLinkSites(artifact: string, text: string, formats: readonly DocumentFormat[] = DOCUMENT_FORMATS): DocumentLinkSite[] {
+  const sites: DocumentLinkSite[] = [];
+  markdownLinkRefs(documentParts(text).body).forEach((ref, ordinal) => {
+    const site = openingSite(artifactItem(artifact), ARTIFACT_PART, ordinal, ref, formats);
+    if (site) sites.push(site);
+  });
+  return sites;
+}
+
+/** What the inspector is told with a run's document: the view its ids are of, and which of its links open (by ordinal). */
+export interface ArtifactLinks {
+  view: number;
+  links: Array<{ linkId: string; ordinal: number; web?: true }>;
 }
 
 /** The most links one conversation view keeps ids for (the latest ones). */
@@ -546,6 +633,10 @@ export class DocumentLinkTable {
     return `${s.itemId}|${s.part}|${s.ordinal}`;
   }
 
+  private static grant(linkId: string, s: DocumentLinkSite): DocumentLinkGrant {
+    return { linkId, itemId: s.itemId, part: s.part, ordinal: s.ordinal, ...(s.web ? { web: true as const } : {}) };
+  }
+
   /**
    * Brings the owner's ids in line with the sites of the chat now. `grants` are the ids to tell the renderer about (the
    * new ones; with `fresh`, every live one, for a page that was just given the whole state) and `revoked` the ids that
@@ -571,14 +662,14 @@ export class DocumentLinkTable {
         revoked.push(h.id);
         held.links.delete(key);
       } else if (fresh) {
-        grants.push({ linkId: h.id, itemId: s.itemId, part: s.part, ordinal: s.ordinal });
+        grants.push(DocumentLinkTable.grant(h.id, s));
       }
     }
     for (const [key, s] of wanted) {
       if (held.links.has(key)) continue;
       const id = `k${++this.counter}`;
       held.links.set(key, { id, site: s });
-      grants.push({ linkId: id, itemId: s.itemId, part: s.part, ordinal: s.ordinal });
+      grants.push(DocumentLinkTable.grant(id, s));
     }
     return { grants, revoked };
   }
@@ -589,6 +680,21 @@ export class DocumentLinkTable {
     if (!held || held.view !== view) return null;
     for (const h of held.links.values()) if (h.id === linkId) return h.site.href;
     return null;
+  }
+
+  /** The live ids of one item of the owner's view (a run's document), as grants; none for another view. */
+  grantsOf(owner: string, view: number, itemId: string): DocumentLinkGrant[] {
+    const held = this.views.get(owner);
+    if (!held || held.view !== view) return [];
+    return [...held.links.values()].filter((h) => h.site.itemId === itemId).map((h) => DocumentLinkTable.grant(h.id, h.site)).sort((a, b) => a.ordinal - b.ordinal);
+  }
+
+  /** Whether the link is to a web page (same conditions as `href`). */
+  web(owner: string, view: number, linkId: string): boolean {
+    const held = this.views.get(owner);
+    if (!held || held.view !== view) return false;
+    for (const h of held.links.values()) if (h.id === linkId) return h.site.web === true;
+    return false;
   }
 
   /** Whether the parser marked the link's target ambiguous (same conditions as `href`). */
@@ -646,6 +752,8 @@ export type DocumentResult<T> = ({ ok: true } & T) | { ok: false; error: Documen
 
 export type DocumentOpened = DocumentResult<{ document: DocumentInfo; existing: boolean }>;
 export type DocumentSaved = DocumentResult<{ revision: string }>;
+/** A link of the chat to a web page, given to the browser. */
+export type DocumentWebOpened = DocumentResult<{ opened: true }>;
 
 // ------------------------------------------------------------------ what the editor compares the file with
 /** The sides a file can be compared with: the last commit of its repository, or the start of its conversation's run. */

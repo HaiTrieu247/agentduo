@@ -11,7 +11,7 @@
 //    state, Save, what went wrong, and the format's viewer. The panel (renderer/panel.ts) draws the tabs.
 //  - The viewer is picked by the document's format (`VIEWERS`): a new type is one more entry, and a format with none is
 //    shown as an error, never a blank page. Nothing else here knows a format.
-import { formatById, type DocumentError, type DocumentErrorCode, type DocumentInfo, type DocumentOpened, type DocumentSaved } from "../shared/documents.js";
+import { formatById, webLink, type DocumentError, type DocumentErrorCode, type DocumentInfo, type DocumentOpened, type DocumentSaved } from "../shared/documents.js";
 import type { DesktopEvent, DesktopRequest, DesktopResults } from "../shared/protocol.js";
 import type { CodeHost } from "./code-host.js";
 import { createCodeViewer } from "./code-viewer.js";
@@ -78,6 +78,8 @@ export interface ControllerDeps {
   doc?: Document;
   /** The code editor's frame, for the viewers that show code. */
   code?: CodeHost;
+  /** Says why something the user did could not be done, where no tab shows it (a document's link to a web page). */
+  notify?(message: string): void;
 }
 
 interface Open {
@@ -256,6 +258,37 @@ export class DocumentController {
     return this.open(link.label, () => this.deps.request({ method: "document.open", projectId: link.projectId, conversationId: link.conversationId, view: link.view, linkId: link.linkId }));
   }
 
+  /**
+   * The user followed a link of an open document (⌘/Ctrl+click, or the link bar's Open): one to a heading of its own text
+   * (`#…`) is brought into view; one to a web page goes to the browser; any other opens in a tab of its own, as a chat
+   * link does. Main finds the link in the file as it is saved (`document.follow`) and reads a relative path from the
+   * document's folder: the page sends the destination as the document writes it, never a path of its own.
+   */
+  private follow(o: Open, destination: string, label: string): void {
+    if (!this.holds(o)) return;
+    if (destination.startsWith("#")) {
+      let anchor = destination.slice(1);
+      try {
+        anchor = decodeURIComponent(anchor);
+      } catch {
+        // Kept as written: a heading's anchor with a lone % is matched as it is.
+      }
+      o.viewer?.reveal(null, anchor);
+      return;
+    }
+    const documentId = o.info.documentId;
+    if (webLink(destination)) {
+      const fail = (message: string) => this.deps.notify?.(message);
+      void this.deps.request({ method: "document.followWeb", documentId, destination })
+        .then((r) => {
+          if (!r.ok) fail(r.error.message);
+        })
+        .catch((e) => fail(errorText(e)));
+      return;
+    }
+    void this.open(label, () => this.deps.request({ method: "document.follow", documentId, destination }));
+  }
+
   /** The user opened a file the run changed, from the Changes tab: by the list's id and its place in it, never a path. */
   openChange(change: { projectId: string; conversationId: string; listId: string; index: number; label: string }): Promise<void> {
     return this.open(change.label, () => this.deps.request({ method: "document.openChange", projectId: change.projectId, conversationId: change.conversationId, listId: change.listId, index: change.index }));
@@ -353,6 +386,7 @@ export class DocumentController {
         save: () => {
           if (this.current === o && this.canSave) void this.save();
         },
+        follow: (destination, label) => this.follow(o, destination, label),
       });
     } else {
       const label = formatById(info.format)?.label ?? info.format;

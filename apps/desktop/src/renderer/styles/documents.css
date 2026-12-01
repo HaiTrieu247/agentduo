@@ -87,8 +87,11 @@ input[type="text"].doc-linkbar-input { flex: 1 1 auto; min-width: 0; font-family
 .doc-h6 { font-size: var(--text-sm); color: var(--fg-muted); }
 .doc-page strong { font-weight: var(--weight-strong); }
 .doc-code { padding: 1px 4px; border-radius: var(--r-sm); background: var(--code-c); font-family: var(--font-mono); font-size: var(--text-sm); }
-/* A link is text here (never followed): its target is the tooltip and the link bar. */
+/* A link of the document: a click edits it (the caret goes in), ⌘/Ctrl+click or the link bar's Open follows it. While the
+   key is held (`doc-follow`), and in a file open to read (where a click follows), it shows the hand. */
 .doc-link { color: var(--accent-c); text-decoration: underline; text-underline-offset: 2px; cursor: text; }
+.md-editor.doc-follow .doc-link, .md-editor.read-only .doc-link { cursor: pointer; }
+.md-editor.read-only .doc-link:focus-visible { outline: var(--focus-w) solid var(--focus-c); outline-offset: 1px; border-radius: 2px; }
 /* What the editor keeps as written (an image, inline HTML, a footnote reference…): its source in muted mono, in the line
    with the text, untouchable; what it is, in the tooltip. */
 .doc-raw { color: var(--fg-muted); font-family: var(--font-mono); font-size: var(--text-sm); cursor: default; }
@@ -149,9 +152,11 @@ body.narrow .doc-page { padding: var(--space-4) var(--space-4) var(--space-5); }
   .doc-target { animation: none; outline: var(--focus-w) solid var(--focus-c); outline-offset: var(--focus-offset); }
 }
 
-/* ------------------------------------------------------------------ the chat's links that open a document */
-/* Underlined (not told by colour alone), a pointer, and a focus ring: it is a real link now, reached with Tab, opened with
-   Enter or a click. A link that does not open keeps the chat's look. */
-body.agentduo-desktop .md-link.md-link-open { cursor: pointer; text-decoration: underline; text-underline-offset: 2px; border-radius: 2px; }
+/* ------------------------------------------------------------------ the chat's links (and the Plan's, the Report's) */
+/* Only a link that opens looks like one: the link colour, underlined (not told by colour alone), a pointer and a focus
+   ring, reached with Tab, opened with Enter or a click. One main gave no id (a folder, a picture, mailto:, a step still
+   under way) is drawn as the text around it, its target in the tooltip. */
+body.agentduo-desktop .md-link { color: inherit; cursor: inherit; }
+body.agentduo-desktop .md-link.md-link-open { color: var(--accent-c); cursor: pointer; text-decoration: underline; text-underline-offset: 2px; border-radius: 2px; }
 body.agentduo-desktop .md-link.md-link-open:hover { text-decoration-thickness: 2px; }
 body.agentduo-desktop .md-link.md-link-open:focus-visible { outline: var(--focus-w) solid var(--focus-c); outline-offset: 1px; }

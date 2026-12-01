@@ -36,8 +36,8 @@ function harness(ops: Partial<FileOps> = {}) {
       }], fresh);
       const result = events.slice(from).find((e): e is Links => e.type === "documentLinks");
       expect(result).toBeDefined();
-      // The document and the code file have ids (the code file only when first told, as it does not change); the web link has none.
-      expect(result!.links.map((l) => l.ordinal)).toEqual(fresh ? [1, 2] : [1]);
+      // The document has an id; the web link (marked web) and the code file only when first told, as they do not change.
+      expect(result!.links.map((l) => [l.ordinal, l.web ?? false])).toEqual(fresh ? [[0, true], [1, false], [2, false]] : [[1, false]]);
       return { ...result!, links: result!.links.filter((l) => l.ordinal === 1) };
     },
     open(linkId: string) {

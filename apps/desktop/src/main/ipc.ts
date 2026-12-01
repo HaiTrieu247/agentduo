@@ -140,8 +140,10 @@ export class Dispatcher {
         return { saved: true };
       case "run.inspect":
         return projects.session(r.projectId).request({ type: "inspectFocusedRun", conversation: r.conversationId });
-      case "artifact.read":
-        return projects.session(r.projectId).request({ type: "readArtifact", artifact: r.artifact, conversation: r.conversationId });
+      case "artifact.read": {
+        const content = await projects.session(r.projectId).request({ type: "readArtifact", artifact: r.artifact, conversation: r.conversationId });
+        return { ...content, links: projects.artifactLinks(r.projectId, r.conversationId, r.artifact, content.text) };
+      }
       case "changes.list": {
         const list = await projects.session(r.projectId).request({ type: "listChanges", conversation: r.conversationId });
         return { listId: projects.registerChanges(r.projectId, list), ...list };
@@ -298,8 +300,22 @@ export class Dispatcher {
         return { opened: true };
       case "document.open":
         return projects.openDocument(r.projectId, r.conversationId, r.view, r.linkId);
+      case "document.openWeb": {
+        const page = projects.webPage(r.projectId, r.conversationId, r.view, r.linkId);
+        if (!page.ok) return page;
+        await this.o.shell.openExternal(page.url);
+        return { ok: true, opened: true };
+      }
       case "document.openChange":
         return projects.openChange(r.projectId, r.conversationId, r.listId, r.index);
+      case "document.follow":
+        return projects.documents.follow(r.documentId, r.destination);
+      case "document.followWeb": {
+        const page = projects.documents.followWeb(r.documentId, r.destination);
+        if (!page.ok) return page;
+        await this.o.shell.openExternal(page.url);
+        return { ok: true, opened: true };
+      }
       case "document.base":
         return projects.documents.base(r.documentId, r.base);
       case "document.reload":

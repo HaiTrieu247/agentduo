@@ -6,13 +6,15 @@
 // No Electron import and no shell: files are read and written through `FileOps` (node's fs), tested with real files.
 import { createHash, randomBytes } from "node:crypto";
 import { constants, promises as fsp } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, posix, win32 } from "node:path";
 import type { TimelineItem } from "@agentduo/host/viewState";
 import {
-  DOCUMENT_FORMATS, DocumentLinkTable, decodeUtf8Strict, documentError, documentLinkSites, encodeUtf8, formatForPath, isWritableText, linkTarget,
-  type DocumentBase, type DocumentBaseKind, type DocumentBaseText, type DocumentError, type DocumentFormat, type DocumentInfo, type DocumentOpened,
-  type DocumentSaved, type LinkTarget,
+  DOCUMENT_FORMATS, DocumentLinkTable, artifactItem, artifactLinkSites, decodeUtf8Strict, documentError, documentLinkSites, encodeUtf8, formatForPath, isWritableText,
+  linkTarget, webLink,
+  type ArtifactLinks, type DocumentBase, type DocumentBaseKind, type DocumentBaseText, type DocumentError, type DocumentFormat, type DocumentInfo,
+  type DocumentLinkSite, type DocumentOpened, type DocumentResult, type DocumentSaved, type LinkTarget,
 } from "../shared/documents.js";
+import { linkDestinations } from "../shared/markdown-document.js";
 import type { DesktopEvent } from "../shared/protocol.js";
 
 /**
@@ -155,6 +157,8 @@ async function readHandle(fh: { read(b: Buffer, off: number, len: number, pos: n
 
 export class DocumentService {
   readonly links = new DocumentLinkTable();
+  /** Each owner's link sites, by view: its chat's (the last timeline synced) and its run's documents' (by item), granted together. */
+  private readonly sites = new Map<string, { view: number; chat: DocumentLinkSite[]; artifacts: Map<string, DocumentLinkSite[]> }>();
   private readonly sessions = new Map<string, Session>();
   private counter = 0;
   private readonly ops: FileOps;
@@ -176,19 +180,50 @@ export class DocumentService {
    * reading of the text. `fresh`: the page has just been given the whole state, so it is told every live id again.
    */
   syncLinks(projectId: string, conversationId: string, view: number, timeline: readonly TimelineItem[], fresh: boolean): void {
-    const sites = documentLinkSites(timeline, this.formats);
-    const { grants, revoked } = this.links.sync(`${projectId}/${conversationId}`, view, sites, fresh);
+    this.sitesOf(`${projectId}/${conversationId}`, view).chat = documentLinkSites(timeline, this.formats);
+    this.grantSites(projectId, conversationId, view, fresh);
+  }
+
+  /**
+   * The links of a run's document the inspector shows (Plan, Report), granted in the same table as the chat's, for the
+   * same view: `document.open` and `document.openWeb` take their ids as they take the chat's. Reading the document again
+   * replaces its sites; the chat's next sync keeps them; a new view drops them with the rest.
+   */
+  artifactLinks(projectId: string, conversationId: string, view: number, artifact: string, text: string): ArtifactLinks {
+    const owner = `${projectId}/${conversationId}`;
+    const itemId = artifactItem(artifact);
+    this.sitesOf(owner, view).artifacts.set(itemId, artifactLinkSites(artifact, text, this.formats));
+    this.grantSites(projectId, conversationId, view, false);
+    return { view, links: this.links.grantsOf(owner, view, itemId).map((g) => ({ linkId: g.linkId, ordinal: g.ordinal, ...(g.web ? { web: true as const } : {}) })) };
+  }
+
+  private sitesOf(owner: string, view: number): { view: number; chat: DocumentLinkSite[]; artifacts: Map<string, DocumentLinkSite[]> } {
+    let held = this.sites.get(owner);
+    if (!held || held.view !== view) {
+      held = { view, chat: [], artifacts: new Map() };
+      this.sites.set(owner, held);
+    }
+    return held;
+  }
+
+  /** Brings the table in line with the owner's sites and tells the page what changed. The run's documents' come last, so the cap keeps them. */
+  private grantSites(projectId: string, conversationId: string, view: number, fresh: boolean): void {
+    const held = this.sitesOf(`${projectId}/${conversationId}`, view);
+    const all = [...held.chat, ...[...held.artifacts.values()].flat()];
+    const { grants, revoked } = this.links.sync(`${projectId}/${conversationId}`, view, all, fresh);
     if (!fresh && !grants.length && !revoked.length) return;
     this.o.post({ type: "documentLinks", projectId, conversationId, view, links: grants, revoked });
   }
 
   /** The conversation's view went (attached again): its ids are dropped; the new view's own sync grants new ones. */
   revokeConversation(projectId: string, conversationId: string): string[] {
+    this.sites.delete(`${projectId}/${conversationId}`);
     return this.links.revoke(`${projectId}/${conversationId}`);
   }
 
   /** A project's conversations are gone (restarted or forgotten): every id of them is dropped. */
   revokeProject(projectId: string): string[] {
+    for (const owner of [...this.sites.keys()]) if (owner.startsWith(`${projectId}/`)) this.sites.delete(owner);
     return this.links.revokeProject(projectId);
   }
 
@@ -207,6 +242,54 @@ export class DocumentService {
     } catch (e) {
       return this.failed(e);
     }
+  }
+
+  /**
+   * The web page a link of the chat points to, for main to give the browser: only an id granted to an http or https
+   * link of that view (a file's link, or an id that is not the view's, gives nothing), and the URL as `webLink` reads it.
+   */
+  webPage(projectId: string, conversationId: string, view: number, linkId: string): DocumentResult<{ url: string }> {
+    const owner = `${projectId}/${conversationId}`;
+    const href = this.links.href(owner, view, linkId);
+    const url = href !== null && this.links.web(owner, view, linkId) ? webLink(href) : null;
+    return url ? { ok: true, url } : { ok: false, error: documentError("link-stale", "") };
+  }
+
+  /**
+   * A link of an open Markdown document, which the page names by its destination: main opens it only when the text it
+   * holds for the session (as read, reloaded or saved) has a link to exactly that destination (`linkDestinations`, the
+   * editor's own reading), so the page can name nothing the saved file does not link to. A relative path is read from
+   * the document's own folder. The new document's origin is the document's.
+   */
+  async follow(documentId: string, destination: string): Promise<DocumentOpened> {
+    try {
+      const s = this.linkOf(documentId, destination);
+      const style = this.platform === "win32" ? "windows" : "posix";
+      const t = linkTarget(destination, { workspace: (style === "windows" ? win32 : posix).dirname(s.real) });
+      if (!t.ok) throw new Failure(t.error);
+      return await this.openTarget(t.value, destination, s.origin);
+    } catch (e) {
+      return this.failed(e);
+    }
+  }
+
+  /** A link of an open Markdown document to a web page, for main to give the browser: the same check as `follow`. */
+  followWeb(documentId: string, destination: string): DocumentResult<{ url: string }> {
+    try {
+      this.linkOf(documentId, destination);
+      const url = webLink(destination);
+      if (!url) throw new Failure(documentError("link-invalid", destination, "it is not a web page"));
+      return { ok: true, url };
+    } catch (e) {
+      return this.failed(e);
+    }
+  }
+
+  private linkOf(documentId: string, destination: string): Session {
+    const s = this.sessions.get(documentId);
+    if (!s) throw new Failure(documentError("session-unknown", "This document"));
+    if (s.format.id !== "markdown" || !linkDestinations(s.text).includes(destination)) throw new Failure(documentError("link-unsaved", destination));
+    return s;
   }
 
   /**

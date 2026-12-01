@@ -1549,6 +1549,30 @@ export function parseMarkdownDocument(source: string): EditableMarkdownDocument 
   return new Doc(readSource(source), new Map(), new Map(), 0);
 }
 
+/**
+ * Every link destination the editor draws in a text (its links as this module reads them, nested ones too). Main opens a
+ * document's link only when the saved text has it (`Documents.follow`): the page names the destination, main checks it here.
+ */
+export function linkDestinations(source: string): string[] {
+  const doc = parseMarkdownDocument(source);
+  const out: string[] = [];
+  const inlines = (nodes: readonly MdInline[]): void => {
+    for (const n of nodes) {
+      if (n.type === "link") out.push(n.destination);
+      if (n.type === "link" || n.type === "emphasis" || n.type === "strong") inlines(n.children);
+    }
+  };
+  const blocks = (list: readonly MdBlock[]): void => {
+    for (const b of list) {
+      if (b.type === "paragraph" || b.type === "heading") inlines(b.inlines);
+      else if (b.type === "list") for (const item of b.items) blocks(item.children);
+      else if (b.type === "quote") blocks(b.children);
+    }
+  };
+  for (const b of doc.blocks) blocks(doc.structure(b.id));
+  return out;
+}
+
 interface OrderEntry {
   id: string;
   block: CoreBlock | null;

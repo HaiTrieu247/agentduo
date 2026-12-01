@@ -523,6 +523,8 @@ describe("agentduo desktop", () => {
   it("runs a pipeline: gate, review, a decision, Settings changed meanwhile, and its changes as a line diff", async () => {
     fake.setScenario({
       ...happyPlan(),
+      // The plan's title links the file it fixes: its hand-off in the chat and the Plan tab draw the link, which opens.
+      planner: [{ output: plan("Demo plan for [app.txt](app.txt)") }],
       implementer: [{ sleep: 9000, write: { "app.txt": "fixed\n" }, output: impl() }, { write: { "app.txt": "fixed\nand tidy\n" }, output: impl() }],
       code_reviewer: [{ output: review(false, [finding("F1")]) }, { output: review(true) }],
     });
@@ -579,6 +581,23 @@ describe("agentduo desktop", () => {
     expect(await inspector.locator(".doc-md").textContent()).not.toContain("**");
     expect(await inspector.locator(".doc-md strong").count()).toBeGreaterThan(0);
     expect(await inspector.locator(".doc-meta").textContent()).toMatch(/^final plan v\d+, sha256 [0-9a-f]{12}…/);
+    // The plan's link opens the file in a tab of the panel (main resolves it from the workspace; the page sends an id).
+    const fileTabs = page.locator(".panel-tabs .file-tab");
+    const planLink = inspector.locator(".doc-md .md-link-open", { hasText: "app.txt" });
+    await planLink.waitFor({ timeout: 10_000 });
+    expect(await planLink.getAttribute("title")).toBe("app.txt");
+    await planLink.click();
+    await expect.poll(() => page.getByRole("tab", { selected: true }).innerText(), { timeout: 10_000 }).toContain("app.txt");
+    expect(await fileTabs.count()).toBe(1);
+    // So does the plan's hand-off in the chat: the same file, its tab shown again.
+    await inspector.locator(".tab", { hasText: "Plan" }).click();
+    const handoff = page.locator(`${SHOWN} .row-msg .headline .md-link-open`, { hasText: "app.txt" }).first();
+    await handoff.waitFor({ timeout: 10_000 });
+    await handoff.click();
+    await expect.poll(() => page.getByRole("tab", { selected: true }).innerText(), { timeout: 10_000 }).toContain("app.txt");
+    expect(await fileTabs.count()).toBe(1);
+    await fileTabs.first().getByRole("button", { name: /^Đóng / }).click();
+    await expect.poll(() => fileTabs.count(), { timeout: 10_000 }).toBe(0);
 
     // Back to what the user config and the defaults say: deleted from the project's file, not written as null.
     await openSettings("Configuration");

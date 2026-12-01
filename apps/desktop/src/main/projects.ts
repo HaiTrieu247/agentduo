@@ -21,7 +21,7 @@ import type { PreferencesStore } from "./preferences.js";
 import type { ResourceTokens } from "./resources.js";
 import { DocumentService, type BaseFile } from "./documents.js";
 import { readHeadBase } from "./git-base.js";
-import { documentError, type DocumentBaseText, type DocumentOpened } from "../shared/documents.js";
+import { documentError, type ArtifactLinks, type DocumentBaseText, type DocumentOpened, type DocumentResult } from "../shared/documents.js";
 
 /** What the host does for a session that needs the window: pick files, copy text. */
 export interface DesktopHost {
@@ -502,6 +502,30 @@ export class ProjectManager {
     const state = p.session && p.session.conversations.includes(conversationId) ? p.session.conversation(conversationId).state : null;
     const workspace = state?.workspace ?? (p.id === CONVERSATIONS_PROJECT_ID ? null : p.path);
     return this.documents.open({ projectId, conversationId, view, linkId, workspace });
+  }
+
+  /** The web page of a link of the conversation's chat, for the view the page was shown by (`DocumentService.webPage`). */
+  webPage(projectId: string, conversationId: string, view: number, linkId: string): DocumentResult<{ url: string }> {
+    const p = this.project(projectId);
+    if (p.views.get(conversationId) !== view) return { ok: false, error: documentError("link-stale", "") };
+    return this.documents.webPage(projectId, conversationId, view, linkId);
+  }
+
+  /**
+   * The links of a run's document the inspector shows (`DocumentService.artifactLinks`), granted for the view the
+   * conversation is shown by now; null when no conversation of the project shows it (the document is drawn, its links not
+   * as links).
+   */
+  artifactLinks(projectId: string, conversationId: string | null, artifact: string, text: string): ArtifactLinks | null {
+    const p = this.projects.get(projectId);
+    const view = conversationId === null ? undefined : p?.views.get(conversationId);
+    if (!p || conversationId === null || view === undefined) return null;
+    try {
+      return this.documents.artifactLinks(projectId, conversationId, view, artifact, text);
+    } catch (e) {
+      this.o.log(`could not grant the links of the ${artifact}: ${(e as Error).message}`);
+      return null;
+    }
   }
 
   /**

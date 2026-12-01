@@ -15,7 +15,7 @@ import { PreferencesStore } from "../src/main/preferences.js";
 import { ProjectManager } from "../src/main/projects.js";
 import { ResourceTokens } from "../src/main/resources.js";
 import { CONVERSATIONS_PROJECT_ID, type DesktopEvent, type SenderInfo } from "../src/shared/protocol.js";
-import type { DocumentOpened, DocumentSaved } from "../src/shared/documents.js";
+import type { DocumentOpened, DocumentSaved, DocumentWebOpened } from "../src/shared/documents.js";
 
 interface ControlledHost {
   snapshot(conversationId: string, state: ViewState): void;
@@ -128,14 +128,34 @@ describe("T3 QA — real desktop link registration and IPC (AC1, AC3, AC4, AC7)"
     host.change(C, state(workspace, "[first](first.md)", "[web](https://example.test) [second](second.md)"));
     await vi.advanceTimersByTimeAsync(500);
     const delta = mappings().at(-1)!;
-    expect(delta.links).toEqual([{ linkId: expect.any(String), itemId: "pm-1", part: "text", ordinal: 1 }]);
-    const opened = await invoke<DocumentOpened>({ method: "document.open", projectId: id, conversationId: C, view: delta.view, linkId: delta.links[0]!.linkId });
+    expect(delta.links).toEqual([
+      { linkId: expect.any(String), itemId: "pm-1", part: "text", ordinal: 0, web: true },
+      { linkId: expect.any(String), itemId: "pm-1", part: "text", ordinal: 1 },
+    ]);
+    const opened = await invoke<DocumentOpened>({ method: "document.open", projectId: id, conversationId: C, view: delta.view, linkId: delta.links[1]!.linkId });
     expect(opened).toMatchObject({ ok: true, document: { text: "second" } });
     host.snapshot(C, state(workspace, "[first](first.md)", "[web](https://example.test) [second](second.md)"));
-    expect(new Set(mappings().at(-1)!.links.map((l) => l.linkId))).toEqual(new Set([first.links[0]!.linkId, delta.links[0]!.linkId]));
+    expect(new Set(mappings().at(-1)!.links.map((l) => l.linkId))).toEqual(new Set([first.links[0]!.linkId, ...delta.links.map((l) => l.linkId)]));
     expect(JSON.stringify(mappings())).not.toContain(workspace);
     expect(shell.openPath).not.toHaveBeenCalled();
     expect(shell.openExternal).not.toHaveBeenCalled();
+  });
+
+  it("gives the browser a web link's page by its id, and nothing for a file's id or an earlier view's", async () => {
+    const workspace = folder("web");
+    writeFileSync(join(workspace, "a.md"), "a");
+    const { id, host } = attach(workspace);
+    host.snapshot(C, state(workspace, "[Tài liệu GitHub](https://docs.github.com/vi) [a](a.md)"));
+    const map = mappings().at(-1)!;
+    const [web, file] = map.links;
+    expect(web).toMatchObject({ ordinal: 0, web: true });
+    const req = (linkId: string, view = map.view) => ({ method: "document.openWeb", projectId: id, conversationId: C, view, linkId });
+    expect(await invoke<DocumentWebOpened>(req(web!.linkId))).toEqual({ ok: true, opened: true });
+    expect(shell.openExternal).toHaveBeenCalledExactlyOnceWith("https://docs.github.com/vi");
+    expect(await invoke<DocumentWebOpened>(req(file!.linkId))).toMatchObject({ ok: false, error: { code: "link-stale" } });
+    expect(await invoke<DocumentWebOpened>(req(web!.linkId, map.view + 1))).toMatchObject({ ok: false, error: { code: "link-stale" } });
+    expect(shell.openExternal).toHaveBeenCalledTimes(1);
+    expect(shell.openPath).not.toHaveBeenCalled();
   });
 
   it("uses the conversation workspace and ignores substitute paths supplied in open/save IPC", async () => {

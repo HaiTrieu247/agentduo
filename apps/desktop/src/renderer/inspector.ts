@@ -3,28 +3,30 @@
 // list named (so it keeps showing those after the run takes a newer one); Checks shows the run and its gates.
 import type { ViewState } from "@agentduo/host/viewState";
 import { markdownBody } from "@agentduo/webview/render";
-import { formatForPath } from "../shared/documents.js";
+import { ARTIFACT_PART, documentParts, formatForPath, type ArtifactLinks } from "../shared/documents.js";
 import type { ArtifactName, ChangeFile, ChangeListView } from "../shared/protocol.js";
 import { button, call, el, errorText, icon } from "./bridge.js";
 import { diffStats, lineDiff } from "./diff.js";
+import { markLink } from "./link-marks.js";
+
+export { documentParts };
 
 /**
- * A run's document apart from the comment agentduo puts at its top (`<!-- final plan v2, sha256 … -->`): the Markdown is
- * drawn, the comment is a short line above it (`short`, its hash cut to 12 characters; `meta` whole, for the tooltip).
- * A comment further down stays in the text as it was written.
+ * A document as it reads: its Markdown as the chat draws an answer, its code blocks copied to the clipboard. The links
+ * main granted an id (`links`, by their ordinal in the body) are drawn as links that open; the others as their text.
  */
-export function documentParts(text: string): { meta: string | null; short: string | null; body: string } {
-  const m = /^\s*<!--\s*([\s\S]*?)\s*-->[ \t]*\r?\n?/.exec(text);
-  if (!m) return { meta: null, short: null, body: text };
-  const meta = m[1]!;
-  return { meta, short: meta.replace(/\b([0-9a-f]{12})[0-9a-f]{52}\b/g, "$1…"), body: text.slice(m[0].length) };
-}
-
-/** A document as it reads: its Markdown as the chat draws an answer, its code blocks copied to the clipboard. */
-function documentNode(text: string): Node[] {
+function documentNode(text: string, links: ArtifactLinks | null): Node[] {
   const { meta, short, body } = documentParts(text);
   const copy = (t: string) => void navigator.clipboard.writeText(t).catch(() => undefined);
-  return [...(short ? [el("p", { class: "doc-meta", text: short, title: meta ?? undefined })] : []), el("div", { class: "doc-md" }, markdownBody(body, { copy }))];
+  const granted = new Map((links?.links ?? []).map((l) => [l.ordinal, l]));
+  const link = (node: HTMLElement, site: { ordinal: number }) => {
+    const g = granted.get(site.ordinal);
+    markLink(node, g?.linkId, g?.web === true);
+  };
+  return [
+    ...(short ? [el("p", { class: "doc-meta", text: short, title: meta ?? undefined })] : []),
+    el("div", { class: "doc-md" }, links ? markdownBody(body, { copy, link }, { itemId: "artifact", part: ARTIFACT_PART }) : markdownBody(body, { copy })),
+  ];
 }
 
 export type InspectorTab = "plan" | "changes" | "checks" | "report";
@@ -41,6 +43,9 @@ export interface InspectorContext {
 /** Opens a file the Changes tab lists, by the list's id and its place in it (main resolves it: never a path). */
 export type OpenChange = (change: { projectId: string; conversationId: string; listId: string; index: number; label: string }) => void;
 
+/** Follows a link of a run's document by the id main granted it for the conversation's view: a file in a tab, or a web page in the browser. */
+export type OpenLink = (link: { projectId: string; conversationId: string; view: number; linkId: string; web: boolean; label: string }) => void;
+
 /** The run's tabs' content, in the right-hand panel (renderer/panel.ts draws the tabs). */
 export class Inspector {
   private current: InspectorTab = "plan";
@@ -51,7 +56,7 @@ export class Inspector {
   private openFile: number | null = null;
   private seq = 0;
 
-  constructor(private readonly ctx: () => InspectorContext, private readonly openChange?: OpenChange) {}
+  constructor(private readonly ctx: () => InspectorContext, private readonly openChange?: OpenChange, private readonly openLink?: OpenLink) {}
 
   /** The tab shown. */
   get tab(): InspectorTab {
@@ -101,12 +106,33 @@ export class Inspector {
     }
   }
 
+  /** A click (or Enter) on a link of a run's document that opens goes, with its id and the view it was granted for, to `openLink`. */
+  private followLinks(section: HTMLElement, where: { projectId: string; conversationId: string; view: number }): void {
+    const linkOf = (t: EventTarget | null): HTMLElement | null => (t instanceof Element ? t.closest<HTMLElement>(".md-link-open[data-link-id]") : null);
+    const follow = (link: HTMLElement) => this.openLink?.({ ...where, linkId: link.dataset.linkId!, web: link.dataset.web !== undefined, label: (link.textContent ?? "").trim() || link.title });
+    section.addEventListener("click", (e) => {
+      const link = linkOf(e.target);
+      if (!link || !section.contains(link)) return;
+      e.preventDefault();
+      follow(link);
+    });
+    section.addEventListener("keydown", (e) => {
+      const link = e.key === "Enter" && !e.isComposing ? linkOf(e.target) : null;
+      if (!link || link !== e.target) return;
+      e.preventDefault();
+      follow(link);
+    });
+  }
+
   private async artifacts(projectId: string, conversationId: string | null, names: readonly ArtifactName[]): Promise<Node[]> {
     const out: Node[] = [];
     for (const artifact of names) {
       try {
         const a = await call({ method: "artifact.read", projectId, conversationId, artifact });
-        out.push(el("section", { class: "artifact" }, el("h3", { text: `${artifact[0]!.toUpperCase()}${artifact.slice(1)} · ${a.runId}` }), ...documentNode(a.text)));
+        const links = conversationId !== null && this.openLink ? a.links : null;
+        const section = el("section", { class: "artifact" }, el("h3", { text: `${artifact[0]!.toUpperCase()}${artifact.slice(1)} · ${a.runId}` }), ...documentNode(a.text, links));
+        if (links && conversationId !== null) this.followLinks(section, { projectId, conversationId, view: links.view });
+        out.push(section);
       } catch (e) {
         out.push(el("section", { class: "artifact" }, el("h3", { text: `${artifact[0]!.toUpperCase()}${artifact.slice(1)}` }), el("p", { class: "muted", text: errorText(e) })));
       }

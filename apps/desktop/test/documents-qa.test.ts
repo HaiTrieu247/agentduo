@@ -92,11 +92,14 @@ describe("T3 QA — exact destination from chat to disk (AC1, AC3, AC4; R27–R2
   ])("registers the same target the user sees: %s", async (_label, name, markdown) => {
     const target = file(name, `# ${name}\n`);
     const s = service();
-    // A web link comes first: the ordinal is among all rendered links, not just Markdown files.
+    // A web link comes first (it has an id of its own, marked web): the ordinal is among all rendered links, not just files.
     const mapping = sync(s, `[web](https://example.test) ${markdown} and \`[ignored](ignored.md)\``);
-    expect(mapping.links).toEqual([{ linkId: expect.any(String), itemId: "pm-qa", part: "text", ordinal: 1 }]);
-    expect(mapping.links[0]).not.toHaveProperty("href");
-    const d = document(await s.open({ projectId: P, conversationId: C, view: 1, linkId: mapping.links[0]!.linkId, workspace: root }));
+    expect(mapping.links).toEqual([
+      { linkId: expect.any(String), itemId: "pm-qa", part: "text", ordinal: 0, web: true },
+      { linkId: expect.any(String), itemId: "pm-qa", part: "text", ordinal: 1 },
+    ]);
+    expect(mapping.links[1]).not.toHaveProperty("href");
+    const d = document(await s.open({ projectId: P, conversationId: C, view: 1, linkId: mapping.links[1]!.linkId, workspace: root }));
     expect(d.location).toBe(target);
     expect(d.text).toBe(`# ${name}\n`);
     if (name.includes("#")) expect(d.position).toEqual({ line: 9, column: 2 });
