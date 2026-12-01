@@ -9,18 +9,18 @@ agentduo adds no rules of its own: permissions, sandboxes and conventions come f
 Website: [agentduo.netlify.app](https://agentduo.netlify.app/) · Tiếng Việt: [docs/README.vi.md](docs/README.vi.md)
 
 ```text
-● PLAN r1  Codex (planner)                                      32s · 33k tok
+● PLAN r1  Codex (planner)                                32s · Codex 33k tok
   │ exec  rg --files ✓
   └ Codex → Claude  Plan v1 "Add subtraction" · 3 steps · 6 criteria · 1 risks
 
-● PLAN_REVIEW r1  Claude (plan critic)                          48s · $0.17
+● PLAN_REVIEW r1  Claude (plan critic)          48s · Claude 21k tok ($0.17)
   │ Read  src/calc.ts ✓
   └ Claude → Codex  approved · 2 suggestion(s)
 ──────────────────────────────────────────────────────────────────────────────
  PLAN ✓ › CRITIQUE ✓ › FINALIZE ✓ › IMPLEMENT ● r1 › VERIFY › REVIEW    plan 1/4 · impl 1/5
  ⠋ Claude (implementer) · 0:21
    │ Edit  src/calc.ts  +4 −0 ✓
- $0.33 · 67k tok                  [v] details  [q] stop after this step  [ctrl-c] stop now
+ Claude 34k tok ($0.33) · Codex 33k tok   [v] details  [q] stop after this step  [ctrl-c] stop now
 ```
 
 ## How it works
@@ -404,6 +404,136 @@ files into the project. Team runs live in
 `<runs>/teams/<id>/`; they need git 2.38 or later (`duo doctor` checks). The design is in
 [docs/superpowers/specs/2026-11-12-agentduo-team-design.md](docs/superpowers/specs/2026-11-12-agentduo-team-design.md).
 
+## Research mode
+
+`/research <question>` in the chat (or `duo research "<question>"`, or **Research** in the composer's menu in VS Code and
+the desktop app) hands a research question to a team of agents, and from then on you talk to its advisor only. Phase 1
+ends with a dossier in your folder. Two more phases can follow, each only when you say so: experiments on the plans
+(phase 2) and a paper on their results (phase 3).
+
+- **The advisor** asks until the question, the scope, what counts as evidence and how to choose between ideas are
+  clear, writes a brief, and asks you to approve it.
+- **The survey.** The PI splits the question into topics, and each scout surveys one. A scout must search (Claude's
+  WebSearch and WebFetch, Codex's web search, or a literature MCP server): a survey written without a search is not
+  used, its topic goes to a scout that can search, and when none can, the advisor tells you what was seen and the run
+  waits (`/resume` tries again). A brief that names its seeds and says to survey only them needs no search.
+- **Every source is looked up by agentduo itself** in arXiv (many ids per request, three seconds apart) and Crossref
+  (then doi.org for a DOI Crossref lacks), by its identifier, or by its title for a URL: *verified*, *another work*
+  (a wrong id), *not found*, or *unchecked*. Only the identifier or the title is sent, with `agentduo/<version>` as the
+  User-Agent. OpenAlex is asked only with your key (`research.sources.openalex_key_env`). This is the one place
+  agentduo itself goes on the network; `research.sources.resolvers: []` turns it off.
+- **Every statement is checked** by a critic on the other CLI than its author's, against the source's full text when it
+  can open it, else the abstract agentduo found; a statement citing a work that does not exist is unsupported without a
+  critic. An unsupported statement goes back to its scout once, to correct or withdraw it.
+- **Gaps and ideas.** The PI maps the gaps, and a critic tries to close each one (an unclear gap is surveyed again).
+  Scouts propose ideas from the open gaps, each with a hypothesis an experiment could refute; a critic checks their
+  novelty with a search and drops known ideas and duplicates (another round when too few are left). Two critics rank
+  the rest in opposite orders; you choose the ideas to plan (your own words are an idea of yours, checked and planned
+  too), or none.
+- **Plans.** The PI plans each chosen idea, with what result would support and what would refute it fixed before any
+  result exists; a critic criticises every version, the PI answers every issue, and the plan the critic passes is
+  frozen (with a digest). One still blocked at its last version (`max_plan_rounds`), or whose blocking issues come back
+  unchanged, is *contested*: before the dossier you are asked **"Plans"**, whether the PI revises it (*One more version*,
+  or *Until agreed*: versions go on until the critic passes one, and stop once two in a row leave no fewer blocking
+  issues) or it stays contested; with several, which of them. Your own words go to the PI with its next version. Only a
+  frozen plan can go on to the experiments: a run that froze none ends with the dossier and says so.
+- **The dossier.** The advisor sums it up, you sign it, and it is written into `research/<slug>/` in your folder:
+  `README.md` (the outcome, the table of what was checked and how far, who did what), `brief.md`, `survey.md`,
+  `gaps.md`, `ideas.md`, `plans/<idea>.md`, `sources.md`, and the two ledgers as JSON. `/research undo` takes it back out
+  while no file of it changed.
+- **The report.** Once you sign, the advisor writes a report of the whole run from agentduo's record of it (the phases
+  and their times, every job and what came of it, what failed and what that cost, your decisions, the ledgers, the ideas
+  and plans, the usage per member), adding no claim of its own; agentduo appends its own tables of numbers, and writes it
+  as `REPORT.md` beside the dossier (undo removes it too). When the advisor cannot write it, `REPORT.md` holds the
+  numbers alone and says so. The chat then ends with the advisor's last answer: its summary of the dossier you signed
+  (what was found and how far it can be trusted, then each frozen plan: the idea, what the plan does, its data and where
+  that comes from, its baselines and metrics), and links to the dossier and to `REPORT.md`.
+
+### Experiments and a paper
+
+After the report, a run with a frozen plan asks **"Next phase"**: the plans to test (choose any), or *Stop here*, which
+ends the run and keeps everything. Every gate between two phases asks the same way; `/research continue` asks it again
+for this conversation's run (also one that ended phase 1 before these phases existed). On a run with contested plans it
+first asks "Plans" again: the revised plans are written into the dossier in your folder (a file you changed since is
+left as you made it) and into `REPORT.md`'s numbers, then the gate is asked when a plan is frozen. On a run whose
+experiments ended with a contested contract, it asks "Contracts" again, and the experiments end anew.
+
+- **Run setup.** The advisor first asks where the runs go (this machine, Colab, a server or a cluster of yours), and you
+  can write the hardware there with your choice ("64 cores, 128 GB"). Then it asks only what your answer leaves open,
+  about the places you chose: the hardware (this machine's CPU and memory agentduo reads itself), the environment, the
+  data, the code's form and, only when runs are on this machine, the time a run may take (or no limit) and the hours of
+  runs here in all. It writes a setup you approve.
+- **The contract**, before any result: the PI writes each experiment's metrics, the runs it needs (the idea, a baseline,
+  ablations), the seeds, the rule that would support and the one that would refute the hypothesis, and an evaluator
+  (`eval/` of the experiment, with a sample output and a deliberately wrong one). A critic on the other CLI checks it;
+  agentduo then runs the evaluator on both outputs, on this machine (you approve it: *Run on this machine*, *Send it back
+  to the PI* with what to change, or *Skip it*; your words alone go to the advisor, which answers, and the check is asked
+  again), and freezes it (a copy and a digest) only when the sample gives every metric and the wrong output does not
+  satisfy the rule. Every run is scored with that frozen copy. A contract still not
+  passed at its last version (`max_contract_rounds`) is contested: you are asked **"Contracts"**, whether the PI revises
+  it (*One more version*, or *Until agreed*), or the experiment ends without a verdict; your own words go to the PI with
+  the next version.
+- **Code and batches.** An engineer writes the code (`code/`) and proposes a pilot batch on a subset, then the full
+  batch (every run, once per seed). Each batch is a question that lists what every run is for and its command exactly
+  as it runs, and asks you to approve it where the run setup put it: *I'll run them on the server* (or the colab, the
+  cluster: you bring each run's outputs back into its folder and agentduo scores them) or *Run on this machine*; the
+  other place is offered only when the setup uses it. *Send it back* gives the batch to its engineer with your words,
+  *Skip* ends the experiment. Your own words alone go to the advisor, who answers them, and the batch is asked again
+  after. Run elsewhere, agentduo writes `experiments/RUNBOOK.md` and `run_all.sh` (every command, in order) and the next
+  question says which folder to copy there and where each run's outputs go back here; *Done* scores them (with nothing
+  back yet, it is asked again). Before that question, the advisor tells you in a message what the runbook holds: each
+  run and what it is for, and what the results serve (a pilot shows the pipeline works before the full runs; the full
+  batch gives the verdict), with links to `RUNBOOK.md` and `run_all.sh`. With the run setup's hand-over *together*, every experiment's pilots are asked at once,
+  with one runbook and one request for their outputs, then every full batch the same way. Your words on any of these
+  go to the advisor, which acts on them: it answers a question, writes a new run setup for a change of where or how the
+  runs go (approving it asks again about the batches it changes that have not run), or sends a batch back to its
+  engineer with what to change. Approving runs stays yours.
+  Nothing else runs. A run on this machine runs
+  detached under a small wrapper of agentduo's (its `stdout.log`, `stderr.log` and `exit.json` in `runs/R…/`), stops
+  after its time limit, and outlives Esc and a closed app: the next `/resume` reads how it ended.
+- **Reviews and the verdict.** A critic reviews the pilot (go on, fix, or it cannot test the plan) and audits the full
+  batch against the code, the logs and the outputs. agentduo computes the verdict itself from the contract's rule on the
+  runs' metrics: *supported*, *refuted* or *inconclusive*. `EXPERIMENTS.md` in the dossier lists every batch, command,
+  run, metric, review and verdict. The phase ends with the advisor's message in your language (what came of each
+  experiment and what it means), then agentduo's verdict lines and the links, then the gate to the paper.
+- **The paper**, after a second gate (the experiments with a verdict, a refuted one too): the advisor asks for the venue's
+  template or class, the language, the page limit and anonymity, and writes a paper setup you approve. The PI writes the
+  sections in LaTeX; agentduo writes `main.tex` around them, `refs.bib` from the source ledger (`\cite{S12}`),
+  `results.tex` from the run ledger (`\res{I1.idea.acc.mean}`), and `data/<idea>.csv`, and refuses a draft that cites a
+  source the ledger lacks, types a number by hand, or has a sentence of its results with no pointer to its evidence.
+  With `latexmk` on your PATH it compiles it. A critic on the other CLI reviews each version in a fresh session with the
+  process at hand, and agentduo keeps a revision only when its score rises. `paper/` (and `REVIEW.md`, the rounds) go
+  into the dossier; agentduo never writes an author's name. The run ends with a short message: everything is done, read
+  the paper (a link to it); the abstract, the files and what to check yourself are in `REPORT.md`.
+
+Every call of a member is a **job**, a row in the chat: open it for who runs it, on which CLI and model, whether it is
+running, retrying, done, failed or stopped, since when and when it last showed output, its attempts and why each was
+made again, its searches, pages and files, its tokens and cost, and a line of agentduo's on what came of it. The research
+card's members at work are buttons to their job's row, and `duo` prints a line as each job starts and ends. Each run of an
+experiment is a row too (its command, where it ran, how it ended, its metrics), and the card says where phase 2 or 3
+stands. Claude Code's
+own retries of its API show in a job as failed steps. When a job fails twice the run stops starting work, and the advisor
+first tells you what failed and what you can do (`/resume` tries it again). When the advisor cannot write one of the
+messages above (a hand-over, a phase's end), agentduo says it in its own words and the run goes on.
+
+While it works the advisor answers you, `/research status` shows where it stands, and Esc stops it (`/resume` goes on).
+The team is `research:` in config.yaml (members on `team.levels`; `max_parallel`; `limits`: `max_topics`, `max_ideas`,
+`shortlist`, `max_idea_rounds`, `max_plan_rounds`, `max_duels`, and for phases 2 and 3 `max_contract_rounds`,
+`max_fix_rounds`, `max_parallel_runs`, `max_compute_hours`, `max_paper_rounds`; `sources`). The three loops a critic
+ends (`max_plan_rounds`, `max_contract_rounds`, `max_paper_rounds`) also take `until_agreed`: versions go on until the
+critic passes one, and stop once two in a row leave no fewer blocking issues (in Settings, the *Until agreed* box). The desktop app's Settings → Configuration →
+Research sets all of it, for every project, this project or until the app closes; a change reaches the research runs
+started after it (a run that is going or resumed keeps its own). Its **Members** list edits who plays each role, one row
+each: the role, the CLI, the level, the model and effort (its own, else its level's), how many (scouts, critics,
+engineers) and a name of its own. The list is checked as you edit it (one advisor and one PI, at least a scout and a
+critic, efforts the CLI takes) and saved whole, for every project or this project, with Save; Reset takes it out of
+that file again. Each role's identity is
+`.agentduo/research/roles/<role>/IDENTITY.md` (else the user config's `research/roles/…`, else agentduo's). Research runs
+live in `<runs>/research/<id>/` and need no git repository. The design is in
+[docs/superpowers/specs/2026-11-20-agentduo-research-design.md](docs/superpowers/specs/2026-11-20-agentduo-research-design.md),
+and phases 2 and 3 in
+[docs/superpowers/specs/2026-11-25-agentduo-research-experiments-paper-design.md](docs/superpowers/specs/2026-11-25-agentduo-research-experiments-paper-design.md).
+
 ## VS Code extension
 
 `apps/vscode` holds the same chat as a VS Code sidebar. It has a timeline of both agents, the HUMAN_REVIEW and
@@ -421,7 +551,10 @@ See [apps/vscode/README.md](apps/vscode/README.md) for requirements, usage and c
 
 `apps/desktop` is AgentDuo, agentduo as an Electron app for macOS, Windows and Linux, on the same engine as `duo` and
 the extension: a sidebar of projects and conversations, the three-way chat, an inspector for the plan, the changes as a
-diff and the checks, Settings with global/project/session scopes, and a first-run check of both CLIs. It runs the engine
+diff and the checks, Settings with global/project/session scopes, a first-run check of both CLIs, and *Mở*: a link to a
+file in the chat (or Open on a changed file of a run) opens it in a tab of the right-hand panel beside the chat, a
+`.md` file formatted and any other text file in a code editor (Monaco) with the lines changed since Git HEAD (or since
+the run started) marked, to edit in place and save on purpose. It runs the engine
 on the Node inside Electron, so it needs no Node of its own; it does need Claude Code and Codex CLI installed and signed
 in.
 Build it from source (`npm ci`, then `npm ci --prefix apps/desktop`, then `npm --prefix apps/desktop run dev`). A pushed
@@ -572,6 +705,12 @@ When something only you know would change the scope or the result, an agent asks
 
 In `/discuss`, only Claude's turns have the form; what you chose reaches Codex at the revision and the synthesis too.
 
+**The form.** A question has one choice or several, and always a field for your own words: with a choice they are its
+details (*Only CPU*, then "32 cores, 128 GB"), alone they are another answer. agentduo's own askers (the planner, a
+team's PM, the research advisor) may also ask an open question, with no options, for what only you can write: a number,
+a model, a path. The agent gets the label you chose and your words, never an option's description. Questions asked
+together do not depend on one another: one that matters only for some answer ("if it runs here…") comes after it.
+
 **Your answers.** They are saved with the run or the conversation as soon as they are given, shown again when you reopen it, and passed to the agents they concern (also in a continued session). An answer never widens the task, waives a gate or a review, raises a limit or accepts a finding. If an answer would change the scope already agreed, the agent says so and the run goes through `revise` and scope acceptance as before.
 
 **When nobody can answer** (CI, the background, output piped elsewhere), Claude is not offered the question tool, and a planner's questions are saved: the run stops with the reason `clarification_required` and exit code 2. Nothing is chosen for you.
@@ -599,6 +738,7 @@ duo resume --answers answers.json   # structured: the file names the request and
 | `duo chat --archive\|--restore\|--delete <id>`, `duo chat --list --archived` | Archive a conversation (it leaves the list, whole), bring one back, or delete one with its files (asks first, or `--yes`); list the archived ones |
 | `duo "<task>"`, `duo run "<task>"` | Start a run (`--task-file F`; `--profile lightweight\|standard\|thorough`; use `duo -- "-x …"` for a task that starts with `-`) |
 | `duo team "<request>"` | Open the chat and hand the request to a [team](#team-mode): you talk to its PM |
+| `duo research "<question>"` | Open the chat and hand the question to a [research team](#research-mode): you talk to its advisor |
 | `duo resume [id]` | Continue the latest (or given) run with the config it started with (`--reload-config` to use today's); `--decision resume\|revise\|abort [--note "..."]` answers a pending decision; `--answers F` answers the agents' [questions](#questions-from-the-agents) |
 | `duo status [id]`, `duo list` | Progress, history, what the gates and `DONE` were verified on, and where the files are |
 | `duo doctor` | Check the CLIs and config without calling models |
@@ -682,6 +822,7 @@ Settings are merged in this order, later sources winning: built-in defaults, the
 agents: { planner: codex, plan_reviewer: claude, implementer: claude, code_reviewer: codex }
 pipeline: { profile: standard }   # lightweight | standard | thorough: the profile new runs start with
 clarification: { enabled: true }   # agents may ask you questions with choices; independent of claude.permission_prompts
+display: { usage_summary: false }  # true: a line of what each CLI used when a run, a /discuss or a team or research stretch ends
 limits: { max_planning_rounds: 4, max_review_rounds: 5, max_discussion_rounds: 3, agent_timeout_sec: 1800, agent_idle_timeout_sec: 900 }
 gates:                       # optional
   - name: tests
@@ -692,6 +833,14 @@ claude: { model: null, max_budget_usd: null, permission_prompts: ask, args: [], 
 ```
 
 `agent_idle_timeout_sec` stops an agent that prints nothing for that long; set it to 0 to turn the check off.
+
+Every line that shows tokens names the CLI that spent them: a step's `Codex 33k tok` or `Claude 21k tok ($0.17)`, and
+each total (the progress line, a discussion, the composer's session, a research job, `/status`) split as
+`Claude 700k tok ($1.20) · Codex 300k tok`. Codex reports no cost, so its part has none. With
+`display.usage_summary: true` (Settings → General → Token usage, saved for all projects), a pipeline run that finishes
+or stops, a `/discuss` that ends, and a team or research run that stops add one line of what each CLI used, with its
+calls: `This run used: Claude 700k tok ($1.20), 14 calls · Codex 300k tok, 9 calls`. A team or research run says what
+that stretch used, and the run's whole so far once an earlier stretch counted.
 
 ### A model and effort per step
 
