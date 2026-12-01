@@ -1,0 +1,2 @@
+# Test fixtures are compared byte for byte: git never changes their line endings (a Windows checkout would make them CRLF).
+apps/desktop/test/fixtures/** -text

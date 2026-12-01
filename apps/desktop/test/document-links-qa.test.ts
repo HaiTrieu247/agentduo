@@ -1,6 +1,6 @@
 // QA owns this file (R19). The real ProjectManager, Dispatcher and DocumentService receive a controlled host stream.
 // No Electron/worker subprocess: snapshots and onChange use the actual host contract, with fake timers for batching.
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { tempDir } from "@agentduo/engine/testing/tmp";
@@ -149,7 +149,7 @@ describe("T3 QA — real desktop link registration and IPC (AC1, AC3, AC4, AC7)"
     host.snapshot(C, state(conversation, "[notes](notes.md)"));
     const map = mappings().at(-1)!;
     const opened = await invoke<DocumentOpened>({ method: "document.open", projectId: id, conversationId: C, view: map.view, linkId: map.links[0]!.linkId, path: decoy });
-    expect(opened).toMatchObject({ ok: true, document: { text: "worktree target", location: target } });
+    expect(opened).toMatchObject({ ok: true, document: { text: "worktree target", location: realpathSync.native(target) } });
     if (!opened.ok) throw new Error(opened.error.message);
     expect(readFileSync(target, "utf8")).toBe("worktree target");
     const saved = await invoke<DocumentSaved>({ method: "document.save", documentId: opened.document.documentId, revision: opened.document.revision, text: "edited", path: decoy, href: decoy });

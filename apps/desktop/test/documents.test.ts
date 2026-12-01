@@ -3,6 +3,7 @@
 // `FileOps`, so they are the same on every OS.
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { tempDir } from "@agentduo/engine/testing/tmp";
 import type { TimelineItem } from "@agentduo/host/viewState";
@@ -19,7 +20,8 @@ let root: string;
 let events: DesktopEvent[];
 beforeEach(() => {
   t = tempDir();
-  root = realpathSync(t.path);
+  // The long name: Windows gives the temporary folder as a short one (RUNNER~1), and the service resolves it.
+  root = realpathSync.native(t.path);
   events = [];
 });
 afterEach(() => t.cleanup());
@@ -57,7 +59,7 @@ describe("opening: which file", () => {
     const attach = file("attachments/c1/notes.md", "attachment copy\n");
     const s = service();
     expect(doc(await openLink(s, worktree, ws)).text).toBe("worktree copy\n");
-    expect(doc(await openLink(s, `file://${attach}`, ws)).text).toBe("attachment copy\n");
+    expect(doc(await openLink(s, pathToFileURL(attach).href, ws)).text).toBe("attachment copy\n");
     const rel = doc(await openLink(s, "notes.md", ws));
     expect(rel.text).toBe("workspace copy\n");
     expect(rel.location).toBe(join(realpathSync(ws), "notes.md"));

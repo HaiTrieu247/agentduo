@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { tempDir } from "@agentduo/engine/testing/tmp";
 import { BaseUnavailable, readHeadBase } from "../src/main/git-base.js";
 
+const win = process.platform === "win32";
 let t: { path: string; cleanup(): void };
 let root: string;
 beforeEach(() => {
@@ -55,17 +56,20 @@ describe("the file in its repository's last commit", () => {
 
   it("keeps the committed bytes exactly (CRLF, BOM, a name with spaces, a colon and Vietnamese)", async () => {
     repo();
-    const f = file("tài liệu/a: b.txt", "﻿x\r\ny");
+    // Windows has no colon in a name (it names a stream of the file), so the name there goes without one.
+    const f = file(win ? "tài liệu/a b.txt" : "tài liệu/a: b.txt", "﻿x\r\ny");
     commit();
     expect((await readHeadBase(f, { env, maxBytes: 1000 })).text).toBe("﻿x\r\ny");
   });
 
   it("reads a name git would read as a pattern as that name only", async () => {
     repo();
-    file("a*.ts", "star\n");
+    // A `*` cannot be in a name on Windows; a `[b]` can, and as a pattern it names ab.ts too.
+    const name = win ? "a[b].ts" : "a*.ts";
+    file(name, "star\n");
     file("ab.ts", "other\n");
     commit();
-    expect((await readHeadBase(join(root, "a*.ts"), { env, maxBytes: 1000 })).text).toBe("star\n");
+    expect((await readHeadBase(join(root, name), { env, maxBytes: 1000 })).text).toBe("star\n");
   });
 
   it("an untracked file (or one only staged) was not there: every line is new", async () => {
