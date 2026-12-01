@@ -44,7 +44,7 @@ function exited(a: ElectronApplication): Promise<void> {
 
 const modal = () => page.locator('[role="alertdialog"]:visible');
 const choose = (label: string) => modal().getByRole("button", { name: label, exact: true }).click();
-const link = () => page.locator(`${SHOWN} .md-link`).filter({ hasText: "the notes" });
+const link = () => page.locator(`${SHOWN} .md-link-open`).filter({ hasText: "the notes" });
 const editorText = () => page.locator('[contenteditable="true"]:visible').allTextContents().then((t) => t.join("\n"));
 const windows = () => app!.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length);
 

@@ -177,37 +177,49 @@ describe("a link through a symlink, with `..`", () => {
 });
 
 describe("the registry of formats", () => {
-  it("opens Markdown by its extension, whatever the case, and nothing else yet", () => {
-    expect(DOCUMENT_FORMATS.map((f) => f.id)).toEqual(["markdown"]);
+  it("opens Markdown by its extension, whatever the case, and every other file as text", () => {
+    expect(DOCUMENT_FORMATS.map((f) => f.id)).toEqual(["markdown", "code"]);
     expect(formatForPath("/a/README.md")?.id).toBe("markdown");
     expect(formatForPath("C:\\a\\README.MD")?.id).toBe("markdown");
-    expect(formatForPath("/a/b.txt")).toBeNull();
-    expect(formatForPath("/a/b.md.txt")).toBeNull();
-    expect(formatForPath("/a/b.markdown")).toBeNull();
-    expect(formatForPath("/a/.md")).toBeNull();
-    expect(formatForPath("/a/md")).toBeNull();
-    expect(formatForPath("/a.md/b")).toBeNull();
+    expect(formatForPath("/a/b.markdown")?.id).toBe("markdown");
+    for (const p of ["/a/b.txt", "/a/b.md.txt", "/a/main.ts", "/a/Makefile", "/a/.gitignore", "/a/.md", "/a.md/b", "C:\\x\\y.PY"]) {
+      expect(formatForPath(p)?.id, p).toBe("code");
+    }
+    // A file that is never text is not opened (its link stays inert), unless a format claims its extension.
+    for (const p of ["/a/logo.png", "/a/b.PDF", "/a/app.zip", "/a/font.woff2"]) expect(formatForPath(p), p).toBeNull();
+    expect(formatForPath("/a/b.svg")?.id).toBe("code");
+    expect(formatForPath("/a/logo.png", [...DOCUMENT_FORMATS, { id: "image", label: "Image", extensions: [".png"], maxBytes: 1 }])?.id).toBe("image");
+    // A folder names no file.
+    expect(formatForPath("/a/b/")).toBeNull();
+    expect(formatForPath("")).toBeNull();
+    expect(formatForPath("/a/..")).toBeNull();
     expect(extensionOf("/a/b.TAR.gz")).toBe(".gz");
     expect(formatById("markdown")?.label).toBe("Markdown");
+    expect(formatById("code")?.fallback).toBe(true);
     expect(formatById("pdf")).toBeNull();
   });
 
   it("takes another format without any change to links: the same click, the new type picked by extension", () => {
-    const formats: readonly DocumentFormat[] = [...DOCUMENT_FORMATS, { id: "text", label: "Text", extensions: [".txt"], maxBytes: 1000 }];
-    expect(linkFormat("/a/b.txt")).toBeNull();
+    const formats: readonly DocumentFormat[] = [{ id: "text", label: "Text", extensions: [".txt"], maxBytes: 1000 }, ...DOCUMENT_FORMATS];
+    expect(linkFormat("/a/b.txt")?.id).toBe("code");
     expect(linkFormat("/a/b.txt", formats)?.id).toBe("text");
     expect(linkFormat("docs/b.TXT#L2", formats)?.id).toBe("text");
     expect(linkFormat("/a/b.md", formats)?.id).toBe("markdown");
-    // The same table and the same request serve both: a link of either type gets an id and opens by `document.open`.
+    // A registry with no fallback opens only what it names.
+    const only: readonly DocumentFormat[] = [DOCUMENT_FORMATS[0]!];
     const items = [pm("pm-1", "See [notes](/a/n.txt) and [plan](/a/p.md).")];
-    expect(documentLinkSites(items, formats).map((s) => s.href)).toEqual(["/a/n.txt", "/a/p.md"]);
-    expect(documentLinkSites(items).map((s) => s.href)).toEqual(["/a/p.md"]);
+    expect(documentLinkSites(items, only).map((s) => s.href)).toEqual(["/a/p.md"]);
+    expect(documentLinkSites(items).map((s) => s.href)).toEqual(["/a/n.txt", "/a/p.md"]);
   });
 
-  it("knows a link's format from what it names, not its scheme, query or anchor", () => {
+  it("knows a link's format from what it names, not its scheme, query or anchor; a web link or a folder is no file", () => {
     expect(linkFormat("file:///a/b.md?x=1#top")?.id).toBe("markdown");
     expect(linkFormat("a/my%20file.md:4")?.id).toBe("markdown");
+    expect(linkFormat("src/main.ts:12")?.id).toBe("code");
     expect(linkFormat("https://example.com/a.md")).toBeNull();
+    expect(linkFormat("mailto:a@b.test")).toBeNull();
+    expect(linkFormat("#heading")).toBeNull();
+    expect(linkFormat("docs/")).toBeNull();
     expect(linkFormat("")).toBeNull();
   });
 });
@@ -236,9 +248,9 @@ describe("links in the chat's text", () => {
       "docs/my notes.md", "docs/plan.md", "docs/a(1).md#L4", "https://example.com/x(1)", "C:\\My Docs\\a.md:7", "file:///tmp/my%20notes.md", "src/a.ts", "docs/t.md", "docs/my%20notes.md",
     ]);
     const sites = documentLinkSites([pm("pm-1", text)]);
-    // Only files "Mở" opens get an id, each with its own ordinal among every link of the text.
+    // Only links to files get an id (the web link has none), each with its own ordinal among every link of the text.
     expect(sites.map((s) => [s.ordinal, s.href])).toEqual([
-      [0, "docs/my notes.md"], [1, "docs/plan.md"], [2, "docs/a(1).md#L4"], [4, "C:\\My Docs\\a.md:7"], [5, "file:///tmp/my%20notes.md"], [7, "docs/t.md"], [8, "docs/my%20notes.md"],
+      [0, "docs/my notes.md"], [1, "docs/plan.md"], [2, "docs/a(1).md#L4"], [4, "C:\\My Docs\\a.md:7"], [5, "file:///tmp/my%20notes.md"], [6, "src/a.ts"], [7, "docs/t.md"], [8, "docs/my%20notes.md"],
     ]);
     const where = (href: string) => {
       const t = target(href);
@@ -251,7 +263,7 @@ describe("links in the chat's text", () => {
     expect(target("C:\\My Docs\\a.md:7", null)).toMatchObject({ path: "C:\\My Docs\\a.md", position: { line: 7, column: null } });
   });
 
-  it("takes links only from the Markdown the chat draws, and only to files it can open", () => {
+  it("takes links only from the Markdown the chat draws, and only to files", () => {
     const items: TimelineItem[] = [
       { id: "user-1", kind: "user", text: "open [x](/a/user.md)" },
       pm("pm-2", "Here: [brief](/a/brief.md), [site](https://example.com), [code](/a/main.ts), [plan](docs/plan.md#L3)."),
@@ -260,6 +272,7 @@ describe("links in the chat's text", () => {
     ];
     expect(documentLinkSites(items)).toEqual([
       { itemId: "pm-2", part: "text", ordinal: 0, href: "/a/brief.md" },
+      { itemId: "pm-2", part: "text", ordinal: 2, href: "/a/main.ts" },
       { itemId: "pm-2", part: "text", ordinal: 3, href: "docs/plan.md#L3" },
     ]);
     expect(linkParts(items[0]!)).toEqual([]);
@@ -368,7 +381,7 @@ describe("text and errors", () => {
     expect(documentError("save-failed", "plan.md", "EACCES").message).toContain("Your edits are kept");
     expect(documentError("save-failed", "plan.md").retryable).toBe(true);
     expect(documentError("changed-on-disk", "plan.md").message).toContain("Nothing was saved");
-    expect(documentError("format-unsupported", "a.pdf").message).toContain("Markdown (.md)");
+    expect(documentError("format-unsupported", "a.pdf").message).toContain("Markdown (.md, .markdown)");
     expect(documentError("unsafe-to-save", "plan.md", " (a footnote would be rewritten)").code).toBe("unsafe-to-save");
     expect(documentError("link-stale", "").retryable).toBe(false);
   });
@@ -389,6 +402,11 @@ describe("document requests", () => {
       .toEqual({ method: "document.save", documentId: "d4", revision, text: "# Hi\n", overwrite: false });
     expect(parseDesktopRequest({ method: "document.save", documentId: "d4", revision, text: "", overwrite: true }))
       .toEqual({ method: "document.save", documentId: "d4", revision, text: "", overwrite: true });
+    // A changed file of a run is named by the list main handed out and its index; a side to compare with by its name.
+    const change = { method: "document.openChange", projectId: project, conversationId: conversation, listId: "l3", index: 2 };
+    expect(parseDesktopRequest({ ...change, path: "/etc/passwd" })).toEqual(change);
+    expect(parseDesktopRequest({ method: "document.base", documentId: "d4", base: "head", path: "/x" })).toEqual({ method: "document.base", documentId: "d4", base: "head" });
+    expect(parseDesktopRequest({ method: "document.base", documentId: "d4", base: "run" })).toEqual({ method: "document.base", documentId: "d4", base: "run" });
     // The text is kept exactly: BOM, CRLF, no final newline.
     const exact = "\ufeff# Hi\r\n\r\ntext";
     expect(parseDesktopRequest({ method: "document.save", documentId: "d4", revision, text: exact })).toMatchObject({ text: exact });
@@ -410,6 +428,14 @@ describe("document requests", () => {
       { ...open, conversationId: "../x" },
       { ...open, projectId: undefined },
       { ...open, conversationId: null },
+      { method: "document.openChange", projectId: project, conversationId: conversation, listId: "/etc/passwd", index: 0 },
+      { method: "document.openChange", projectId: project, conversationId: conversation, listId: "l3", index: -1 },
+      { method: "document.openChange", projectId: project, conversationId: conversation, listId: "l3" },
+      { method: "document.openChange", projectId: project, listId: "l3", index: 0 },
+      { method: "document.base", documentId: "d4" },
+      { method: "document.base", documentId: "d4", base: "HEAD~1" },
+      { method: "document.base", documentId: "d4", base: "/etc/passwd" },
+      { method: "document.base", documentId: "k4", base: "head" },
       { method: "document.reload" },
       { method: "document.reload", documentId: "/etc/passwd" },
       { method: "document.reload", documentId: "d" },

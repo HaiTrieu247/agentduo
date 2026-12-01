@@ -21,11 +21,11 @@ const answer = (id: string, text: string) => ({ id, kind: "answer", turn: { stat
 const user = (id: string, text: string) => ({ id, kind: "user", text }) as TimelineItem;
 
 describe("granting ids to the chat's links", () => {
-  it("grants only links to files that open, numbered among all the links of the text, never sending the target", () => {
+  it("grants only links to files, numbered among all the links of the text, never sending the target", () => {
     const { s, events } = make();
     s.syncLinks(P, C, 1, [pm("a", "[web](https://x.test) [doc](docs/a.md) [code](src/x.ts) [other](<my notes/b.md#h>)")], true);
     const ev = events[0]!;
-    expect(ev.links.map((l) => [l.itemId, l.part, l.ordinal])).toEqual([["a", "text", 1], ["a", "text", 3]]);
+    expect(ev.links.map((l) => [l.itemId, l.part, l.ordinal])).toEqual([["a", "text", 1], ["a", "text", 2], ["a", "text", 3]]);
     expect(JSON.stringify(ev)).not.toContain("docs/a.md");
     expect(JSON.stringify(ev)).not.toContain("notes");
     expect(ev.links[0]!.linkId).toMatch(/^k\d+$/);

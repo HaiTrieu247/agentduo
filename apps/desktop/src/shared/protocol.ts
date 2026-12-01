@@ -13,8 +13,9 @@ import type { TeamIdentityFile, TeamInfo } from "@agentduo/engine/team/model";
 import type { ResearchInfo, TeamEdit } from "@agentduo/engine/config/configuration";
 import { RESEARCH_ROLES, type ResearchMemberEntry } from "@agentduo/engine/research/config";
 import {
-  DOCUMENT_CLOSE_OUTCOMES, DOCUMENT_ID, DOCUMENT_LINK_ID, DOCUMENT_REQUEST_ID, DOCUMENT_REVISION, MAX_DOCUMENT_CHARS, isWritableText,
-  type DocumentCloseOutcome, type DocumentCloseReason, type DocumentInfo, type DocumentLinkGrant, type DocumentOpened, type DocumentSaved,
+  DOCUMENT_BASES, DOCUMENT_CLOSE_OUTCOMES, DOCUMENT_ID, DOCUMENT_LINK_ID, DOCUMENT_REQUEST_ID, DOCUMENT_REVISION, MAX_DOCUMENT_CHARS, isWritableText,
+  type DocumentBase, type DocumentBaseKind, type DocumentCloseOutcome, type DocumentCloseReason, type DocumentInfo, type DocumentLinkGrant, type DocumentOpened,
+  type DocumentSaved,
 } from "./documents.js";
 
 export { ProtocolError };
@@ -29,6 +30,8 @@ export type Theme = (typeof THEMES)[number];
 export const FONT_SIZES = { min: 11, max: 20, default: 14 } as const;
 /** The conversations sidebar's width in px, as its edge is dragged; `step` is an arrow key's. */
 export const SIDEBAR_WIDTHS = { min: 180, max: 480, default: 248, step: 16 } as const;
+/** The right-hand panel's width in px (its run tabs and the files opened there), as its edge is dragged. */
+export const PANEL_WIDTHS = { min: 300, max: 1600, default: 480, step: 16 } as const;
 /** Settings → Team: the Team column's share (%) beside Roles, as the divider between them was set. */
 export const TEAM_SPLIT = { min: 35, max: 75, default: 60, step: 5 } as const;
 /** Settings → Team: which of its two panels show. */
@@ -39,8 +42,10 @@ export type TeamPanels = (typeof TEAM_PANELS)[number];
 export interface Preferences {
   theme: Theme;
   fontSize: number;
-  /** The right-hand panel (plan, changes, checks) is open. */
+  /** The right-hand panel (plan, changes, checks, and the files opened from the chat) is open. */
   inspector: boolean;
+  /** The right-hand panel's width (px), as the user dragged its edge; a narrow window may show it narrower. */
+  panelWidth: number;
   /** Who a new conversation's plain messages go to; a desktop preference, not the engine's role mapping. */
   defaultRecipient: Backend;
   /** The first-run setup was finished (or skipped) once. */
@@ -58,7 +63,7 @@ export interface Preferences {
 }
 
 export const DEFAULT_PREFERENCES: Preferences = { theme: "system", fontSize: FONT_SIZES.default, inspector: true, defaultRecipient: "codex", onboarded: false, accountOpen: true, autoUpdate: true,
-  sidebarWidth: SIDEBAR_WIDTHS.default, teamSplit: TEAM_SPLIT.default, teamPanels: "both" };
+  sidebarWidth: SIDEBAR_WIDTHS.default, panelWidth: PANEL_WIDTHS.default, teamSplit: TEAM_SPLIT.default, teamPanels: "both" };
 
 /** The persistent conversation group used before a project is opened. */
 export const CONVERSATIONS_PROJECT_ID = "0000000000000000";
@@ -269,6 +274,16 @@ export type DesktopRequest =
   // never sends a path to read or write.
   /** Opens the file a link of the chat's text points to. `view`: the attachment the page was shown by, as chat.message's. */
   | { method: "document.open"; projectId: string; conversationId: string; view: number; linkId: string }
+  /**
+   * Opens the workspace's file of a change a run made, by the list main handed out and its index (as `changes.file`),
+   * for the conversation whose run it is.
+   */
+  | { method: "document.openChange"; projectId: string; conversationId: string; listId: string; index: number }
+  /**
+   * The session's file as it is on one side (the last commit of its repository, or the start of its conversation's run):
+   * the editor marks what changed since. Main finds that side from the session's own path, never from the request.
+   */
+  | { method: "document.base"; documentId: string; base: DocumentBaseKind }
   /** Reads the session's file again (after a conflict, or the user's choice); the answer is the whole document as `document.open`'s. */
   | { method: "document.reload"; documentId: string }
   /**
@@ -334,6 +349,8 @@ export interface DesktopResults {
   "diagnostics.export": { file: string } | null;
   "link.open": { opened: true };
   "document.open": DocumentOpened;
+  "document.openChange": DocumentOpened;
+  "document.base": DocumentBase;
   "document.reload": DocumentOpened;
   "document.save": DocumentSaved;
   "document.dirty": { recorded: true };
@@ -444,6 +461,12 @@ export function parsePreferences(v: unknown): Partial<Preferences> {
         }
         out.sidebarWidth = value as number;
         break;
+      case "panelWidth":
+        if (!Number.isInteger(value) || (value as number) < PANEL_WIDTHS.min || (value as number) > PANEL_WIDTHS.max) {
+          throw new ProtocolError(`panelWidth must be ${PANEL_WIDTHS.min} to ${PANEL_WIDTHS.max}`);
+        }
+        out.panelWidth = value as number;
+        break;
       case "teamSplit":
         if (!Number.isInteger(value) || (value as number) < TEAM_SPLIT.min || (value as number) > TEAM_SPLIT.max) {
           throw new ProtocolError(`teamSplit must be ${TEAM_SPLIT.min} to ${TEAM_SPLIT.max}`);
@@ -475,7 +498,7 @@ const METHODS: readonly DesktopMethod[] = [
   "conversation.select", "conversation.archive", "conversation.archived", "conversation.restore", "conversation.delete", "chat.message", "chat.draft", "run.inspect", "artifact.read", "changes.list", "changes.file", "settings.read", "settings.update",
   "settings.clear", "settings.openFile", "team.read", "team.openIdentity", "team.save", "team.reset", "team.identity.read", "team.identity.write", "team.identity.reset",
   "team.identity.defaults", "research.read", "research.save", "research.reset", "folder.open", "cli.status", "cli.pick", "doctor.run", "account.usage", "diagnostics.collect", "diagnostics.export",
-  "link.open", "document.open", "document.reload", "document.save", "document.dirty", "document.close", "document.closeResponse", "update.check", "update.install",
+  "link.open", "document.open", "document.openChange", "document.base", "document.reload", "document.save", "document.dirty", "document.close", "document.closeResponse", "update.check", "update.install",
 ];
 
 /** A message the chat may send main: the VS Code webview's, without what has no meaning here. */
@@ -684,6 +707,12 @@ export function parseDesktopRequest(v: unknown): DesktopRequest {
       if (typeof o.linkId !== "string" || !DOCUMENT_LINK_ID.test(o.linkId)) throw new ProtocolError("linkId is not a link id");
       return { method, projectId: projectId(o.projectId), conversationId: conversationId(o.conversationId), view: int(o.view, "view"), linkId: o.linkId };
     }
+    case "document.openChange": {
+      if (typeof o.listId !== "string" || !LIST_ID.test(o.listId)) throw new ProtocolError("listId is not a change list id");
+      return { method, projectId: projectId(o.projectId), conversationId: conversationId(o.conversationId), listId: o.listId, index: int(o.index, "index", 100_000) };
+    }
+    case "document.base":
+      return { method, documentId: documentId(o.documentId), base: oneOf(o.base, DOCUMENT_BASES, "base") };
     case "document.reload":
     case "document.close":
       return { method, documentId: documentId(o.documentId) };
@@ -728,5 +757,5 @@ export function trustedSender(s: SenderInfo): boolean {
   }
 }
 
-export type { DocumentCloseOutcome, DocumentCloseReason, DocumentInfo, DocumentLinkGrant, DocumentOpened, DocumentSaved };
+export type { DocumentBase, DocumentBaseKind, DocumentCloseOutcome, DocumentCloseReason, DocumentInfo, DocumentLinkGrant, DocumentOpened, DocumentSaved };
 export type { ArtifactName, ConfigScope, ConfigurationView, HostMessage, WebviewMessage };

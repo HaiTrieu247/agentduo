@@ -1,7 +1,8 @@
 // Separators the user drags (or moves with the arrow keys, Home and End), and puts back with a double-click: the
-// conversations sidebar's right edge (its width in pixels) and the divider between Settings → Team's two panels (the
-// Team column's share, in percents). A value is shown while it moves and saved once it stops.
-import { SIDEBAR_WIDTHS, TEAM_SPLIT } from "../shared/protocol.js";
+// conversations sidebar's right edge (its width in pixels), the right-hand panel's left edge (its width in pixels) and
+// the divider between Settings → Team's two panels (the Team column's share, in percents). A value is shown while it
+// moves and saved once it stops.
+import { PANEL_WIDTHS, SIDEBAR_WIDTHS, TEAM_SPLIT } from "../shared/protocol.js";
 
 /** What the chat keeps at the least beside the sidebar. */
 const CHAT_MIN = 360;
@@ -115,6 +116,61 @@ export function sidebarResizer(edge: HTMLElement, save: (width: number) => void,
       save(shown);
     },
   }, doc);
+  show(wanted);
+  return {
+    set(width: number): void {
+      wanted = width;
+      if (!sep.dragging()) show(width);
+    },
+    fit: () => {
+      if (!sep.dragging()) show(wanted);
+    },
+    width: () => shown,
+  };
+}
+
+/** The panel's width to show for `want` when `room` pixels are free for it: within the limits, and narrower if need be. */
+export function panelWidth(want: number, room: number): number {
+  if (!Number.isFinite(want)) return PANEL_WIDTHS.default;
+  const max = Math.max(PANEL_WIDTHS.min, Math.min(PANEL_WIDTHS.max, Math.floor(room)));
+  return Math.round(Math.max(PANEL_WIDTHS.min, Math.min(max, want)));
+}
+
+/**
+ * Makes `edge` (the panel's left edge) the separator that sets `--inspector-w` on `doc`'s root: dragged left, the panel
+ * grows. `room` says how wide it may be now (the chat keeps its room beside it); `save` keeps a width the user chose.
+ */
+export function panelResizer(edge: HTMLElement, room: () => number, save: (width: number) => void, doc: Document = document): SidebarResizer {
+  let wanted: number = PANEL_WIDTHS.default;
+  let shown = 0;
+  const show = (width: number) => {
+    shown = panelWidth(width, room());
+    doc.documentElement.style.setProperty("--inspector-w", `${shown}px`);
+    edge.setAttribute("aria-valuenow", String(shown));
+  };
+  const sep = separator(edge, {
+    label: "Panel width", title: "Drag to resize the panel; double-click to reset",
+    min: PANEL_WIDTHS.min, max: PANEL_WIDTHS.max, step: PANEL_WIDTHS.step, reset: PANEL_WIDTHS.default,
+    shown: () => shown, show, dragged: (start, dx) => start - dx,
+    chosen: () => {
+      if (shown === wanted) return;
+      wanted = shown;
+      save(shown);
+    },
+  }, doc);
+  // The arrow keys move the edge the way it looks: Left widens the panel, Right narrows it (before the separator's own
+  // keys, which grow the value with Right).
+  edge.addEventListener("keydown", (e) => {
+    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    const by = e.shiftKey ? PANEL_WIDTHS.step * 3 : PANEL_WIDTHS.step;
+    show(shown + (e.key === "ArrowLeft" ? by : -by));
+    if (shown !== wanted) {
+      wanted = shown;
+      save(shown);
+    }
+  }, { capture: true });
   show(wanted);
   return {
     set(width: number): void {

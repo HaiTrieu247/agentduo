@@ -101,6 +101,12 @@ describe("tokens", () => {
       for (const under of [surfaces["--bg-raised"]!, bg]) expect(contrast(color(v("--fg-placeholder")), under)).toBeGreaterThanOrEqual(4.5);
     });
 
+    it("the code editor's gutter marks (added, changed, deleted) stand out at 3:1 on the page and the raised surface", () => {
+      for (const mark of ["--ok-c", "--mod-c", "--err-c"]) {
+        for (const under of [bg, surfaces["--bg-raised"]!]) expect(contrast(color(v(mark)), under), mark).toBeGreaterThanOrEqual(3);
+      }
+    });
+
     it("the focus ring stands out at 3:1 on the raised surface and the overlays", () => {
       for (const under of Object.values(surfaces)) expect(contrast(color(v("--focus-c")), under)).toBeGreaterThanOrEqual(3);
     });

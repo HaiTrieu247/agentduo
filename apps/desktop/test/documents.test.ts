@@ -210,7 +210,7 @@ describe("opening: which file", () => {
     expect(s.ids()).toEqual([]);
   });
 
-  it("refuses bytes that are not text, a file over the limit, and a .md that is a link to another type", async () => {
+  it("refuses bytes that are not text and a file over the limit; a .md that is a link to another file opens as that file", async () => {
     const bad = join(root, "bad.md");
     writeFileSync(bad, Buffer.from([0xff, 0xfe, 0x00, 0x41]));
     const nul = join(root, "nul.md");
@@ -228,8 +228,10 @@ describe("opening: which file", () => {
       const key = file("secret.pem", "-----BEGIN-----");
       symlinkSync(key, join(root, "notes.md"));
       const small = service();
-      const r = await openLink(small, join(root, "notes.md"));
-      expect(r.ok ? "ok" : r.error.code).toBe("format-unsupported");
+      // The resolved file picks the viewer: every text file opens, so a link's name is not what keeps one closed.
+      const d = doc(await openLink(small, join(root, "notes.md")));
+      expect(d.format).toBe("code");
+      expect(d.location).toBe(realpathSync.native(key));
     }
   });
 
@@ -810,5 +812,63 @@ describe("the identity of the opened file, concurrent opens and the in-place bac
     expect(writes).toBe(0);
     expect(readFileSync(f, "utf8")).toBe(outside);
     expect(s.ids()).toEqual([d.documentId]);
+  });
+});
+
+describe("every file of a codebase, and what it is compared with", () => {
+  it("opens a source file, a file with no extension and a dotfile as text, keeping their bytes; a binary file is refused", async () => {
+    const s = service();
+    const ts = doc(await openLink(s, file("src/main.ts", "export const a = 1;\r\n")));
+    expect([ts.format, ts.text, ts.name]).toEqual(["code", "export const a = 1;\r\n", "main.ts"]);
+    expect(doc(await openLink(s, file("Makefile", "all:\n\techo hi\n"))).format).toBe("code");
+    expect(doc(await openLink(s, file(".gitignore", "node_modules\n"))).format).toBe("code");
+    expect(doc(await openLink(s, file("docs/a.markdown", "# A\n"))).format).toBe("markdown");
+    // An image is never text: its link gets no id, so nothing can open it. A file whose name does not tell is read, and
+    // refused when it is not UTF-8.
+    const png = join(root, "logo.png");
+    writeFileSync(png, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x01]));
+    const r = await openLink(s, png);
+    expect(r.ok ? "ok" : r.error.code).toBe("link-stale");
+    const blob = join(root, "blob.dat");
+    writeFileSync(blob, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x01]));
+    const b = await openLink(s, blob);
+    expect(b.ok ? "ok" : b.error.code).toBe("not-text");
+    // Saving a source file goes through the same revision check as a document.
+    expect(await s.save(ts.documentId, ts.revision, "export const a = 2;\r\n", false)).toMatchObject({ ok: true });
+    expect(readFileSync(join(root, "src/main.ts"), "utf8")).toBe("export const a = 2;\r\n");
+  });
+
+  it("opens a path main named itself (a run's changed file) with the same checks and the same session as a link", async () => {
+    const f = file("src/a.ts", "x\n");
+    const s = service();
+    const byPath = doc(await s.openPath(f, { projectId: P, conversationId: C }));
+    expect(byPath).toMatchObject({ format: "code", text: "x\n", location: f, origin: { projectId: P, conversationId: C } });
+    const again = await openLink(s, f);
+    expect(again).toMatchObject({ ok: true, existing: true, document: { documentId: byPath.documentId } });
+    const missing = await s.openPath(join(root, "gone.ts"), { projectId: P, conversationId: C });
+    expect(missing.ok ? "ok" : missing.error.code).toBe("not-found");
+  });
+
+  it("asks the reader of a side for the session's own path, and says why when there is nothing to compare with", async () => {
+    const f = file("src/a.ts", "x\n");
+    const asked: Array<[string, string, number]> = [];
+    const s = service(undefined, {
+      bases: async (kind, b) => {
+        asked.push([kind, b.real, b.maxBytes]);
+        if (kind === "run") throw new Error("this conversation has no run yet");
+        return { kind, text: "old\n", present: true, commit: "0123456789ab", runId: null };
+      },
+    });
+    const d = doc(await openLink(s, f));
+    expect(await s.base(d.documentId, "head")).toEqual({ ok: true, base: { kind: "head", text: "old\n", present: true, commit: "0123456789ab", runId: null } });
+    const run = await s.base(d.documentId, "run");
+    expect(run).toMatchObject({ ok: false, error: { code: "base-unavailable" } });
+    expect(run.ok ? "" : run.error.message).toContain("this conversation has no run yet");
+    expect(asked).toEqual([["head", f, 5 * 1024 * 1024], ["run", f, 5 * 1024 * 1024]]);
+    expect(await s.base("d999", "head")).toMatchObject({ ok: false, error: { code: "session-unknown" } });
+    expect(await service().base(d.documentId, "head")).toMatchObject({ ok: false, error: { code: "session-unknown" } });
+    const none = service();
+    const d2 = doc(await openLink(none, f));
+    expect(await none.base(d2.documentId, "head")).toMatchObject({ ok: false, error: { code: "base-unavailable" } });
   });
 });

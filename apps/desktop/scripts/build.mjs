@@ -46,13 +46,34 @@ for (const name of only) {
   await esbuild.build({ ...common, ...b });
 }
 
+// The code editor (Monaco), apart from the page: the panel's frame loads editor.html, which loads monaco.js and
+// monaco.css, the first time a file opens there, and Monaco runs its diff computations in editor.worker.js. Monaco's
+// own copy of the icon font is left out: the frame uses the app's (codicon.css, same code points).
+const noMonacoCodicons = {
+  name: "no-monaco-codicons",
+  setup(build) {
+    build.onResolve({ filter: /codicons[\\/]codicon[\\/]codicon(-modifiers)?\.css$/ }, (a) => ({ path: a.path, namespace: "no-monaco-codicons" }));
+    build.onLoad({ filter: /.*/, namespace: "no-monaco-codicons" }, () => ({ contents: "", loader: "css" }));
+  },
+};
+const monacoBuilds = [
+  { entryPoints: { monaco: join(desktop, "src", "renderer", "monaco", "entry.ts") }, outdir: join(out, "renderer"), format: "iife", platform: "browser", target: "es2022", minify: true, plugins: [noMonacoCodicons], loader: { ".ttf": "file" }, assetNames: "monaco-[name]-[hash]" },
+  { entryPoints: { "editor.worker": require.resolve("monaco-editor/editor/editor.worker", { paths: [desktop] }) }, outdir: join(out, "renderer"), format: "iife", platform: "browser", target: "es2022", minify: true },
+];
+
 // The app icon, for the window on Windows and Linux and the Dock of a Mac dev build (a package has its own).
 if (only.includes("main")) copyFileSync(join(desktop, "resources", "icon.png"), join(out, "main", "icon.png"));
 if (only.includes("renderer")) {
   const dir = join(out, "renderer");
-  const js = readFileSync(join(dir, "main.js"), "utf8");
-  if (/\brequire\(["']node:|from ["']node:/.test(js)) throw new Error("the renderer bundle imports Node; it must not");
+  for (const b of monacoBuilds) await esbuild.build({ ...common, ...b });
+  for (const file of ["main.js", "monaco.js", "editor.worker.js"]) {
+    const js = readFileSync(join(dir, file), "utf8");
+    if (/\brequire\(["']node:|from ["']node:/.test(js)) throw new Error(`the renderer bundle imports Node (${file}); it must not`);
+  }
   copyFileSync(join(desktop, "src", "renderer", "index.html"), join(dir, "index.html"));
+  copyFileSync(join(desktop, "src", "renderer", "editor.html"), join(dir, "editor.html"));
+  copyFileSync(join(desktop, "src", "renderer", "monaco", "frame.css"), join(dir, "editor-frame.css"));
+  copyFileSync(join(desktop, "node_modules", "monaco-editor", "LICENSE"), join(dir, "monaco-LICENSE.txt"));
   // The stylesheet: styles.css imports one file per area (styles/) in cascade order. They go beside it, flat, and its
   // imports name them so, since the app's protocol serves the renderer's folder only, without subfolders
   // (main/resources.ts, appFile); the page's policy (style-src 'self') loads them from there.

@@ -27,6 +27,7 @@
     "electron": "45.2.1",
     "electron-builder": "26.18.0",
     "electron-updater": "6.8.11",
+    "monaco-editor": "0.57.0",
     "playwright": "1.64.1"
   }
 }

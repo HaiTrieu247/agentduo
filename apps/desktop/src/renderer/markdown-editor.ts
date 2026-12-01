@@ -17,7 +17,8 @@
 //    redo are the editor's own (snapshots of the model), since the browser's would not know the trees.
 //  - Paste and drop insert plain text only; an IME's composition (Vietnamese Telex, for one) is left to the browser and
 //    read back when it changes the text.
-import type { DocumentInfo, LinkPosition } from "../shared/documents.js";
+import type { DocumentBase, DocumentBaseKind, DocumentInfo, LinkPosition } from "../shared/documents.js";
+import type { CodeHost } from "./code-host.js";
 import { parseMarkdownDocument, type EditableMarkdownDocument, type MdBlock, type MdInline, type MdListItem } from "../shared/markdown-document.js";
 
 // ------------------------------------------------------------------ paths in a block's tree
@@ -301,11 +302,24 @@ export interface ViewerContext {
   /** The user changed something (or undid it). */
   changed(): void;
   doc?: Document;
+  /** The code editor's frame (renderer/code-host.ts), for a viewer that shows the text as code. */
+  code?: CodeHost;
+  /** The file as it is on a side it is compared with, read by main from the document's own file (`document.base`). */
+  base?(kind: DocumentBaseKind): Promise<DocumentBase>;
+  /** The user asked to save from where the page's keys do not reach (Ctrl/⌘+S in the code editor's frame). */
+  save?(): void;
+  /** The viewer's text moved into or out of the code frame (`DocumentViewer.inFrame`): the pane shows it again. */
+  reshaped?(): void;
 }
 
-/** What a format's viewer gives the "Mở" layer (documents.ts); a new format registers one in `VIEWERS` there. */
+/** What a format's viewer gives the "Mở" panel (documents.ts); a new format registers one in `VIEWERS` there. */
 export interface DocumentViewer {
+  /** What the panel shows of it in the page: the document, or, while its text is in the code frame, its controls. */
   readonly element: HTMLElement;
+  /** Its text is in the code editor's frame now, under `element`. */
+  inFrame?(): boolean;
+  /** Its tab is the one shown now (true), or another is (false). */
+  shown?(visible: boolean): void;
   /** The page holds edits that the text it was opened with does not have. */
   edited(): boolean;
   /** The whole text to write, or why it cannot be written without loss (nothing is written then). */
@@ -368,6 +382,18 @@ export function slug(text: string): string {
 
 const plainText = (nodes: readonly MdInline[]): string =>
   nodes.map((n) => (n.type === "text" || n.type === "code" ? n.value : n.type === "softbreak" || n.type === "break" ? " " : n.type === "raw" ? n.source : plainText(n.children))).join("");
+
+/** What the editor keeps as written, named for the reader ("HTML", "Bảng"…); a construct it does not know by its own name. */
+const CONSTRUCT_LABELS: Readonly<Record<string, string>> = {
+  "html block": "HTML", "inline html": "HTML", table: "Bảng", image: "Ảnh", "front matter": "Front matter",
+  "footnote definition": "Chú thích", "footnote reference": "Chú thích", "link reference definition": "Định nghĩa liên kết",
+  strikethrough: "Gạch ngang", autolink: "Liên kết tự động",
+};
+export function constructLabel(construct: string | null): string {
+  if (!construct) return "Phần này";
+  const known = CONSTRUCT_LABELS[construct];
+  return known ?? construct.charAt(0).toUpperCase() + construct.slice(1);
+}
 
 export function createMarkdownViewer(ctx: ViewerContext): DocumentViewer {
   const doc = ctx.doc ?? document;
@@ -472,7 +498,11 @@ export function createMarkdownViewer(ctx: ViewerContext): DocumentViewer {
   linkInput.spellcheck = false;
   linkInput.id = `doc-link-${Math.random().toString(36).slice(2, 8)}`;
   linkLabel.htmlFor = linkInput.id;
-  linkLabel.append(codicon("link"), make("span", undefined, "Đích liên kết"));
+  linkLabel.title = "Đích liên kết";
+  linkLabel.append(codicon("link"));
+  // One row in the panel: the field says what it is (its name, and the link icon before it).
+  linkInput.setAttribute("aria-label", "Đích liên kết");
+  linkInput.placeholder = "Đích liên kết";
   const unlinkBtn = make("button", "btn small doc-unlink", "Bỏ liên kết");
   unlinkBtn.type = "button";
   const linkDone = make("button", "btn small doc-link-done", "Xong");
@@ -526,7 +556,7 @@ export function createMarkdownViewer(ctx: ViewerContext): DocumentViewer {
           const r = make("span", "doc-raw", n.source);
           r.contentEditable = "false";
           r.dataset.raw = String(raws.length);
-          r.title = `${n.construct}: giữ nguyên như trong file`;
+          r.title = `${constructLabel(n.construct)}: giữ nguyên như trong file`;
           raws.push(n);
           target.append(r);
           break;
@@ -566,8 +596,10 @@ export function createMarkdownViewer(ctx: ViewerContext): DocumentViewer {
         }
         case "code": {
           const box = make("div", "doc-code-block");
-          const info = make("div", "doc-code-info", n.info || "mã");
+          // Its language as a small caption at the top of the block; none when the fence names none.
+          const info = make("div", "doc-code-info", n.info);
           info.setAttribute("aria-hidden", "true");
+          info.hidden = !n.info;
           const code = field(make("code", "doc-code-field", n.value), { blockId, path, kind: "code", raws: [] }, n.info ? `Khối mã ${n.info}` : "Khối mã");
           const pre = make("pre", "doc-pre");
           pre.append(code);
@@ -608,9 +640,10 @@ export function createMarkdownViewer(ctx: ViewerContext): DocumentViewer {
   function kept(construct: string | null, source: string): HTMLElement {
     const box = make("div", "doc-kept");
     box.setAttribute("role", "group");
-    box.setAttribute("aria-label", `${construct ?? "Phần"} được giữ nguyên`);
+    box.setAttribute("aria-label", `${constructLabel(construct)} được giữ nguyên`);
     const label = make("div", "doc-kept-label");
-    label.append(codicon("lock"), make("span", undefined, `${construct ?? "Phần này"} · giữ nguyên, không sửa ở đây`));
+    label.title = "Hiển thị như trong file, không sửa ở đây, lưu lại y nguyên";
+    label.append(codicon("lock"), make("span", undefined, `${constructLabel(construct)} · giữ nguyên`));
     const pre = make("pre", "doc-kept-source", source);
     pre.tabIndex = 0;
     box.append(label, pre);

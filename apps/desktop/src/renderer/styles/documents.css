@@ -1,37 +1,31 @@
-/* "Mở": a document opened from a link in the chat, over the chat in the middle of the window (renderer/documents.ts,
-   renderer/markdown-editor.ts; design docs/superpowers/specs/2026-11-18-desktop-open-markdown-design.md). Its head
-   (the feature's name, the file and where it is, its state, Save, Close), what went wrong, what is kept as it is, the
-   formatting toolbar and the page, edited in place. And the chat's links that open a document. Tokens only (tokens.css);
-   both themes come from them. */
+/* "Mở": the files opened from links in the chat (and from Changes), one tab each in the right-hand panel beside the chat
+   (renderer/documents.ts, renderer/panel.ts, renderer/markdown-editor.ts, renderer/markdown-modes.ts,
+   renderer/code-viewer.ts; design docs/superpowers/specs/2026-11-18-desktop-open-markdown-design.md). The shown file's
+   head (its name and where it is, its state, Save), what went wrong, what is kept as it is, and its viewer: Markdown's
+   formatted page, edited in place, or its source; any other file as code in the editor's frame, with the changed lines'
+   controls above it. And the chat's links that open a document. Tokens only (tokens.css); both themes come from them. */
 
-/* ------------------------------------------------------------------ the layer over the chat */
-.center.doc-open > .chat-area, .center.doc-open > .center-empty { display: none; }
-.doc-view { flex: 1 1 auto; display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--bg); }
+/* ------------------------------------------------------------------ the pane in the panel */
+.doc-view { flex: 1 1 auto; display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--bg); border-top: 1px solid var(--line-side); }
 
-/* The head: "Mở", the file's name over where it is, its state, Save and Close. It wraps in a narrow window. */
-.doc-head { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); padding: var(--space-2) var(--space-3) var(--space-2) var(--space-4); border-bottom: 1px solid var(--line); }
-.doc-feature { flex: none; display: inline-flex; align-items: center; gap: var(--space-2); height: var(--control-sm); padding: 0 var(--space-2); border-radius: var(--r-pill); color: var(--accent-c); background: var(--hover-bg); font-size: var(--text-sm); font-weight: var(--weight-strong); }
-.doc-titles { flex: 1 1 200px; display: flex; flex-direction: column; min-width: 0; }
-.doc-name { margin: 0; font-size: var(--text-md); font-weight: var(--weight-strong); line-height: var(--leading-ui); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The head: the file's name over where it is, its state and Save. It wraps in a narrow panel. */
+.doc-head { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); padding: var(--space-1) var(--space-2) var(--space-1) var(--space-3); border-bottom: 1px solid var(--line); }
+.doc-titles { flex: 1 1 160px; display: flex; flex-direction: column; min-width: 0; }
+.doc-name { margin: 0; font-size: var(--text-sm); font-weight: var(--weight-strong); line-height: var(--leading-ui); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .doc-name:focus { outline: none; }
 .doc-name:focus-visible { outline: var(--focus-w) solid var(--focus-c); outline-offset: var(--focus-offset); border-radius: var(--r-sm); }
 /* The full path, cut at its start (the file's end of it is what tells it apart); the whole of it is the tooltip. */
 .doc-location { direction: rtl; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); font-size: var(--text-xs); color: var(--fg-muted); user-select: text; }
 .doc-location-text { unicode-bidi: isolate; }
-.doc-status { flex: none; padding: 2px var(--space-2); border-radius: var(--r-pill); font-size: var(--text-sm); color: var(--fg-muted); white-space: nowrap; }
-.doc-status.status-dirty { color: var(--warn-c); background: var(--warn-bg); }
-.doc-status.status-dirty::before { content: ""; display: inline-block; width: 6px; height: 6px; margin-right: var(--space-1); border-radius: 50%; background: currentColor; vertical-align: 1px; }
-.doc-status.status-saving { background: var(--hover-bg); }
-.doc-status.status-saved { color: var(--ok-c); background: var(--ok-bg); }
-.doc-status.status-saved::before { content: "✓ "; }
-.doc-status.status-error { color: var(--err-c); background: var(--err-bg); }
-.doc-status.status-error::before { content: "! "; }
-.doc-status.status-read-only { border: 1px solid var(--line-strong); }
+/* The file's state in words, quiet; unsaved has the same dot as its tab (work.css), the one mark of an unsaved file. */
+.doc-status { flex: none; display: inline-flex; align-items: center; gap: var(--space-2); font-size: var(--text-sm); color: var(--fg-muted); white-space: nowrap; }
+.doc-status.status-dirty::before { content: ""; flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--warn-c); }
+.doc-status.status-error { color: var(--err-c); }
 .btn.doc-save { flex: none; }
-.icon-btn.doc-close { flex: none; width: var(--control-md); height: var(--control-md); justify-content: center; padding: 0; border-radius: var(--r-md); }
 
-/* What went wrong: its title in the tone's colour, the message in the text colour, and what can be done. */
-.doc-banner { flex: none; display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--space-2) var(--space-3); margin: var(--space-2) var(--space-4) 0; padding: var(--space-2) var(--space-3); border-radius: var(--r-md); border-left: 3px solid currentColor; }
+/* What went wrong: a tinted surface, its title in the tone's colour, the message in the text colour, and what can be
+   done. No bar down its side. */
+.doc-banner { flex: none; display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--space-2) var(--space-3); margin: var(--space-3) var(--space-3) 0; padding: var(--space-3); border-radius: var(--r-md); }
 .doc-banner.tone-err { color: var(--err-c); background: var(--err-bg); }
 .doc-banner.tone-warn { color: var(--warn-c); background: var(--warn-bg); }
 .doc-banner > .codicon { flex: none; margin-top: 3px; }
@@ -41,35 +35,46 @@
 .doc-banner-details { margin: var(--space-1) 0 0; padding-left: var(--space-4); color: var(--fg); font-size: var(--text-sm); overflow-wrap: anywhere; }
 .doc-banner-actions { flex: none; display: flex; flex-wrap: wrap; gap: var(--space-2); margin-left: auto; }
 
-/* What is shown as it is: a quiet line that opens to the list. */
-.doc-notices { flex: none; margin: var(--space-2) var(--space-4) 0; }
-.doc-notice { padding: var(--space-1) var(--space-3); border-radius: var(--r-md); background: var(--bg-raised); color: var(--fg-muted); font-size: var(--text-sm); }
-.doc-notice summary { cursor: pointer; line-height: var(--leading-ui); }
-.doc-notice summary:focus-visible { outline-offset: 0; border-radius: var(--r-sm); }
-.doc-notice ul { margin: var(--space-1) 0; padding-left: var(--space-5); color: var(--fg); overflow-wrap: anywhere; }
+/* What is shown as it is: one quiet line (a lock, how many, a chevron) that opens to the list. */
+.doc-notices { flex: none; padding: var(--space-2) var(--space-3) 0; }
+.doc-notice { color: var(--fg-muted); font-size: var(--text-sm); }
+.doc-notice summary { display: inline-flex; align-items: center; gap: var(--space-2); max-width: 100%; cursor: pointer; line-height: var(--leading-ui); list-style: none; border-radius: var(--r-sm); }
+.doc-notice summary::-webkit-details-marker { display: none; }
+.doc-notice summary:hover { color: var(--fg); }
+.doc-notice summary:focus-visible { outline-offset: 2px; }
+.doc-notice summary .codicon-chevron-down { transition: transform var(--dur-fast) var(--ease); }
+.doc-notice[open] summary .codicon-chevron-down { transform: rotate(180deg); }
+.doc-notice ul { margin: var(--space-1) 0 0; padding-left: var(--space-6); color: var(--fg); overflow-wrap: anywhere; }
 
-.doc-body { flex: 1 1 auto; min-height: 0; overflow: auto; }
+/* The body: every open file's viewer stays here while its tab is open, the shown one visible; a file shown as code has its
+   controls above the editor's frame, which takes the rest. The frame is not a target while an edge is dragged. */
+.doc-body { flex: 1 1 auto; display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+.doc-pages { flex: 1 1 auto; min-height: 0; overflow: auto; }
+.doc-body.in-frame > .doc-pages { flex: none; overflow: visible; }
+.code-frame { flex: 1 1 auto; display: block; width: 100%; min-height: 0; border: 0; background: var(--bg); }
+body.resizing .code-frame { pointer-events: none; }
 .doc-loading { display: flex; align-items: center; justify-content: center; gap: var(--space-2); padding: var(--space-6) var(--space-4); color: var(--fg-muted); }
 
 /* ------------------------------------------------------------------ the toolbar and the link bar */
 .md-editor { display: flex; flex-direction: column; min-height: 100%; }
 .doc-tools { position: sticky; top: 0; z-index: 2; background: var(--bg); border-bottom: 1px solid var(--line); }
-.doc-toolbar { display: flex; align-items: center; gap: 2px; padding: var(--space-1) var(--space-4); overflow-x: auto; }
-.doc-kind { flex: none; min-height: var(--control-sm); margin-right: var(--space-2); padding: 2px var(--space-2); font-size: var(--text-sm); }
+.doc-toolbar { display: flex; align-items: center; gap: 2px; padding: var(--space-1) var(--space-3); overflow-x: auto; }
+select.doc-kind { flex: none; min-height: var(--control-md); margin-right: var(--space-2); padding: 2px var(--space-2); border-color: transparent; background-color: transparent; font-size: var(--text-sm); }
+select.doc-kind:hover:not(:disabled) { border-color: transparent; background-color: var(--hover-bg); }
 .icon-btn.doc-tool { flex: none; width: var(--control-md); height: var(--control-md); justify-content: center; padding: 0; border-radius: var(--r-md); }
 .icon-btn.doc-tool[aria-pressed="true"] { color: var(--fg); background: var(--select-bg); }
 .doc-tool-sep { flex: none; width: 1px; height: var(--icon-size); margin: 0 var(--space-1); background: var(--line-strong); }
-.doc-linkbar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); padding: var(--space-1) var(--space-4) var(--space-2); }
-.doc-linkbar-label { display: inline-flex; align-items: center; gap: var(--space-2); color: var(--fg-muted); font-size: var(--text-sm); }
-input[type="text"].doc-linkbar-input { flex: 1 1 200px; min-width: 0; font-family: var(--font-mono); font-size: var(--text-sm); }
+/* One row: the link icon, where it points, and what can be done with it. */
+.doc-linkbar { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-1) var(--space-3) var(--space-2); }
+.doc-linkbar-label { flex: none; display: inline-flex; align-items: center; color: var(--fg-muted); }
+input[type="text"].doc-linkbar-input { flex: 1 1 auto; min-width: 0; font-family: var(--font-mono); font-size: var(--text-sm); }
+.doc-linkbar .btn { flex: none; }
 
 /* ------------------------------------------------------------------ the page: the document as it reads, edited in place */
 .doc-page { box-sizing: border-box; width: 100%; max-width: var(--read-w); margin: 0 auto; padding: var(--space-5) var(--space-5) var(--space-6); color: var(--fg); font-size: var(--text-md); line-height: var(--leading-read); overflow-wrap: anywhere; }
 .doc-page:focus { outline: none; }
-/* A field is quiet until it has the caret: then the hover tint behind it, and no bar or border. */
-.doc-field { margin-left: calc(-1 * var(--space-2)); margin-right: calc(-1 * var(--space-2)); padding: 1px var(--space-2); border-radius: var(--r-sm); white-space: pre-wrap; caret-color: var(--accent-c); outline: none; transition: background-color var(--dur-fast) var(--ease); }
-.doc-field[contenteditable]:hover { background: var(--hover-bg); }
-.doc-field:focus { background: var(--hover-bg); }
+/* A field is the text itself: no box, tint or bar around it, hovered or edited; the caret says where the typing goes. */
+.doc-field { padding: 1px 0; white-space: pre-wrap; caret-color: var(--accent-c); outline: none; }
 .doc-block { position: relative; }
 .doc-p { margin-top: 0; margin-bottom: var(--space-3); }
 .doc-h { margin-top: var(--space-5); margin-bottom: var(--space-2); font-weight: var(--weight-strong); line-height: 1.3; }
@@ -84,11 +89,14 @@ input[type="text"].doc-linkbar-input { flex: 1 1 200px; min-width: 0; font-famil
 .doc-code { padding: 1px 4px; border-radius: var(--r-sm); background: var(--code-c); font-family: var(--font-mono); font-size: var(--text-sm); }
 /* A link is text here (never followed): its target is the tooltip and the link bar. */
 .doc-link { color: var(--accent-c); text-decoration: underline; text-underline-offset: 2px; cursor: text; }
-/* What the editor keeps as written (an image, inline HTML, a footnote reference…): its source, untouchable. */
-.doc-raw { padding: 0 4px; border: 1px dashed var(--line-strong); border-radius: var(--r-sm); background: var(--bg-raised); color: var(--fg-muted); font-family: var(--font-mono); font-size: var(--text-sm); cursor: default; }
-.doc-code-block { margin: 0 0 var(--space-3); border: 1px solid var(--line); border-radius: var(--r-md); background: var(--code-c); overflow: hidden; }
-.doc-code-info { padding: 2px var(--space-3); border-bottom: 1px solid var(--line); color: var(--fg-muted); font-family: var(--font-mono); font-size: var(--text-xs); }
-.doc-pre { margin: 0; padding: var(--space-2) var(--space-3); overflow-x: auto; }
+/* What the editor keeps as written (an image, inline HTML, a footnote reference…): its source in muted mono, in the line
+   with the text, untouchable; what it is, in the tooltip. */
+.doc-raw { color: var(--fg-muted); font-family: var(--font-mono); font-size: var(--text-sm); cursor: default; }
+/* A code block, and a block kept as written, are one surface each: a small caption at its top, then the source. */
+.doc-code-block { margin: 0 0 var(--space-3); border-radius: var(--r-md); background: var(--code-c); overflow: hidden; }
+.doc-code-info { padding: var(--space-2) var(--space-3) 0; color: var(--fg-muted); font-family: var(--font-mono); font-size: var(--text-xs); line-height: var(--leading-ui); }
+.doc-pre { margin: 0; padding: var(--space-1) var(--space-3) var(--space-3); overflow-x: auto; }
+.doc-code-info[hidden] + .doc-pre { padding-top: var(--space-3); }
 .doc-code-field { display: block; min-height: 1.5em; margin: 0; white-space: pre; font-family: var(--font-mono); font-size: var(--text-sm); line-height: var(--leading-ui); }
 /* A last empty line of code still shows (and takes the caret). */
 .doc-code-field::after { content: "\200b"; }
@@ -100,22 +108,44 @@ input[type="text"].doc-linkbar-input { flex: 1 1 200px; min-width: 0; font-famil
 .doc-task.done { color: var(--ok-c); }
 .doc-quote { margin: 0 0 var(--space-3); padding-left: var(--space-3); border-left: 3px solid var(--line-strong); color: var(--fg-muted); }
 .doc-rule { margin: var(--space-4) 0; border: 0; border-top: 1px solid var(--line-strong); }
-/* A block kept as it is (raw HTML, a table, front matter…): its source, labelled, never editable. */
-.doc-kept { margin: 0 0 var(--space-3); border: 1px dashed var(--line-strong); border-radius: var(--r-md); background: var(--bg-raised); }
-.doc-kept-label { display: flex; align-items: center; gap: var(--space-2); padding: 2px var(--space-3); border-bottom: 1px dashed var(--line-strong); color: var(--fg-muted); font-size: var(--text-xs); }
-.doc-kept-source { margin: 0; padding: var(--space-2) var(--space-3); color: var(--fg); font-family: var(--font-mono); font-size: var(--text-sm); white-space: pre-wrap; overflow-wrap: anywhere; }
+/* A block kept as it is (raw HTML, a table, front matter…): its source in muted mono under a lock and what it is, never
+   editable. The same surface as a code block; the lock and the muted text tell it apart. */
+.doc-kept { margin: 0 0 var(--space-3); border-radius: var(--r-md); background: var(--code-c); }
+.doc-kept-label { display: flex; align-items: center; gap: var(--space-1); padding: var(--space-2) var(--space-3) 0; color: var(--fg-muted); font-size: var(--text-xs); line-height: var(--leading-ui); }
+.doc-kept-label .codicon { font-size: 12px; }
+.doc-kept-source { margin: 0; padding: var(--space-1) var(--space-3) var(--space-3); border-radius: var(--r-md); color: var(--fg-muted); font-family: var(--font-mono); font-size: var(--text-sm); white-space: pre-wrap; overflow-wrap: anywhere; }
 .doc-kept-source:focus-visible { outline-offset: -2px; }
 /* Where the link pointed: lit for a moment when it opens. */
 .doc-target { animation: doc-target 2.4s var(--ease); }
 @keyframes doc-target { from { background-color: var(--select-bg); } to { background-color: transparent; } }
-.md-editor.read-only .doc-field:hover { background: none; }
 
-/* A narrow window: the page and the head give room back. */
+/* A narrow window: the page gives room back. */
 body.narrow .doc-page { padding: var(--space-4) var(--space-4) var(--space-5); }
-body.narrow .doc-head { padding-left: var(--space-3); }
+
+/* ------------------------------------------------------------------ code: what the lines are compared with */
+/* Above the editor: Git HEAD or the run's start, read again, the counts (their words in the tooltip and to a screen
+   reader), why there is nothing to compare with, the language, and the old lines shown or not. */
+.code-tools { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); padding: var(--space-1) var(--space-3); border-bottom: 1px solid var(--line); font-size: var(--text-sm); }
+.code-tools-label { color: var(--fg-muted); }
+.code-tools .seg { min-height: calc(var(--control-sm) - 2px); padding: 0 var(--space-2); font-size: var(--text-sm); }
+.icon-btn.code-refresh { flex: none; }
+.code-stats { font-family: var(--font-mono); color: var(--fg-muted); white-space: nowrap; }
+.code-note { flex: 1 1 120px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg-muted); }
+.code-note:empty { display: none; }
+.code-language { color: var(--fg-muted); white-space: nowrap; }
+.btn.code-old[aria-pressed="true"] { background: var(--select-bg); }
+
+/* ------------------------------------------------------------------ Markdown: Xem and Mã nguồn */
+.md-modes-wrap { display: flex; flex-direction: column; min-height: 100%; }
+/* The switch sits on the tools below it (the formatting toolbar, or the code's comparison): one line under both. */
+.md-modes { flex: none; display: flex; align-items: center; gap: var(--space-2); padding: var(--space-2) var(--space-3) 0; }
+.md-modes .seg { min-height: calc(var(--control-sm) - 2px); padding: 0 var(--space-2); font-size: var(--text-sm); }
+.md-modes-problem { margin: var(--space-2) var(--space-3) 0; padding: var(--space-2) var(--space-3); border-radius: var(--r-md); color: var(--err-c); background: var(--err-bg); font-size: var(--text-sm); }
+.md-modes-problem ul { margin: var(--space-1) 0 0; padding-left: var(--space-4); color: var(--fg); overflow-wrap: anywhere; }
+.md-modes-page { flex: 1 1 auto; }
 
 @media (prefers-reduced-motion: reduce) {
-  .doc-field { transition: none; }
+  .doc-notice summary .codicon-chevron-down { transition: none; }
   .doc-target { animation: none; outline: var(--focus-w) solid var(--focus-c); outline-offset: var(--focus-offset); }
 }
 

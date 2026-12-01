@@ -33,7 +33,7 @@ import { ClarificationBroker } from "@agentduo/engine/clarification/broker";
 import { DecisionBroker, PermissionBroker } from "./decisionBroker.js";
 import type {
   AccountUsage, ArtifactContent, ArtifactName, ChangeList, ClarificationReplyPayload, DecisionAnswer, FocusedRun, InitializeResult, PipelineStep, Problem, Route, SettingRequest,
-  SnapshotFile, SnapshotSide, UiUpdate, WorkerErrorCode, WorkerResults,
+  RunBaseFile, SnapshotFile, SnapshotSide, UiUpdate, WorkerErrorCode, WorkerResults,
 } from "./protocol.js";
 
 /** After a shutdown asks the agents to stop, give them this long before they are killed outright. */
@@ -797,6 +797,24 @@ export class RuntimeSession {
     if (blob.length > MAX_DIFF_BYTES) return { missing: false, binary: false, tooLarge: true, text: null };
     if (isBinary(blob)) return { missing: false, binary: true, tooLarge: false, text: null };
     return { missing: false, binary: false, tooLarge: false, text: blob.toString("utf8") };
+  }
+
+  /**
+   * A workspace file at the start of the conversation's own run (its base snapshot), changed by the run or not: what an
+   * editor compares the file with. A run another conversation started is not this conversation's start.
+   */
+  async readRunBase(conversation: string, path: string): Promise<RunBaseFile> {
+    const run = this.focus(conversation);
+    if (!run || !this.env) throw new SessionError("no_run", "this conversation has no run yet");
+    const st = run.state;
+    if (st.conversationId && st.conversationId !== conversation) throw new SessionError("no_run", "this conversation has no run of its own yet");
+    if (!st.base) throw new SessionError("no_run", `run ${st.taskId} has no snapshot yet`);
+    const blob = await this.snapshotsOf(st).readBlob(st.base.tree, path);
+    const file: SnapshotFile = !blob ? { missing: true, binary: false, tooLarge: false, text: null }
+      : blob.length > MAX_DIFF_BYTES ? { missing: false, binary: false, tooLarge: true, text: null }
+        : isBinary(blob) ? { missing: false, binary: true, tooLarge: false, text: null }
+          : { missing: false, binary: false, tooLarge: false, text: blob.toString("utf8") };
+    return { runId: st.taskId, base: st.base.commit, file };
   }
 
   /**

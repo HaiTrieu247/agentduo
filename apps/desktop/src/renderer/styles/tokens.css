@@ -99,6 +99,8 @@
   --ok-c: #16723a;
   --warn-c: #875a00;
   --err-c: #b91f2a;
+  /* A changed line in the code editor's gutter (added is --ok-c, deleted --err-c): blue, so it is not taken for either. */
+  --mod-c: #0969da;
   --ok-bg: rgba(22, 114, 58, 0.1);
   --warn-bg: rgba(135, 90, 0, 0.1);
   --err-bg: rgba(185, 31, 42, 0.1);
@@ -143,6 +145,7 @@
   --ok-c: #5cc97a;
   --warn-c: #e0b341;
   --err-c: #ff8a80;
+  --mod-c: #58a6ff;
   --ok-bg: rgba(92, 201, 122, 0.12);
   --warn-bg: rgba(224, 179, 65, 0.12);
   --err-bg: rgba(255, 138, 128, 0.12);

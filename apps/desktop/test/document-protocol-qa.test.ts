@@ -152,17 +152,15 @@ describe("T1 QA · AC1/AC8: main grants scoped IDs; the click carries no path", 
   it("adds a format through the registry while using the same grants and document.open request", () => {
     const timeline: TimelineItem[] = [{ kind: "pm", id: "pm-formats", text:
       "[web](https://example.test) [text](/files/notes.txt) [markdown](/files/notes.md#L2)" }];
-    expect(documentLinkSites(timeline).map((s) => s.ordinal)).toEqual([2]);
-    expect(formatForPath("/files/notes.txt")).toBeNull();
-    const formats: readonly DocumentFormat[] = [...DOCUMENT_FORMATS,
-      { id: "qa-text", label: "QA text", extensions: [".txt"], maxBytes: 1024 }];
+    // Every link to a file has an id: a .txt opens as text.
+    expect(documentLinkSites(timeline).map((s) => s.ordinal)).toEqual([1, 2]);
+    expect(formatForPath("/files/notes.txt")?.id).toBe("code");
+    const formats: readonly DocumentFormat[] = [{ id: "qa-text", label: "QA text", extensions: [".txt"], maxBytes: 1024 }, ...DOCUMENT_FORMATS];
     const sites = documentLinkSites(timeline, formats);
     expect(sites.map((s) => s.ordinal)).toEqual([1, 2]);
     expect(formatForPath("/files/NOTES.TXT", formats)?.id).toBe("qa-text");
     const grants = new DocumentLinkTable().sync(owner, 7, sites).grants;
     for (const grant of grants) expect(parseDesktopRequest({ ...open, linkId: grant.linkId })).toEqual({ ...open, linkId: grant.linkId });
-    // The extension used by this test does not add product support for .txt.
-    expect(documentLinkSites(timeline).map((s) => s.ordinal)).toEqual([2]);
   });
 });
 

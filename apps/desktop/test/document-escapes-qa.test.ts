@@ -36,9 +36,9 @@ function harness(ops: Partial<FileOps> = {}) {
       }], fresh);
       const result = events.slice(from).find((e): e is Links => e.type === "documentLinks");
       expect(result).toBeDefined();
-      expect(result!.links).toHaveLength(1);
-      expect(result!.links[0]!.ordinal).toBe(1);
-      return result!;
+      // The document and the code file have ids (the code file only when first told, as it does not change); the web link has none.
+      expect(result!.links.map((l) => l.ordinal)).toEqual(fresh ? [1, 2] : [1]);
+      return { ...result!, links: result!.links.filter((l) => l.ordinal === 1) };
     },
     open(linkId: string) {
       return service.open({ projectId: P, conversationId: C, view: 1, linkId, workspace: root });

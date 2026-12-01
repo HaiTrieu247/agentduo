@@ -19,7 +19,7 @@ import { PreferencesStore } from "../src/main/preferences.js";
 import { ProjectManager } from "../src/main/projects.js";
 import { ResourceTokens } from "../src/main/resources.js";
 import { CONVERSATIONS_PROJECT_ID } from "../src/shared/protocol.js";
-import type { Answer, ChangeFile, ChangeListView, DesktopEvent, SenderInfo } from "../src/shared/protocol.js";
+import type { Answer, ChangeFile, ChangeListView, DesktopEvent, DocumentBase, DocumentOpened, SenderInfo } from "../src/shared/protocol.js";
 
 const good: SenderInfo = { senderId: 3, windowId: 3, mainFrame: true, url: "agentduo://app/index.html" };
 
@@ -279,11 +279,12 @@ describe("with real workers", () => {
     const folder = join(t.path, "plain project");
     mkdirSync(folder);
     writeFileSync(join(folder, "old.txt"), "old\n");
+    writeFileSync(join(folder, "keep.txt"), "kept\n");
     h.pick.folder = folder;
     const { id } = await ok<{ id: string }>(h.d.handle(good, { method: "project.open" }));
     fake.setScenario({
       planner: [{ output: plan() }], plan_reviewer: [{ output: critique(true) }], plan_finalizer: [{ output: approval(true) }],
-      implementer: [{ write: { "app.txt": "fixed\n", "logo.bin": "PNG\u0000\u0001binary" }, delete: ["old.txt"], output: impl() }],
+      implementer: [{ write: { "app.txt": "fixed\n", "keep.txt": "kept, changed\n", "logo.bin": "PNG\u0000\u0001binary" }, delete: ["old.txt"], output: impl() }],
       code_reviewer: [{ output: review(true) }],
     });
     const { conversationId } = await ok<{ conversationId: string }>(h.d.handle(good, { method: "conversation.new", projectId: id }));
@@ -299,8 +300,29 @@ describe("with real workers", () => {
       return { list, file };
     };
     const first = await changes(h);
-    expect(first.list.changes.map((c) => `${c.status} ${c.path}`).sort()).toEqual(["A app.txt", "A logo.bin", "D old.txt"]);
+    expect(first.list.changes.map((c) => `${c.status} ${c.path}`).sort()).toEqual(["A app.txt", "A logo.bin", "D old.txt", "M keep.txt"]);
     expect((await first.file("app.txt")).after).toMatchObject({ text: "fixed\n" });
+
+    // A changed file opens in the editor by the list and its index, and is compared with the run's start (agentduo's own
+    // repository here: there is no git, so nothing to compare with on the Git side).
+    const openChange = (path: string) => ok<DocumentOpened>(h.d.handle(good, {
+      method: "document.openChange", projectId: id, conversationId, listId: first.list.listId, index: first.list.changes.findIndex((c) => c.path === path),
+    }));
+    const base = (documentId: string, side: "head" | "run") => ok<DocumentBase>(h.d.handle(good, { method: "document.base", documentId, base: side }));
+    const keep = await openChange("keep.txt");
+    if (!keep.ok) throw new Error(keep.error.message);
+    expect(keep.document).toMatchObject({ format: "code", text: "kept, changed\n", origin: { projectId: id, conversationId } });
+    const runId = RunStore.open(runs).loadState().taskId;
+    expect(await base(keep.document.documentId, "run")).toMatchObject({ ok: true, base: { kind: "run", text: "kept\n", present: true, runId } });
+    expect(await base(keep.document.documentId, "head")).toMatchObject({ ok: false, error: { code: "base-unavailable" } });
+    const app = await openChange("app.txt");
+    if (!app.ok) throw new Error(app.error.message);
+    expect(await base(app.document.documentId, "run")).toMatchObject({ ok: true, base: { kind: "run", text: "", present: false } });
+    expect(await openChange("old.txt")).toMatchObject({ ok: false, error: { code: "not-found" } });
+    // A binary file by its name is not opened at all (the Changes row offers no Open for it).
+    expect(await openChange("logo.bin")).toMatchObject({ ok: false, error: { code: "format-unsupported" } });
+    expect(await ok<DocumentOpened>(h.d.handle(good, { method: "document.openChange", projectId: id, conversationId, listId: first.list.listId, index: 99 })))
+      .toMatchObject({ ok: false, error: { code: "link-stale" } });
     await h.projects.dispose();
 
     // Started again: the run's changes come from the repository it recorded, text and binary alike.
@@ -310,6 +332,7 @@ describe("with real workers", () => {
     expect([again.list.base, again.list.snapshot]).toEqual([first.list.base, first.list.snapshot]);
     expect(await again.file("app.txt")).toMatchObject({ before: { missing: true }, after: { text: "fixed\n" } });
     expect(await again.file("old.txt")).toMatchObject({ before: { text: "old\n" }, after: { missing: true } });
+    expect(await again.file("keep.txt")).toMatchObject({ before: { text: "kept\n" }, after: { text: "kept, changed\n" } });
     expect((await again.file("logo.bin")).after).toMatchObject({ binary: true, text: null });
   }, 120_000);
 

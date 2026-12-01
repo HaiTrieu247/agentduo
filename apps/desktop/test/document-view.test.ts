@@ -211,7 +211,7 @@ function setup(o: { answers?: LeaveChoice[]; confirm?: boolean; opened?: Documen
   let holdSave = false;
   let holdReload: ((v: unknown) => void) | null | false = null;
   const saveResults: unknown[] = [];
-  const asked: Array<{ name: string; reason: string }> = [];
+  const asked: Array<{ names: string[]; reason: string }> = [];
   const deps: ControllerDeps = {
     request: (async (r: Record<string, unknown>) => {
       requests.push(r);
@@ -281,20 +281,30 @@ describe("the document controller", () => {
     expect(t.viewers[0]!.ctx.readOnly).toBe(false);
   });
 
-  it("shows why a link did not open, with a retry when it may work later, and keeps an open document as it is", async () => {
+  it("shows why a link did not open in its tab, with a retry when it may work later, and keeps an open document as it is", async () => {
     const t = setup({ opened: [] });
     await t.c.openLink(t.link);
     expect(t.c.document).toBeNull();
     expect(t.c.shown).toBe(true);
+    expect(t.c.tabs()).toEqual([{ key: expect.any(String), name: "notes", location: null, state: "error", dirty: false }]);
     expect(t.c.openError?.error.message).toBe("docs/x.md does not exist.");
     expect(t.c.openError?.retry).toBeTypeOf("function");
     const u = setup({ opened: [info()] });
     await u.c.openLink(u.link);
     u.viewers[0]!.type();
     await u.c.openLink({ ...u.link, linkId: "k8" });
+    // The failed link is a tab of its own, shown; the open document stays in its tab with its edits.
+    expect(u.c.openError?.error.message).toBe("docs/x.md does not exist.");
+    expect(u.c.tabs().map((x) => [x.name, x.state, x.dirty])).toEqual([["notes.md", "open", true], ["notes", "error", false]]);
+    u.c.activate(u.c.tabs()[0]!.key);
     expect(u.c.document?.documentId).toBe("d1");
-    expect(u.c.problem?.context).toBe("open");
     expect(u.c.dirty()).toBe(true);
+    // Hiding the error closes its tab.
+    u.c.activate(u.c.tabs()[1]!.key);
+    u.c.dismissProblem();
+    await flush();
+    expect(u.c.tabs().map((x) => x.name)).toEqual(["notes.md"]);
+    expect(u.c.document?.documentId).toBe("d1");
   });
 
   it("a second click on the same file keeps it and its edits", async () => {
@@ -475,7 +485,7 @@ describe("leaving a document (AC6): Save, Discard or Keep editing, the same for 
     await t.c.openLink(t.link);
     t.viewers[0]!.type();
     expect(await t.c.leave()).toBe(false);
-    expect(t.asked).toEqual([{ name: "notes.md", reason: "leave" }]);
+    expect(t.asked).toEqual([{ names: ["notes.md"], reason: "leave" }]);
     expect(t.c.document).not.toBeNull();
     expect(t.c.dirty()).toBe(true);
     expect(t.viewers[0]!.focused).toBe(1);
@@ -504,25 +514,70 @@ describe("leaving a document (AC6): Save, Discard or Keep editing, the same for 
     expect(t.c.document).toBeNull();
   });
 
-  it("another document over one with edits asks first; Keep editing lets the new session go", async () => {
-    const t = setup({ answers: ["keep"], opened: [info(), info({ documentId: "d2", name: "other.md" })] });
+  it("another document opens in a tab of its own: the first keeps its edits, and nothing is asked", async () => {
+    const t = setup({ opened: [info(), info({ documentId: "d2", name: "other.md" })] });
     await t.c.openLink(t.link);
     t.viewers[0]!.type();
     await t.c.openLink({ ...t.link, linkId: "k9" });
-    expect(t.c.document?.documentId).toBe("d1");
-    expect(t.requests.at(-1)).toEqual({ method: "document.close", documentId: "d2" });
-    const u = setup({ answers: ["discard"], opened: [info(), info({ documentId: "d2", name: "other.md" })] });
-    await u.c.openLink(u.link);
-    u.viewers[0]!.type();
-    await u.c.openLink({ ...u.link, linkId: "k9" });
-    expect(u.c.document?.documentId).toBe("d2");
-    expect(u.requests.some((r) => r.method === "document.close" && r.documentId === "d1")).toBe(true);
+    expect(t.c.document?.documentId).toBe("d2");
+    expect(t.asked).toEqual([]);
+    expect(t.methods()).not.toContain("document.close");
+    expect(t.c.tabs().map((x) => [x.name, x.dirty])).toEqual([["notes.md", true], ["other.md", false]]);
+    expect(t.c.anyDirty()).toBe(true);
+    expect(t.viewers[0]!.destroyed).toBe(false);
   });
 
-  it("the question names the file and why it is asked", () => {
-    expect(leaveQuestion("notes.md", "leave").title).toBe("Lưu thay đổi của notes.md?");
-    expect(leaveQuestion("notes.md", "quit").message).toContain("trước khi thoát AgentDuo");
-    expect(leaveQuestion("notes.md", "window").message).toContain("trước khi đóng cửa sổ");
+  it("a tab that is not shown is closed by its key, asked first; the shown one stays shown", async () => {
+    const t = setup({ answers: ["keep", "save"], opened: [info(), info({ documentId: "d2", name: "other.md" })] });
+    await t.c.openLink(t.link);
+    t.viewers[0]!.type();
+    await t.c.openLink({ ...t.link, linkId: "k9" });
+    const [first] = t.c.tabs();
+    expect(await t.c.close(first!.key)).toBe(false);
+    // Keep editing shows the tab it asked about.
+    expect(t.c.document?.documentId).toBe("d1");
+    t.c.activate(t.c.tabs()[1]!.key);
+    expect(await t.c.close(first!.key)).toBe(true);
+    expect(t.methods()).toContain("document.save");
+    expect(t.c.tabs().map((x) => x.name)).toEqual(["other.md"]);
+    expect(t.c.document?.documentId).toBe("d2");
+    expect(t.requests.at(-1)).toEqual({ method: "document.close", documentId: "d1" });
+  });
+
+  it("closing the shown tab shows its neighbour, the next one first", async () => {
+    const t = setup({ opened: [info(), info({ documentId: "d2", name: "b.md" }), info({ documentId: "d3", name: "c.md" })] });
+    await t.c.openLink(t.link);
+    await t.c.openLink({ ...t.link, linkId: "k2" });
+    await t.c.openLink({ ...t.link, linkId: "k3" });
+    t.c.activate(t.c.tabs()[1]!.key);
+    expect(await t.c.leave()).toBe(true);
+    expect(t.c.document?.documentId).toBe("d3");
+    expect(await t.c.leave()).toBe(true);
+    expect(t.c.document?.documentId).toBe("d1");
+  });
+
+  it("a project removed closes its files' tabs, asked once about all their unsaved edits", async () => {
+    const t = setup({ answers: ["keep", "discard"], opened: [info(), info({ documentId: "d2", name: "b.md" }), info({ documentId: "d3", name: "c.md", origin: { projectId: "p2", conversationId: "c9" } })] });
+    await t.c.openLink(t.link);
+    await t.c.openLink({ ...t.link, linkId: "k2" });
+    await t.c.openLink({ ...t.link, linkId: "k3" });
+    t.viewers[0]!.type();
+    t.viewers[1]!.type();
+    expect(await t.c.closeProject("p1")).toBe(false);
+    expect(t.asked).toEqual([{ names: ["notes.md", "b.md"], reason: "leave" }]);
+    expect(t.c.tabs().length).toBe(3);
+    expect(await t.c.closeProject("p1")).toBe(true);
+    expect(t.c.tabs().map((x) => x.name)).toEqual(["c.md"]);
+    expect(t.methods()).not.toContain("document.save");
+  });
+
+  it("the question names the files and why it is asked", () => {
+    expect(leaveQuestion(["notes.md"], "leave").title).toBe("Lưu thay đổi của notes.md?");
+    expect(leaveQuestion(["notes.md"], "quit").message).toContain("trước khi thoát AgentDuo");
+    expect(leaveQuestion(["notes.md"], "window").message).toContain("trước khi đóng cửa sổ");
+    const two = leaveQuestion(["a.ts", "b.md"], "quit");
+    expect(two.title).toBe("Lưu thay đổi của 2 tài liệu?");
+    expect(two.message).toContain("a.ts, b.md");
   });
 });
 
@@ -534,7 +589,7 @@ describe("main's close requests (quit, closing the window)", () => {
     await t.c.openLink(t.link);
     t.viewers[0]!.type();
     await t.c.closeRequest(request(["d1"]));
-    expect(t.asked.at(-1)).toEqual({ name: "notes.md", reason: "quit" });
+    expect(t.asked.at(-1)).toEqual({ names: ["notes.md"], reason: "quit" });
     expect(t.requests.slice(-2)).toEqual([
       { method: "document.dirty", documentId: "d1", dirty: false },
       { method: "document.closeResponse", requestId: "q1", outcome: "settled" },
@@ -562,6 +617,18 @@ describe("main's close requests (quit, closing the window)", () => {
     expect(saved.requests.at(-1)!.outcome).toBe("settled");
   });
 
+  it("several documents with edits are asked about once; Save writes each of them", async () => {
+    const t = setup({ answers: ["save"], opened: [info(), info({ documentId: "d2", name: "b.md" })] });
+    await t.c.openLink(t.link);
+    await t.c.openLink({ ...t.link, linkId: "k2" });
+    t.viewers[0]!.type();
+    t.viewers[1]!.type();
+    await t.c.closeRequest(request(["d1", "d2"], "window"));
+    expect(t.asked).toEqual([{ names: ["notes.md", "b.md"], reason: "window" }]);
+    expect(t.requests.filter((r) => r.method === "document.save").map((r) => r.documentId)).toEqual(["d1", "d2"]);
+    expect(t.requests.at(-1)).toEqual({ method: "document.closeResponse", requestId: "q1", outcome: "settled" });
+  });
+
   it("documents the page does not hold are reported without edits, and nothing is asked", async () => {
     const t = setup();
     await t.c.closeRequest(request(["d5"]));
@@ -572,14 +639,22 @@ describe("main's close requests (quit, closing the window)", () => {
     ]);
   });
 
-  it("a session main ended leaves the page", async () => {
+  it("a session main ended leaves the page; with edits, its tab says they could not be kept", async () => {
     const t = setup();
     await t.c.openLink(t.link);
     t.c.closedByMain("d9");
     expect(t.c.document).not.toBeNull();
     t.c.closedByMain("d1");
     expect(t.c.document).toBeNull();
+    expect(t.c.shown).toBe(false);
     expect(t.viewers[0]!.destroyed).toBe(true);
+    const u = setup();
+    await u.c.openLink(u.link);
+    u.viewers[0]!.type();
+    u.c.closedByMain("d1");
+    expect(u.c.document).toBeNull();
+    expect(u.c.openError?.error.code).toBe("session-unknown");
+    expect(u.c.tabs()).toEqual([{ key: expect.any(String), name: "notes.md", location: null, state: "error", dirty: false }]);
   });
 });
 
@@ -714,7 +789,7 @@ describe("opening documents: one life for the requests and the sessions (late, r
     return { c, viewers, open, answer, closed };
   }
 
-  it("a normal switch: the second document replaces the first, whose session is closed", async () => {
+  it("a second file opens beside the first; closing a tab closes its session", async () => {
     const t = harness();
     const a = t.open("k1");
     t.answer("k1", "d1");
@@ -723,42 +798,26 @@ describe("opening documents: one life for the requests and the sessions (late, r
     t.answer("k2", "d2");
     await b;
     expect(t.c.document?.documentId).toBe("d2");
+    expect(t.viewers[0]!.destroyed).toBe(false);
+    expect(t.closed()).toEqual([]);
+    expect(await t.c.close(t.c.tabs()[0]!.key)).toBe(true);
     expect(t.viewers[0]!.destroyed).toBe(true);
     expect(t.closed()).toEqual(["d1"]);
+    expect(t.c.document?.documentId).toBe("d2");
   });
 
-  it("a switch over unsaved edits: Keep editing keeps them and lets the new session go; Save writes then switches", async () => {
-    const t = harness(["keep", "save"]);
-    const a = t.open("k1");
-    t.answer("k1", "d1");
-    await a;
-    t.viewers[0]!.type();
-    const b = t.open("k2");
-    t.answer("k2", "d2");
-    await b;
-    expect(t.c.document?.documentId).toBe("d1");
-    expect(t.c.dirty()).toBe(true);
-    expect(t.viewers[0]!.destroyed).toBe(false);
-    expect(t.closed()).toEqual(["d2"]);
-    const again = t.open("k3");
-    t.answer("k3", "d3");
-    await again;
-    expect(t.c.document?.documentId).toBe("d3");
-    expect(t.closed()).toEqual(["d2", "d1"]);
-  });
-
-  it("answers in reverse order: the latest click shows, the earlier answer's session is closed after", async () => {
+  it("answers in reverse order: the latest click is shown, the earlier answer fills its own tab", async () => {
     const t = harness();
     const a = t.open("k1");
     const b = t.open("k2");
     t.answer("k2", "d2");
     await b;
     expect(t.c.document?.documentId).toBe("d2");
-    expect(t.closed()).toEqual([]); // k1 may still come back holding d2 (one session per file)
     t.answer("k1", "d1");
     await a;
     expect(t.c.document?.documentId).toBe("d2");
-    expect(t.closed()).toEqual(["d1"]);
+    expect(t.c.tabs().map((x) => x.name)).toEqual(["d1.md", "d2.md"]);
+    expect(t.closed()).toEqual([]);
   });
 
   it("an earlier answer that holds the shown document's session never closes it", async () => {
@@ -798,48 +857,55 @@ describe("opening documents: one life for the requests and the sessions (late, r
     expect(t.closed()).toEqual([]);
   });
 
-  it("a navigation while an open waits: the open never shows, and both sessions are closed once it answers", async () => {
+  it("a tab closed while it opens never shows its file, and its session is closed once it answers", async () => {
     const t = harness();
     const a = t.open("k1");
     t.answer("k1", "d1");
     await a;
     const b = t.open("k2");
     expect(await t.c.leave("leave")).toBe(true);
-    expect(t.closed()).toEqual([]); // k2 may come back holding d1
+    expect(t.c.document?.documentId).toBe("d1");
     t.answer("k2", "d2");
     await b;
-    expect(t.c.shown).toBe(false);
-    expect(t.closed().sort()).toEqual(["d1", "d2"]);
+    expect(t.c.tabs().map((x) => x.name)).toEqual(["d1.md"]);
+    expect(t.closed()).toEqual(["d2"]);
   });
 
-  it("a navigation during the question an open asked (over unsaved edits) cancels that open", async () => {
-    const asks: Array<(c: LeaveChoice) => void> = [];
-    const requests: Array<Record<string, unknown>> = [];
-    const viewers: FakeViewer[] = [];
-    const c = new DocumentController({
-      request: (async (r: Record<string, unknown>) => {
-        requests.push(r);
-        if (r.method === "document.open") return { ok: true, document: info({ documentId: r.linkId === "k1" ? "d1" : "d2" }), existing: false };
-        return { closed: true, recorded: true };
-      }) as ControllerDeps["request"],
-      ask: () => new Promise((resolve) => asks.push(resolve)),
-      confirm: async () => true,
-      viewers: { markdown: (ctx) => { const v = new FakeViewer(ctx); viewers.push(v); return v; } },
-    });
-    await c.openLink({ projectId: "p1", conversationId: "c1", view: 1, linkId: "k1", label: "a" });
-    viewers[0]!.type();
-    const b = c.openLink({ projectId: "p1", conversationId: "c1", view: 1, linkId: "k2", label: "b" });
-    await flush();
-    expect(asks.length).toBe(1);
-    // The user goes to another conversation: that asks again (a new dialog cancels the first, which answers Keep).
-    const nav = c.leave("leave");
-    await flush();
-    asks[0]!("keep");
-    asks[1]!("discard");
-    expect(await nav).toBe(true);
+  it("a tab closed while it opens, whose answer holds an open file's session, never closes that session", async () => {
+    const t = harness();
+    const a = t.open("k1");
+    t.answer("k1", "d1");
+    await a;
+    const b = t.open("k2");
+    expect(await t.c.leave("leave")).toBe(true);
+    t.answer("k2", "d1");
     await b;
-    expect(c.shown).toBe(false);
-    expect(viewers.length).toBe(1);
-    expect(requests.filter((r) => r.method === "document.close").map((r) => r.documentId).sort()).toEqual(["d1", "d2"]);
+    expect(t.c.document?.documentId).toBe("d1");
+    expect(t.closed()).toEqual([]);
+  });
+
+  it("the window settled while files open: their tabs go, and their sessions are closed once they answer", async () => {
+    const t = harness();
+    const a = t.open("k1");
+    t.answer("k1", "d1");
+    await a;
+    const b = t.open("k2");
+    await t.c.closeRequest({ type: "documentCloseRequest", requestId: "q1", reason: "window", documentIds: [] });
+    expect(t.c.tabs().map((x) => x.name)).toEqual(["d1.md"]);
+    t.answer("k2", "d2");
+    await b;
+    expect(t.c.tabs().map((x) => x.name)).toEqual(["d1.md"]);
+    expect(t.closed()).toEqual(["d2"]);
+  });
+
+  it("a retry fills the same tab", async () => {
+    const t = setup({ opened: [] });
+    await t.c.openLink(t.link);
+    const key = t.c.active;
+    t.c.openError!.retry!();
+    await flush();
+    expect(t.c.active).toBe(key);
+    expect(t.c.tabs().length).toBe(1);
+    expect(t.methods().filter((m) => m === "document.open").length).toBe(2);
   });
 });

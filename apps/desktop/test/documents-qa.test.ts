@@ -138,7 +138,7 @@ describe("T3 QA — exact destination from chat to disk (AC1, AC3, AC4; R27–R2
     expect(lstatSync(link).isSymbolicLink()).toBe(true);
   });
 
-  it.skipIf(process.platform === "win32")("keeps a file symlink intact and refuses a .md symlink to an unsupported type", async () => {
+  it.skipIf(process.platform === "win32")("keeps a file symlink intact and opens a .md symlink to another type as that type", async () => {
     const target = file("actual/notes.md", "original");
     const link = join(root, "linked.md");
     symlinkSync(target, link, "file");
@@ -148,7 +148,7 @@ describe("T3 QA — exact destination from chat to disk (AC1, AC3, AC4; R27–R2
     expect(lstatSync(link).isSymbolicLink()).toBe(true);
     expect(readFileSync(target, "utf8")).toBe("edited");
     symlinkSync(file("secret.txt", "private"), join(root, "disguised.md"), "file");
-    error(await open(s, join(root, "disguised.md")), "format-unsupported");
+    expect(document(await open(s, join(root, "disguised.md")))).toMatchObject({ format: "code", text: "private" });
   });
 
   it("handles a native Windows absolute path and file URL without a workspace fallback", async () => {

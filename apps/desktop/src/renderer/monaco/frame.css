@@ -1,0 +1,38 @@
+/* The code editor's page (editor.html), in the right-hand panel's frame: the page that holds the frame puts one box per
+   open file in its body and shows one at a time. Every colour comes from the app's tokens: Monaco's theme, and the
+   gutter's marks from the variables the page sets on this page's root (renderer/code-host.ts), so this file has none. */
+html,
+body {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  overflow: hidden;
+  background: transparent;
+}
+
+.code-box {
+  position: absolute;
+  inset: 0;
+}
+
+.code-box[hidden] {
+  display: none;
+}
+
+/* The gutter's marks (renderer/code-viewer.ts): a bar beside lines added or changed, a notch where lines were taken out. */
+.monaco-editor .mark { box-sizing: border-box; margin-left: 3px; width: 3px !important; }
+.monaco-editor .mark-added { background: var(--mark-added); }
+.monaco-editor .mark-modified { background: var(--mark-modified); }
+.monaco-editor .mark-deleted-above,
+.monaco-editor .mark-deleted-below { width: 6px !important; }
+.monaco-editor .mark-deleted-above::after,
+.monaco-editor .mark-deleted-below::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  border-left: 6px solid var(--mark-deleted);
+  border-top: 4px solid transparent;
+  border-bottom: 4px solid transparent;
+}
+.monaco-editor .mark-deleted-above::after { top: -4px; }
+.monaco-editor .mark-deleted-below::after { bottom: -4px; }

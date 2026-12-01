@@ -22,6 +22,8 @@ describe("worker requests", () => {
       .toEqual({ type: "permissionAnswer", requestId: "perm-0", answer: { decision: "once" } });
     expect(parseRequestEnvelope(envelope({ type: "readSnapshotFile", runId: "20261028-1-x", ...COMMITS, side: "snapshot", path: "gói pkg/tệp.txt" })).request)
       .toEqual({ type: "readSnapshotFile", runId: "20261028-1-x", ...COMMITS, side: "snapshot", path: "gói pkg/tệp.txt" });
+    expect(parseRequestEnvelope(envelope({ type: "readRunBase", conversation: "c-1", path: "src/tệp.ts", extra: 1 })).request)
+      .toEqual({ type: "readRunBase", conversation: "c-1", path: "src/tệp.ts" });
     for (const type of ["interrupt", "cycleMode", "closeConversation", "usage"]) {
       expect(parseRequestEnvelope(envelope({ type, conversation: "c-1", extra: "ignored" })).request).toEqual({ type, conversation: "c-1" });
     }
@@ -37,8 +39,8 @@ describe("worker requests", () => {
     expect([init({}), init({ discover: true }), init({ discover: false })].map((r) => r.type === "initialize" && r.discover)).toEqual([true, true, false]);
   });
 
-  it("is protocol 16 (research phases 2 and 3); takes only the permission modes the chat offers", () => {
-    expect(PROTOCOL_VERSION).toBe(16);
+  it("is protocol 17 (a run's base file for the desktop's editor); takes only the permission modes the chat offers", () => {
+    expect(PROTOCOL_VERSION).toBe(17);
     const setting = (s: unknown) => parseRequestEnvelope(envelope({ type: "setting", conversation: "c-1", setting: s })).request;
     for (const mode of ["manual", "acceptEdits", "auto"]) expect(setting({ target: "mode", mode })).toMatchObject({ setting: { target: "mode", mode } });
     expect(setting({ target: "mode" })).toMatchObject({ setting: { target: "mode" } });
@@ -87,6 +89,10 @@ describe("worker requests", () => {
       envelope({ type: "submit", conversation: "c", text: "x".repeat(100_001) }),
       envelope({ type: "readArtifact", artifact: "state.json" }),
       envelope({ type: "readSnapshotFile", runId: "r", ...COMMITS, side: "base", path: "../../etc/passwd" }),
+      envelope({ type: "readRunBase", conversation: "c-1", path: "../../etc/passwd" }),
+      envelope({ type: "readRunBase", conversation: "c-1", path: "/etc/passwd" }),
+      envelope({ type: "readRunBase", conversation: "../c", path: "a.txt" }),
+      envelope({ type: "readRunBase", path: "a.txt" }),
       envelope({ type: "readSnapshotFile", runId: "r", ...COMMITS, side: "base", path: "/etc/passwd" }),
       envelope({ type: "readSnapshotFile", runId: "../r", ...COMMITS, side: "base", path: "a.txt" }),
       envelope({ type: "readSnapshotFile", runId: "r", ...COMMITS, side: "HEAD", path: "a.txt" }),

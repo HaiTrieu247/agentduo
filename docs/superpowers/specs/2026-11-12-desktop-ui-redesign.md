@@ -145,6 +145,7 @@ accent (Codex teal) and mark; nothing of Claude's brand (its typeface, its clay 
 | `--accent-bg` / `--accent-bg-hover` | `#0b7d6e` / `#096b5e` | `#0b7d6e` / `#096b5e` | the browser's own check boxes and sliders |
 | `--focus-c` | `#08695b` | `#4fd1bd` | focus ring, a focused field's edge |
 | `--ok-c` · `--warn-c` · `--err-c` | `#16723a` · `#875a00` · `#b91f2a` | `#5cc97a` · `#e0b341` · `#ff8a80` | semantic text and marks |
+| `--mod-c` | `#0969da` | `#58a6ff` | a changed line in the code editor's gutter ("Mở"; added is `--ok-c`, deleted `--err-c`), ≥ 3:1 on the page |
 | `--ok-bg` · `--warn-bg` · `--err-bg` | 10% of their colour | 12% of their colour | semantic tints (notices, banners, invalid fields) |
 | `--code-c` | `rgba(0,0,0,.05)` | `rgba(255,255,255,.07)` | inline code, documents |
 | `--add-bg` · `--del-bg` | green · red tints | green · red tints | diff rows |

@@ -1,45 +1,48 @@
-// "Mở" (Open): the page's side of opening a document from a link in the chat (design docs/superpowers/specs/
-// 2026-11-18-desktop-open-markdown-design.md, sections 5, 6 and 8). It names a link by the id main granted and a
+// "Mở" (Open): the page's side of opening files from links in the chat (design docs/superpowers/specs/
+// 2026-11-18-desktop-open-markdown-design.md, sections 5, 6, 8 and 10). It names a link by the id main granted and a
 // document by the id main gave its session; it never sends a path.
 //
-//  - `DocumentController` holds the open document and every decision about it, with no DOM: opening (a link id), the
-//    unsaved state (`dirty`, told to main with `document.dirty`), saving (only when the user asks; a later answer never
-//    marks clean what was typed meanwhile, and a failure keeps the text), and leaving it (the one question with three
-//    answers, Save, Discard or Keep editing, for every way out: closing it, another document, another conversation or
-//    project, a page over it, quitting or closing the window).
-//  - `DocumentLayer` draws it in the middle of the window over the chat: the feature's name, the file's name and where it
-//    is, its state, Save and Close, what went wrong, and the format's viewer.
+//  - `DocumentController` holds the open files, one tab each, and every decision about them, with no DOM: opening (a
+//    link id: a tab of its own, or the file's tab when it is open already), the unsaved state of each (`dirty`, told to
+//    main with `document.dirty`), saving (only when the user asks; a later answer never marks clean what was typed
+//    meanwhile, and a failure keeps the text), and closing (the one question with three answers, Save, Discard or Keep
+//    editing, for every way out: closing a tab, a project removed, quitting or closing the window).
+//  - `DocumentPane` draws the shown tab in the right-hand panel, beside the chat: the file's name and where it is, its
+//    state, Save, what went wrong, and the format's viewer. The panel (renderer/panel.ts) draws the tabs.
 //  - The viewer is picked by the document's format (`VIEWERS`): a new type is one more entry, and a format with none is
 //    shown as an error, never a blank page. Nothing else here knows a format.
 import { formatById, type DocumentError, type DocumentErrorCode, type DocumentInfo, type DocumentOpened, type DocumentSaved } from "../shared/documents.js";
 import type { DesktopEvent, DesktopRequest, DesktopResults } from "../shared/protocol.js";
-import { createMarkdownViewer, type DocumentViewer, type ViewerContext } from "./markdown-editor.js";
+import type { CodeHost } from "./code-host.js";
+import { createCodeViewer } from "./code-viewer.js";
+import type { DocumentViewer, ViewerContext } from "./markdown-editor.js";
+import { createMarkdownModes } from "./markdown-modes.js";
 
 export type ViewerFactory = (ctx: ViewerContext) => DocumentViewer;
 
 /** Each format's viewer, keyed by `DocumentFormat.id` (shared/documents.ts). */
-export const VIEWERS: Readonly<Record<string, ViewerFactory>> = { markdown: createMarkdownViewer };
+export const VIEWERS: Readonly<Record<string, ViewerFactory>> = { markdown: createMarkdownModes, code: createCodeViewer };
 
-/** The three answers to leaving a document with unsaved edits. */
+/** The three answers to leaving documents with unsaved edits. */
 export type LeaveChoice = "save" | "discard" | "keep";
-/** Why the page asks: the user leaves it, or main is about to quit or close the window. */
+/** Why the page asks: the user closes them, or main is about to quit or close the window. */
 export type LeaveReason = "leave" | "quit" | "window";
 
 export type SaveStatus = "clean" | "dirty" | "saving" | "saved" | "error" | "read-only";
 
-/** What went wrong with the open document, and what the user can do about it. */
 /**
  * A problem the page shows: main's errors, and the page's own `reload-superseded` (a reload answered after the user typed
  * again: the page keeps what they typed and nothing is replaced).
  */
 export type PageError = Omit<DocumentError, "code"> & { code: DocumentErrorCode | "reload-superseded" };
 
+/** What went wrong with an open document, and what the user can do about it. */
 export interface Problem {
   error: PageError;
   /** The model's reasons, one per line, when the text could not be written safely. */
   details: string[];
   actions: Array<"retry" | "reload" | "overwrite">;
-  /** What failed: saving or reading the open document, or opening another one (the open one is untouched). */
+  /** What failed: saving or reading the document. */
   context: "save" | "reload" | "open";
 }
 
@@ -52,16 +55,29 @@ export interface OpenLink {
   label: string;
 }
 
+/** A tab as the panel draws it. */
+export interface DocumentTab {
+  key: string;
+  /** The file's name, or the link's text while it opens or when it could not. */
+  name: string;
+  /** Where the file is (the tab's tooltip); null until it opened. */
+  location: string | null;
+  state: "loading" | "error" | "open";
+  dirty: boolean;
+}
+
 type Request = <R extends DesktopRequest>(request: R) => Promise<DesktopResults[R["method"]]>;
 
 export interface ControllerDeps {
   request: Request;
-  /** The Save / Discard / Keep editing question. */
-  ask(question: { name: string; reason: LeaveReason }): Promise<LeaveChoice>;
+  /** The Save / Discard / Keep editing question, about one document or several. */
+  ask(question: { names: string[]; reason: LeaveReason }): Promise<LeaveChoice>;
   /** A yes or no before something that loses work (reload over edits, overwrite what is on disk). */
   confirm(question: { title: string; message: string; confirm: string; destructive: boolean }): Promise<boolean>;
   viewers?: Readonly<Record<string, ViewerFactory>>;
   doc?: Document;
+  /** The code editor's frame, for the viewers that show code. */
+  code?: CodeHost;
 }
 
 interface Open {
@@ -79,33 +95,38 @@ interface Open {
   unsupported: boolean;
 }
 
+interface Entry {
+  key: string;
+  label: string;
+  state: "loading" | "error" | "open";
+  /** Why it could not be opened, and how to try again. */
+  error: DocumentError | null;
+  retry: (() => void) | null;
+  doc: Open | null;
+}
+
 const errorText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
 /**
- * The life of the requests that open a document and of the sessions they get from main, in one place:
- *  - Every click on a link is a generation (`opening`). Only the latest one may show its document, and it checks that
- *    after every wait (main's answer, the question when it replaces a document with unsaved edits). A way out of the
- *    document that the user takes (closing it, another conversation, project or page: `leave`) starts a generation of
- *    its own, so an open asked before it never shows afterwards. The open that replaces a document leaves it from the
- *    inside (`leave(…, internal)`), which does not end its own generation.
- *  - Main gives one session per file (design section 6), so two opens may hold the same `documentId`. A session nobody shows any more
- *    is not closed at once: it is `abandoned`, and closed (`sweep`) only when no open is still waiting for main (any of
- *    them may come back with it) and neither the shown document nor an open about to show one (`candidates`) holds it.
- *    Once every request has ended, every abandoned session has been closed.
+ * The open files, one tab each, and the sessions main gave them:
+ *  - Every click on a link shows a tab at once: the file's own when it is open already, else a new one that says it is
+ *    opening until main answers. The latest click is the tab shown; an answer that comes later fills its tab where it
+ *    is, and a tab closed before its answer came shows nothing.
+ *  - Main gives one session per file (design section 6), so two opens may hold the same `documentId`: the second answer
+ *    finds the file's tab and its own goes. A session no tab shows any more is not closed at once: it is `abandoned`,
+ *    and closed (`sweep`) only when no open is still waiting for main (any of them may come back with it) and no tab
+ *    holds it. Once every request has ended, every abandoned session has been closed.
  */
 export class DocumentController {
-  private current: Open | null = null;
-  private opening = 0;
-  /** Opens sent to main and not answered yet, by generation. */
-  private readonly inflight = new Set<number>();
-  /** Opens answered and about to show their session, once the shown document is left, by generation. */
-  private readonly candidates = new Map<number, string>();
+  private entries: Entry[] = [];
+  private activeKey: string | null = null;
+  private seq = 0;
+  /** Opens sent to main and not answered yet. */
+  private inflight = 0;
   /** Sessions nothing shows any more, to close once nothing may still hold them. */
   private readonly abandoned = new Set<string>();
-  /** A link being opened (no document shown yet), and why the last one could not be. */
-  loading: { label: string } | null = null;
-  openError: { error: DocumentError; retry: (() => void) | null } | null = null;
-  private listeners = new Set<() => void>();
+  private readonly listeners = new Set<() => void>();
+  private readonly openers = new Set<() => void>();
 
   constructor(private readonly deps: ControllerDeps) {}
 
@@ -114,8 +135,50 @@ export class DocumentController {
     return () => this.listeners.delete(fn);
   }
 
+  /** The user opened a file (a link clicked): the panel shows its tab. */
+  onOpen(fn: () => void): () => void {
+    this.openers.add(fn);
+    return () => this.openers.delete(fn);
+  }
+
   private emit(): void {
     for (const fn of this.listeners) fn();
+  }
+
+  // ---------------------------------------------------------------- tabs
+  /** The tabs, in order. */
+  tabs(): DocumentTab[] {
+    return this.entries.map((e) => ({
+      key: e.key,
+      name: e.doc?.info.name ?? e.label,
+      location: e.doc?.info.location ?? null,
+      state: e.state,
+      dirty: !!e.doc && this.dirtyOf(e.doc),
+    }));
+  }
+
+  /** The tab shown (null when none is open). */
+  get active(): string | null {
+    return this.activeKey;
+  }
+
+  /** Shows another tab; its edits and its state stay as they were. */
+  activate(key: string): void {
+    if (!this.entries.some((e) => e.key === key) || this.activeKey === key) return;
+    this.activeKey = key;
+    this.emit();
+  }
+
+  private get entry(): Entry | null {
+    return this.entries.find((e) => e.key === this.activeKey) ?? null;
+  }
+
+  private get current(): Open | null {
+    return this.entry?.doc ?? null;
+  }
+
+  private holds(o: Open): Entry | null {
+    return this.entries.find((e) => e.doc === o) ?? null;
   }
 
   get document(): DocumentInfo | null {
@@ -126,6 +189,11 @@ export class DocumentController {
     return this.current?.viewer ?? null;
   }
 
+  /** Every open document's viewer, by tab (the pane keeps each mounted while it is open). */
+  viewers(): Array<{ key: string; viewer: DocumentViewer }> {
+    return this.entries.flatMap((e) => (e.doc?.viewer ? [{ key: e.key, viewer: e.doc.viewer }] : []));
+  }
+
   get problem(): Problem | null {
     return this.current?.problem ?? null;
   }
@@ -134,15 +202,36 @@ export class DocumentController {
     return this.current?.unsupported ?? false;
   }
 
-  /** The layer shows something: a document, one being opened, or why it could not be. */
-  get shown(): boolean {
-    return !!(this.current || this.loading || this.openError);
+  /** The shown tab's link while it opens. */
+  get loading(): { label: string } | null {
+    const e = this.entry;
+    return e?.state === "loading" ? { label: e.label } : null;
   }
 
-  /** The page holds edits the file does not have. */
+  /** Why the shown tab's link could not be opened. */
+  get openError(): { error: DocumentError; retry: (() => void) | null } | null {
+    const e = this.entry;
+    return e?.state === "error" && e.error ? { error: e.error, retry: e.retry } : null;
+  }
+
+  /** A tab is open. */
+  get shown(): boolean {
+    return this.entries.length > 0;
+  }
+
+  /** The shown document holds edits the file does not have. */
   dirty(): boolean {
     const o = this.current;
-    if (!o?.viewer) return false;
+    return !!o && this.dirtyOf(o);
+  }
+
+  /** Some open document holds edits its file does not have. */
+  anyDirty(): boolean {
+    return this.entries.some((e) => !!e.doc && this.dirtyOf(e.doc));
+  }
+
+  private dirtyOf(o: Open): boolean {
+    if (!o.viewer) return false;
     return o.savedAt === null ? o.viewer.edited() : o.edits !== o.savedAt;
   }
 
@@ -152,67 +241,83 @@ export class DocumentController {
     if (o.saving) return "saving";
     if (o.problem && o.problem.context !== "open" && o.problem.error.code !== "reload-superseded") return "error";
     if (!o.info.save.allowed) return "read-only";
-    if (this.dirty()) return "dirty";
+    if (this.dirtyOf(o)) return "dirty";
     return o.savedAt !== null ? "saved" : "clean";
   }
 
   get canSave(): boolean {
     const o = this.current;
-    return !!o?.viewer && o.info.save.allowed && !o.saving && (this.dirty() || o.problem !== null);
+    return !!o?.viewer && o.info.save.allowed && !o.saving && (this.dirtyOf(o) || o.problem !== null);
   }
 
+  // ---------------------------------------------------------------- opening
   /** The user clicked a link in the chat. */
-  async openLink(link: OpenLink): Promise<void> {
-    const token = ++this.opening;
-    const live = () => token === this.opening;
-    if (!this.current) {
-      this.loading = { label: link.label };
-      this.openError = null;
-      this.emit();
-    }
-    this.inflight.add(token);
+  openLink(link: OpenLink): Promise<void> {
+    return this.open(link.label, () => this.deps.request({ method: "document.open", projectId: link.projectId, conversationId: link.conversationId, view: link.view, linkId: link.linkId }));
+  }
+
+  /** The user opened a file the run changed, from the Changes tab: by the list's id and its place in it, never a path. */
+  openChange(change: { projectId: string; conversationId: string; listId: string; index: number; label: string }): Promise<void> {
+    return this.open(change.label, () => this.deps.request({ method: "document.openChange", projectId: change.projectId, conversationId: change.conversationId, listId: change.listId, index: change.index }));
+  }
+
+  private async open(label: string, ask: () => Promise<DocumentOpened>): Promise<void> {
+    const entry: Entry = { key: `t${++this.seq}`, label, state: "loading", error: null, retry: null, doc: null };
+    this.entries.push(entry);
+    this.activeKey = entry.key;
+    this.emit();
+    for (const fn of this.openers) fn();
+    await this.fill(entry, label, ask);
+  }
+
+  private async fill(entry: Entry, label: string, ask: () => Promise<DocumentOpened>): Promise<void> {
+    this.inflight++;
     let r: DocumentOpened;
     try {
-      r = await this.deps.request({ method: "document.open", projectId: link.projectId, conversationId: link.conversationId, view: link.view, linkId: link.linkId });
+      r = await ask();
     } catch (e) {
-      r = { ok: false, error: { code: "unreadable", retryable: true, message: `Không mở được “${link.label}”: ${errorText(e)}` } };
+      r = { ok: false, error: { code: "unreadable", retryable: true, message: `Không mở được “${label}”: ${errorText(e)}` } };
     } finally {
-      this.inflight.delete(token);
+      this.inflight--;
     }
-    if (!live()) {
-      // A later click, or the user leaving, won: the session this answer holds may be another's too (one per file).
+    if (!this.entries.includes(entry)) {
+      // Closed while it opened (or the window is going): the session this answer holds may be another tab's too.
       if (r.ok) this.abandon(r.document.documentId);
       else this.sweep();
       return;
     }
-    this.loading = null;
     if (!r.ok) {
-      const retry = r.error.retryable ? () => void this.openLink(link) : null;
-      if (this.current) this.current.problem = { error: r.error, details: [], actions: [], context: "open" };
-      else this.openError = { error: r.error, retry };
+      entry.state = "error";
+      entry.error = r.error;
+      entry.retry = r.error.retryable ? () => this.retry(entry, label, ask) : null;
       this.emit();
       return this.sweep();
     }
     const id = r.document.documentId;
-    if (this.current?.info.documentId === id) {
-      // The same file: it stays as it is, with its edits.
+    const same = this.entries.find((e) => e !== entry && e.doc?.info.documentId === id);
+    if (same) {
+      // The file is open in a tab already: that tab stays as it is, with its edits, and is shown if this one was.
+      const wasShown = this.activeKey === entry.key;
+      this.entries = this.entries.filter((e) => e !== entry);
+      if (wasShown) this.activeKey = same.key;
       this.emit();
-      this.current.viewer?.reveal(r.document.position, r.document.anchor);
+      if (wasShown) same.doc!.viewer?.reveal(r.document.position, r.document.anchor);
       return this.sweep();
     }
-    if (this.current) {
-      // The shown document is left first (asked when it has unsaved edits); this session waits, held, meanwhile.
-      this.candidates.set(token, id);
-      let left = false;
-      try {
-        left = await this.leave("leave", true);
-      } finally {
-        this.candidates.delete(token);
-      }
-      if (!left || !live() || this.current) return this.abandon(id);
-    }
-    this.show(r.document);
+    entry.state = "open";
+    entry.doc = this.make(r.document);
+    this.emit();
+    entry.doc.viewer?.reveal(r.document.position, r.document.anchor);
     this.sweep();
+  }
+
+  private retry(entry: Entry, label: string, ask: () => Promise<DocumentOpened>): void {
+    if (!this.entries.includes(entry)) return;
+    entry.state = "loading";
+    entry.error = null;
+    entry.retry = null;
+    this.emit();
+    void this.fill(entry, label, ask);
   }
 
   /** A session nothing shows any more: closed once nothing may still hold it. */
@@ -221,61 +326,78 @@ export class DocumentController {
     this.sweep();
   }
 
-  /** Closes the abandoned sessions, once no open is waiting for main, but never the shown one or a candidate's. */
+  /** Closes the abandoned sessions, once no open is waiting for main, but never one a tab holds. */
   private sweep(): void {
-    if (this.inflight.size > 0) return;
-    const held = new Set(this.candidates.values());
-    if (this.current) held.add(this.current.info.documentId);
+    if (this.inflight > 0) return;
+    const held = new Set(this.entries.flatMap((e) => (e.doc ? [e.doc.info.documentId] : [])));
     for (const id of Array.from(this.abandoned)) {
       this.abandoned.delete(id);
       if (!held.has(id)) void this.endSession(id);
     }
   }
 
-  private show(info: DocumentInfo): void {
-    this.openError = null;
-    this.loading = null;
+  private make(info: DocumentInfo): Open {
     const factory = (this.deps.viewers ?? VIEWERS)[info.format];
     const o: Open = { info, revision: info.revision, viewer: null, edits: 0, savedAt: null, saving: null, problem: null, told: false, unsupported: !factory };
-    this.current = o;
     if (factory) {
-      o.viewer = factory({ info, readOnly: !info.save.allowed, doc: this.deps.doc, changed: () => this.edited(o) });
+      o.viewer = factory({
+        info,
+        readOnly: !info.save.allowed,
+        doc: this.deps.doc,
+        code: this.deps.code,
+        changed: () => this.edited(o),
+        reshaped: () => {
+          if (this.holds(o)) this.emit();
+        },
+        base: (kind) => this.deps.request({ method: "document.base", documentId: o.info.documentId, base: kind }),
+        save: () => {
+          if (this.current === o && this.canSave) void this.save();
+        },
+      });
     } else {
       const label = formatById(info.format)?.label ?? info.format;
       o.problem = { error: { code: "format-unsupported", retryable: false, message: `${info.name} là ${label}, loại tài liệu mà “Mở” chưa hiển thị được.` }, details: [], actions: [], context: "open" };
     }
-    this.emit();
-    o.viewer?.reveal(info.position, info.anchor);
+    return o;
   }
 
   private edited(o: Open): void {
-    if (this.current !== o) return;
+    if (!this.holds(o)) return;
     o.edits++;
     this.tell(o);
     this.emit();
   }
 
-  /** Main learns whether the page holds unsaved edits (so quitting asks only then). */
+  /** Main learns whether the page holds unsaved edits of a document (so quitting asks only then). */
   private tell(o: Open): void {
-    const dirty = this.current === o && this.dirty();
+    const dirty = !!this.holds(o) && this.dirtyOf(o);
     if (dirty === o.told) return;
     o.told = dirty;
     void this.deps.request({ method: "document.dirty", documentId: o.info.documentId, dirty }).catch(() => undefined);
   }
 
+  /** Hides the shown document's problem; a tab that could not open is closed. */
   dismissProblem(): void {
-    if (this.current) this.current.problem = null;
-    this.openError = null;
-    this.emit();
+    const e = this.entry;
+    if (!e) return;
+    if (e.doc) {
+      e.doc.problem = null;
+      this.emit();
+    } else void this.close(e.key);
   }
 
-  /** Writes the text into the file, only now (the user asked). True when it is on disk. */
+  // ---------------------------------------------------------------- saving and reading again
+  /** Writes the shown document's text into its file, only now (the user asked). True when it is on disk. */
   async save(overwrite = false): Promise<boolean> {
     const o = this.current;
-    if (!o?.viewer) return false;
+    return o ? this.saveDoc(o, overwrite) : false;
+  }
+
+  private async saveDoc(o: Open, overwrite = false): Promise<boolean> {
+    if (!o.viewer) return false;
     if (o.saving) {
       await o.saving;
-      if (this.current !== o || !this.dirty()) return this.current === o;
+      if (!this.holds(o) || !this.dirtyOf(o)) return !!this.holds(o);
     }
     if (!o.info.save.allowed) {
       o.problem = { error: { code: "save-failed", retryable: false, message: `${o.info.name} chỉ mở để đọc: ${o.info.save.reason}` }, details: [], actions: [], context: "save" };
@@ -304,7 +426,7 @@ export class DocumentController {
         r = { ok: false, error: { code: "save-failed", retryable: true, message: `Không lưu được ${o.info.name}: ${errorText(e)}. Nội dung bạn sửa vẫn còn: hãy thử lại.` } };
       }
       // An answer for a document that was closed or opened again meanwhile changes nothing.
-      if (this.current !== o) return r.ok;
+      if (!this.holds(o)) return r.ok;
       if (r.ok) {
         o.revision = r.revision;
         o.savedAt = at;
@@ -333,21 +455,21 @@ export class DocumentController {
       confirm: "Ghi đè",
       destructive: true,
     });
-    return yes && this.current === o ? this.save(true) : false;
+    return yes && this.holds(o) ? this.saveDoc(o, true) : false;
   }
 
-  /** Reads the file again, dropping the edits (asked first when there are some). */
+  /** Reads the shown file again, dropping its edits (asked first when there are some). */
   async reload(): Promise<boolean> {
     const o = this.current;
     if (!o) return false;
-    if (this.dirty()) {
+    if (this.dirtyOf(o)) {
       const yes = await this.deps.confirm({
         title: `Tải lại ${o.info.name} từ đĩa?`,
         message: "Những thay đổi chưa lưu sẽ bị bỏ.",
         confirm: "Bỏ thay đổi và tải lại",
         destructive: true,
       });
-      if (!yes || this.current !== o) return false;
+      if (!yes || !this.holds(o)) return false;
     }
     // The user agreed to drop the edits made until now, not those typed while the file is read: the answer replaces the
     // page only if nothing was edited since (`edits` counts every change, undo included).
@@ -358,7 +480,8 @@ export class DocumentController {
     } catch (e) {
       r = { ok: false, error: { code: "unreadable", retryable: true, message: `Không đọc lại được ${o.info.name}: ${errorText(e)}` } };
     }
-    if (this.current !== o) return false;
+    const entry = this.holds(o);
+    if (!entry) return false;
     if (o.edits !== at) {
       // Kept as typed, and still unsaved: the user decides again (reload once more, or save over the disk's text, which
       // the revision this page was opened at protects).
@@ -377,52 +500,84 @@ export class DocumentController {
       return false;
     }
     o.viewer?.destroy();
-    this.current = null;
     if (o.told) void this.deps.request({ method: "document.dirty", documentId: o.info.documentId, dirty: false }).catch(() => undefined);
-    this.show(r.document);
+    entry.doc = this.make(r.document);
+    this.emit();
+    entry.doc.viewer?.reveal(r.document.position, r.document.anchor);
+    return true;
+  }
+
+  // ---------------------------------------------------------------- closing
+  /**
+   * Closes a tab (the shown one by default): with unsaved edits the user chooses Save, Discard or Keep editing. True when
+   * it is closed; false when it stays (Keep editing, a failed save), with its edits.
+   */
+  async close(key: string | null = this.activeKey, reason: LeaveReason = "leave"): Promise<boolean> {
+    const e = this.entries.find((x) => x.key === key);
+    return e ? this.closeEntries([e], reason) : true;
+  }
+
+  /** The shown tab is closed (asked first when it has unsaved edits). */
+  leave(reason: LeaveReason = "leave"): Promise<boolean> {
+    return this.close(this.activeKey, reason);
+  }
+
+  /** Closes every tab of a project's files (the project leaves the list), asked once about those with unsaved edits. */
+  closeProject(projectId: string): Promise<boolean> {
+    return this.closeEntries(this.entries.filter((e) => e.doc?.info.origin.projectId === projectId), "leave");
+  }
+
+  private async closeEntries(list: Entry[], reason: LeaveReason): Promise<boolean> {
+    if (!list.length) return true;
+    if (!(await this.settle(list.flatMap((e) => (e.doc ? [e.doc] : [])), reason))) return false;
+    for (const e of list) this.drop(e);
     return true;
   }
 
   /**
-   * Leaves the document (closing it, another document, conversation or project, a page over it): with unsaved edits the
-   * user chooses Save, Discard or Keep editing. True when it is closed; false when it stays (Keep editing, a failed save),
-   * with its edits. A way out the user takes (`internal` false) also ends every open asked before it, so none shows a
-   * document afterwards; `openLink` leaves the shown document from the inside, which keeps its own open going.
+   * The documents' unsaved edits are dealt with: the user is asked once (Save, Discard or Keep editing) about those that
+   * have some. True when every one of them is saved or discarded; false when the user keeps editing or a save failed.
    */
-  async leave(reason: LeaveReason = "leave", internal = false): Promise<boolean> {
-    if (!internal) this.opening++;
-    const o = this.current;
-    if (!o) {
-      if (this.loading || this.openError) {
-        this.loading = null;
-        this.openError = null;
-        this.emit();
-      }
-      return true;
+  private async settle(docs: Open[], reason: LeaveReason): Promise<boolean> {
+    for (const o of docs) if (o.saving) await o.saving;
+    const dirty = docs.filter((o) => this.holds(o) && this.dirtyOf(o));
+    if (!dirty.length) return true;
+    const choice = await this.deps.ask({ names: dirty.map((o) => o.info.name), reason });
+    const live = dirty.filter((o) => this.holds(o));
+    if (choice === "keep") {
+      this.focusOn(live[0]);
+      return false;
     }
-    if (o.saving) await o.saving;
-    if (this.current !== o) return true;
-    if (this.dirty()) {
-      const choice = await this.deps.ask({ name: o.info.name, reason });
-      if (this.current !== o) return true;
-      if (choice === "keep") {
-        o.viewer?.focus();
-        return false;
+    if (choice === "save") {
+      for (const o of live) {
+        if (!(await this.saveDoc(o)) || this.dirtyOf(o)) {
+          this.focusOn(o);
+          return false;
+        }
       }
-      if (choice === "save" && (!(await this.save()) || this.dirty())) return false;
-      if (this.current !== o) return true;
     }
-    this.close(o);
     return true;
   }
 
-  /** The document goes: its session is let go (closed in main once no open may still hold it). */
-  private close(o: Open): void {
-    if (this.current !== o) return;
-    this.current = null;
-    o.viewer?.destroy();
+  private focusOn(o: Open | undefined): void {
+    const e = o && this.holds(o);
+    if (!e) return;
+    if (this.activeKey !== e.key) {
+      this.activeKey = e.key;
+      this.emit();
+    }
+    o.viewer?.focus();
+  }
+
+  /** The tab goes: its session is let go (closed in main once nothing may still hold it); a neighbour is shown. */
+  private drop(e: Entry): void {
+    const i = this.entries.indexOf(e);
+    if (i < 0) return;
+    this.entries.splice(i, 1);
+    if (this.activeKey === e.key) this.activeKey = (this.entries[i] ?? this.entries[i - 1])?.key ?? null;
+    e.doc?.viewer?.destroy();
     this.emit();
-    this.abandon(o.info.documentId);
+    if (e.doc) this.abandon(e.doc.info.documentId);
   }
 
   private async endSession(documentId: string): Promise<void> {
@@ -431,43 +586,47 @@ export class DocumentController {
 
   /** Main is about to quit or close the window: the documents it names are settled, and main is answered. */
   async closeRequest(e: Extract<DesktopEvent, { type: "documentCloseRequest" }>): Promise<void> {
-    const o = this.current && e.documentIds.includes(this.current.info.documentId) ? this.current : null;
+    const named = new Set(e.documentIds);
+    const docs = this.entries.flatMap((x) => (x.doc && named.has(x.doc.info.documentId) ? [x.doc] : []));
+    const held = new Set(docs.map((o) => o.info.documentId));
     // The page holds no edits of the others (it was reloaded since they were opened): main may end them.
-    const others = e.documentIds.filter((id) => id !== o?.info.documentId);
-    await Promise.all(others.map((documentId) => this.deps.request({ method: "document.dirty", documentId, dirty: false }).catch(() => undefined)));
-    let outcome: "settled" | "cancelled" = "settled";
-    if (o) {
-      if (o.saving) await o.saving;
-      if (this.current === o && this.dirty()) {
-        const choice = await this.deps.ask({ name: o.info.name, reason: e.reason });
-        if (choice === "keep") outcome = "cancelled";
-        else if (choice === "save") outcome = (await this.save()) && !this.dirty() ? "settled" : "cancelled";
-        if (outcome === "cancelled") o.viewer?.focus();
-      }
-      if (outcome === "settled" && this.current === o) {
-        // Saved or discarded: main is told before it is answered, and checks it.
+    await Promise.all(e.documentIds.filter((id) => !held.has(id)).map((documentId) => this.deps.request({ method: "document.dirty", documentId, dirty: false }).catch(() => undefined)));
+    const outcome: "settled" | "cancelled" = (await this.settle(docs, e.reason)) ? "settled" : "cancelled";
+    if (outcome === "settled") {
+      // Saved or discarded: main is told before it is answered, and checks it.
+      for (const o of docs) {
+        if (!this.holds(o)) continue;
         o.told = false;
         await this.deps.request({ method: "document.dirty", documentId: o.info.documentId, dirty: false }).catch(() => undefined);
       }
+      // The window or the app is going: a tab still opening shows nothing now (main ends its sessions).
+      for (const x of this.entries.filter((x) => x.state === "loading")) this.drop(x);
     }
-    // Settled: the window or the app is going, so an open asked before shows nothing now (main ends its sessions).
-    if (outcome === "settled") this.opening++;
     await this.deps.request({ method: "document.closeResponse", requestId: e.requestId, outcome }).catch(() => undefined);
   }
 
-  /** Main ended a session (it settled a close request, or the project went). */
+  /** Main ended a session (it settled a close request, or the project went): its tab goes, and says so if it had edits. */
   closedByMain(documentId: string): void {
-    const o = this.current;
-    if (!o || o.info.documentId !== documentId) return;
-    const lost = this.dirty();
-    this.current = null;
+    const e = this.entries.find((x) => x.doc?.info.documentId === documentId);
+    if (!e?.doc) return;
+    const o = e.doc;
+    const lost = this.dirtyOf(o);
     o.viewer?.destroy();
-    if (lost) this.openError = { error: { code: "session-unknown", retryable: false, message: `${o.info.name} đã được đóng và không còn mở để lưu.` }, retry: null };
+    if (!lost) {
+      e.doc = null;
+      this.drop(e);
+      return;
+    }
+    e.doc = null;
+    e.state = "error";
+    e.label = o.info.name;
+    e.error = { code: "session-unknown", retryable: false, message: `${o.info.name} đã được đóng và không còn mở để lưu.` };
+    e.retry = null;
     this.emit();
   }
 }
 
-// ------------------------------------------------------------------ the layer
+// ------------------------------------------------------------------ the pane
 const STATUS_TEXT: Record<SaveStatus, string> = {
   clean: "",
   dirty: "Chưa lưu",
@@ -477,31 +636,25 @@ const STATUS_TEXT: Record<SaveStatus, string> = {
   "read-only": "Chỉ đọc",
 };
 
-export interface LayerHooks {
-  /** The layer is shown or gone: the chat beneath is hidden or shown again. */
-  shown(visible: boolean): void;
-  /** The layer went: focus goes back to what opened it, else here. */
-  restoreFocus(): void;
-}
-
-/** "Mở": the document over the chat, with its name, its state, Save and Close. */
-export class DocumentLayer {
-  private readonly head: HTMLElement;
+/** "Mở" in the right-hand panel: the shown tab's file, its name, where it is, its state and Save, and its viewer. */
+export class DocumentPane {
   private readonly name: HTMLElement;
   private readonly location: HTMLElement;
   private readonly locationText: HTMLElement;
   private readonly statusEl: HTMLElement;
   private readonly saveBtn: HTMLButtonElement;
-  private readonly closeBtn: HTMLButtonElement;
+  private readonly head: HTMLElement;
   private readonly banner: HTMLElement;
   private readonly notices: HTMLElement;
   private readonly body: HTMLElement;
+  private readonly pages: HTMLElement;
+  private readonly placeholder: HTMLElement;
+  private readonly mounted = new Set<DocumentViewer>();
   private shownViewer: DocumentViewer | null = null;
-  private shownDoc: string | null = null;
-  private wasShown = false;
+  private shownInFrame = false;
   private noticeFor: string | null = null;
 
-  constructor(private readonly root: HTMLElement, private readonly c: DocumentController, private readonly hooks: LayerHooks, private readonly doc: Document = document) {
+  constructor(readonly root: HTMLElement, private readonly c: DocumentController, private readonly code: CodeHost | null, private readonly doc: Document = document) {
     const make = <K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string): HTMLElementTagNameMap[K] => {
       const n = doc.createElement(tag);
       if (cls) n.className = cls;
@@ -509,10 +662,8 @@ export class DocumentLayer {
       return n;
     };
     root.classList.add("doc-view");
-    root.setAttribute("aria-labelledby", "doc-name");
-    root.hidden = true;
-    const feature = make("span", "doc-feature");
-    feature.append(this.icon("go-to-file"), make("span", undefined, "Mở"));
+    // The region is named after the feature and the file ("Mở: notes.md").
+    root.setAttribute("aria-label", "Mở");
     this.name = make("h2", "doc-name");
     this.name.id = "doc-name";
     this.name.tabIndex = -1;
@@ -525,22 +676,20 @@ export class DocumentLayer {
     this.statusEl = make("span", "doc-status");
     this.statusEl.setAttribute("role", "status");
     this.statusEl.setAttribute("aria-live", "polite");
-    this.saveBtn = make("button", "btn primary doc-save");
+    this.saveBtn = make("button", "btn small primary doc-save");
     this.saveBtn.type = "button";
     this.saveBtn.append(this.icon("save"), make("span", undefined, "Lưu"));
     this.saveBtn.setAttribute("aria-keyshortcuts", "Control+S Meta+S");
     this.saveBtn.addEventListener("click", () => void c.save());
-    this.closeBtn = make("button", "icon-btn doc-close");
-    this.closeBtn.type = "button";
-    this.closeBtn.title = "Đóng tài liệu";
-    this.closeBtn.setAttribute("aria-label", "Đóng tài liệu");
-    this.closeBtn.append(this.icon("close"));
-    this.closeBtn.addEventListener("click", () => void c.leave("leave"));
     this.head = make("header", "doc-head");
-    this.head.append(feature, titles, this.statusEl, this.saveBtn, this.closeBtn);
+    this.head.append(titles, this.statusEl, this.saveBtn);
     this.banner = make("div", "doc-banner");
     this.notices = make("div", "doc-notices");
+    this.pages = make("div", "doc-pages");
+    this.placeholder = make("div", "doc-placeholder");
     this.body = make("div", "doc-body");
+    this.body.append(this.pages, this.placeholder);
+    if (code) this.body.append(code.frame);
     root.replaceChildren(this.head, this.banner, this.notices, this.body);
     root.addEventListener("keydown", (e) => {
       if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "s") {
@@ -559,25 +708,33 @@ export class DocumentLayer {
     return s;
   }
 
-  private draw(): void {
+  /** The name of the shown file gets the focus (a link was just opened). */
+  focusTitle(): void {
+    this.name.focus({ preventScroll: true });
+  }
+
+  /** The panel shows this pane (true) or another of its tabs (false): the viewer shown follows. */
+  setVisible(visible: boolean): void {
+    if (this.root.hidden === !visible) return;
+    this.root.hidden = !visible;
+    this.draw();
+  }
+
+  draw(): void {
     const c = this.c;
-    const visible = c.shown;
-    if (visible !== this.wasShown) {
-      this.root.hidden = !visible;
-      this.hooks.shown(visible);
-    }
     const info = c.document;
-    // The name and where the file is.
     if (info) {
       this.name.textContent = info.name;
       this.locationText.textContent = info.location;
       this.location.title = info.location;
       this.location.hidden = false;
     } else {
-      this.name.textContent = c.loading ? c.loading.label : "Không mở được tài liệu";
+      // The tab's own label (the link's words while it opens, or when it could not open): the banner says what went wrong.
+      this.name.textContent = c.tabs().find((t) => t.key === c.active)?.name ?? (c.loading ? c.loading.label : "");
       this.location.hidden = true;
       this.locationText.textContent = "";
     }
+    this.root.setAttribute("aria-label", this.name.textContent ? `Mở: ${this.name.textContent}` : "Mở");
     const status = c.status;
     this.statusEl.textContent = info ? STATUS_TEXT[status] : "";
     this.statusEl.className = `doc-status status-${status}`;
@@ -591,9 +748,6 @@ export class DocumentLayer {
     this.drawBanner();
     this.drawNotices();
     this.drawBody();
-    if (visible && !this.wasShown) this.name.focus({ preventScroll: true });
-    if (!visible && this.wasShown) this.hooks.restoreFocus();
-    this.wasShown = visible;
   }
 
   private drawBanner(): void {
@@ -615,9 +769,8 @@ export class DocumentLayer {
     };
     const title = !info ? "Không mở được tài liệu"
       : c.unsupported ? "Không hiển thị được tài liệu này"
-        : p.context === "open" ? "Không mở được tài liệu khác (tài liệu này vẫn giữ nguyên)"
-          : p.error.code === "reload-superseded" ? "Chưa tải lại: bạn đã sửa thêm trong lúc đọc file"
-            : p.context === "reload" ? "Không đọc lại được file"
+        : p.error.code === "reload-superseded" ? "Chưa tải lại: bạn đã sửa thêm trong lúc đọc file"
+          : p.context === "reload" ? "Không đọc lại được file"
             : p.error.code === "unsafe-to-save" ? "Chưa lưu: có phần không thể ghi an toàn"
               : p.error.code === "changed-on-disk" ? "File đã đổi trên đĩa"
                 : "Không lưu được";
@@ -664,7 +817,9 @@ export class DocumentLayer {
     const details = d.createElement("details");
     details.className = "doc-notice";
     const summary = d.createElement("summary");
-    summary.append(this.icon("info"), d.createTextNode(` ${list.length} phần được giữ nguyên: hiển thị như trong file, không sửa ở đây và được lưu lại y nguyên.`));
+    // One quiet line: what is kept, and a chevron that opens the list (each part, where it is).
+    summary.title = "Hiển thị như trong file, không sửa ở đây, lưu lại y nguyên";
+    summary.append(this.icon("lock"), d.createTextNode(`${list.length} phần giữ nguyên như trong file`), this.icon("chevron-down"));
     const ul = d.createElement("ul");
     for (const line of list) {
       const li = d.createElement("li");
@@ -677,36 +832,68 @@ export class DocumentLayer {
     this.notices.hidden = false;
   }
 
+  /**
+   * Every open file's viewer stays in the pane while its tab is open (its scroll, its caret, its undo), and only the shown
+   * tab's is visible; a viewer whose text is in the code frame shows its controls above the frame.
+   */
   private drawBody(): void {
     const c = this.c;
-    const v = c.viewer;
-    const id = c.document?.documentId ?? null;
-    if (v && (v !== this.shownViewer || id !== this.shownDoc)) {
-      this.body.replaceChildren(v.element);
-      this.shownViewer = v;
-      this.shownDoc = id;
-      return;
+    const live = new Set(c.viewers().map((x) => x.viewer));
+    for (const v of Array.from(this.mounted)) {
+      if (live.has(v)) continue;
+      this.mounted.delete(v);
+      v.element.remove();
+      if (this.shownViewer === v) this.shownViewer = null;
     }
-    if (v) return;
-    this.shownViewer = null;
-    this.shownDoc = null;
+    for (const v of live) {
+      if (this.mounted.has(v)) continue;
+      this.mounted.add(v);
+      v.element.hidden = true;
+      this.pages.append(v.element);
+    }
+    const visible = !this.root.hidden;
+    const active = visible ? c.viewer : null;
+    const inFrame = !!active?.inFrame?.();
+    // The frame first, so a viewer told it is shown can measure its box.
+    if (this.code) this.code.frame.hidden = !inFrame;
+    this.body.classList.toggle("in-frame", inFrame);
+    for (const v of this.mounted) v.element.hidden = v !== c.viewer;
+    // A viewer is told when its tab is shown or hidden, and again when its text moved into or out of the frame.
+    if (this.shownViewer !== active || this.shownInFrame !== inFrame) {
+      if (this.shownViewer !== active) this.shownViewer?.shown?.(false);
+      this.shownViewer = active;
+      this.shownInFrame = inFrame;
+      active?.shown?.(true);
+    }
+    this.pages.hidden = !c.viewer;
     const d = this.doc;
-    if (c.loading) {
+    if (!c.viewer && c.loading) {
       const box = d.createElement("div");
       box.className = "doc-loading";
       const spin = this.icon("loading");
       spin.classList.add("codicon-modifier-spin");
       box.append(spin, d.createTextNode(` Đang mở “${c.loading.label}”…`));
-      this.body.replaceChildren(box);
-    } else this.body.replaceChildren();
+      this.placeholder.replaceChildren(box);
+      this.placeholder.hidden = false;
+    } else {
+      this.placeholder.replaceChildren();
+      this.placeholder.hidden = true;
+    }
   }
 }
 
-/** The question asked before leaving a document with unsaved edits, by why it is left. */
-export function leaveQuestion(name: string, reason: LeaveReason): { title: string; message: string } {
-  const when = reason === "quit" ? "trước khi thoát AgentDuo" : reason === "window" ? "trước khi đóng cửa sổ" : "trước khi rời tài liệu";
+/** The question asked before closing documents with unsaved edits, by why they are closed. */
+export function leaveQuestion(names: string[], reason: LeaveReason): { title: string; message: string } {
+  const when = reason === "quit" ? "trước khi thoát AgentDuo" : reason === "window" ? "trước khi đóng cửa sổ" : "trước khi đóng";
+  if (names.length === 1) {
+    const name = names[0]!;
+    return {
+      title: `Lưu thay đổi của ${name}?`,
+      message: `${name} có thay đổi chưa lưu. Lưu chúng vào file ${when}, bỏ chúng, hoặc tiếp tục chỉnh sửa.`,
+    };
+  }
   return {
-    title: `Lưu thay đổi của ${name}?`,
-    message: `${name} có thay đổi chưa lưu. Lưu chúng vào file ${when}, bỏ chúng, hoặc tiếp tục chỉnh sửa.`,
+    title: `Lưu thay đổi của ${names.length} tài liệu?`,
+    message: `${names.join(", ")} có thay đổi chưa lưu. Lưu tất cả vào file ${when}, bỏ chúng, hoặc tiếp tục chỉnh sửa.`,
   };
 }

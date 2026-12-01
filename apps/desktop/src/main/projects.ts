@@ -6,7 +6,7 @@ import { homeFolder } from "@agentduo/engine/paths";
 import { CONVERSATIONS_PROJECT_ID } from "../shared/protocol.js";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { basename, join, resolve } from "node:path";
+import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { WorkspaceSession, type ConversationHandle } from "@agentduo/host/workspaceSession";
 import type { ChangeList, HostMessage, WebviewMessage } from "@agentduo/host/protocol";
 import type { NodeLookup } from "@agentduo/host/workerClient";
@@ -19,8 +19,9 @@ import { shownImages, type ViewState } from "@agentduo/host/viewState";
 import type { ArchivedConversation, ConversationItem, DesktopEvent, ProjectSummary, RunItem } from "../shared/protocol.js";
 import type { PreferencesStore } from "./preferences.js";
 import type { ResourceTokens } from "./resources.js";
-import { DocumentService } from "./documents.js";
-import { documentError, type DocumentOpened } from "../shared/documents.js";
+import { DocumentService, type BaseFile } from "./documents.js";
+import { readHeadBase } from "./git-base.js";
+import { documentError, type DocumentBaseText, type DocumentOpened } from "../shared/documents.js";
 
 /** What the host does for a session that needs the window: pick files, copy text. */
 export interface DesktopHost {
@@ -117,7 +118,10 @@ export class ProjectManager {
   readonly documents: DocumentService;
 
   constructor(private readonly o: ProjectManagerOptions) {
-    this.documents = o.documents ?? new DocumentService({ post: (e) => o.post(e), log: (l) => o.log(l) });
+    this.documents = o.documents ?? new DocumentService({
+      post: (e) => o.post(e), log: (l) => o.log(l),
+      bases: (kind, file) => (kind === "head" ? readHeadBase(file.real, { env: o.env(), maxBytes: file.maxBytes }) : this.runBase(file)),
+    });
     this.entry(homeFolder(o.env()), CONVERSATIONS_PROJECT_ID);
     this.activeProject = CONVERSATIONS_PROJECT_ID;
     for (const p of o.prefs.projects) this.entry(p.path);
@@ -498,6 +502,38 @@ export class ProjectManager {
     const state = p.session && p.session.conversations.includes(conversationId) ? p.session.conversation(conversationId).state : null;
     const workspace = state?.workspace ?? (p.id === CONVERSATIONS_PROJECT_ID ? null : p.path);
     return this.documents.open({ projectId, conversationId, view, linkId, workspace });
+  }
+
+  /**
+   * A changed file of a run, opened in the editor: named by the list main handed out and its index (never a path from
+   * the page), joined to the project's folder, which is the workspace the run's paths are relative to.
+   */
+  async openChange(projectId: string, conversationId: string, listId: string, index: number): Promise<DocumentOpened> {
+    const p = this.project(projectId);
+    const change = p.lists.get(listId)?.changes[index];
+    if (!change) return { ok: false, error: documentError("link-stale", "") };
+    return this.documents.openPath(join(p.path, ...change.path.split("/")), { projectId, conversationId });
+  }
+
+  /**
+   * A document's file at the start of its conversation's run, read by the project's worker from the run's base snapshot
+   * (agentduo's own repository too): the path is the session's, made relative to the project's folder.
+   */
+  private async runBase(file: BaseFile): Promise<DocumentBaseText> {
+    const p = this.projects.get(file.origin.projectId);
+    if (!p || p.id === CONVERSATIONS_PROJECT_ID) throw new Error("this conversation is not in a project, so it has no run");
+    let workspace: string;
+    try {
+      workspace = realpathSync.native(p.path);
+    } catch {
+      throw new Error("the project's folder is not there");
+    }
+    const rel = relative(workspace, file.real);
+    if (!rel || rel.startsWith("..") || isAbsolute(rel)) throw new Error("the file is outside the project's folder, which the run covers");
+    const r = await this.session(p.id).request({ type: "readRunBase", conversation: file.origin.conversationId, path: rel.split(sep).join("/") });
+    if (r.file.binary) throw new Error(`the file was not text when run ${r.runId} started`);
+    if (r.file.tooLarge || (r.file.text !== null && Buffer.byteLength(r.file.text) > file.maxBytes)) throw new Error(`the file was too large to compare when run ${r.runId} started`);
+    return { kind: "run", text: r.file.text ?? "", present: !r.file.missing, commit: r.base.slice(0, 12), runId: r.runId };
   }
 
   // ------------------------------------------------------------------ the list

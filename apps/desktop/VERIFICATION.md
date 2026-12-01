@@ -2,6 +2,38 @@
 
 This file lists only what was run, with its results. If an OS, a package type or CI is not listed below, it has not been verified yet.
 
+## 2026-11-30 · Mở: every text file, changed lines, the panel (macOS 27.2.1, Apple Silicon arm64, dev build)
+
+Working tree on `main`, not committed; Node 24.20.0, Electron 45.2.1 (its Node 24.22.1), monaco-editor 0.57.0.
+Design: section 10 of `docs/superpowers/specs/2026-11-18-desktop-open-markdown-design.md`.
+
+| Check | Result |
+|---|---|
+| Root `npm run typecheck` | pass |
+| Root `npm test` | 1783 pass, 4 skipped |
+| Desktop `npm run typecheck`, `npm run build` | pass |
+| Desktop `npm test` | 1067 pass (33 files) |
+| Electron E2E `test:e2e` | 108 pass (7 files), once in full; `open-code` (5) passed three runs in a row |
+
+`open-code` (new) drives the whole app (main, worker, fake CLIs) with a scratch git repository: an agent's links to
+`src/app.ts` and `src/util.py` open each in a tab of the right-hand panel while the chat stays usable; Monaco loads in
+its frame (`editor.html`, under its own page policy) with TypeScript and Python; one changed and one added line since
+HEAD are marked in the gutter (`+1 ~1`); typing moves the marks and only Save writes; "Đầu run" says why a conversation
+with no project has nothing there and HEAD's marks stay; after a commit, reading HEAD again leaves nothing marked;
+"Hiện dòng cũ" shows the old line in Monaco's inline diff and goes back; quitting with both tabs unsaved asks once
+("2 tài liệu"), and Keep editing keeps both texts. `open-markdown-qa` and `open-lifecycle` follow the panel: a late
+open answer fills its own tab (C9), only closing a tab asks (C11; another file, the conversation, the project and
+Settings keep the draft in its tab), and a link to a binary file stays inert (C18). Screenshots of the editor in both
+themes (changed lines blue, added green) and of the inline diff were looked at by hand.
+
+Fixed on the way: `open-lifecycle` and `open-markdown-qa` clicked a link as soon as it was drawn, before main had
+granted its id (a debounce), so now and then the click opened nothing; they now wait for an openable link. A
+window made narrow while it showed a file hid the panel; it now stays shown while it shows a file.
+
+Not verified: a packaged app (the frame and Monaco's worker from the archive), Windows and Linux, the run's side
+against a real pipeline run in the app (unit and worker tests: `projects.test.ts`), large files near the 5 MiB limit,
+and a real OS Vietnamese IME in the code editor.
+
 ## 2026-11-20 · Mở: view and edit Markdown (macOS 27.2.1, Apple Silicon arm64, dev build)
 
 Branch `feat/open-markdown`; Node 24.20.0, Electron 45.2.1. Design:

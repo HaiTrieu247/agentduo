@@ -2,12 +2,31 @@
    Design: docs/superpowers/specs/2026-11-12-desktop-ui-redesign.md (the Work rows of the catalogue). A status always
    has its word (A/M/D, ok/error/running, the task's state); the colour only adds to it. */
 
-/* ------------------------------------------------------------------ inspector */
-.inspector { width: var(--inspector-w); display: flex; flex-direction: column; min-height: 0; border-left: 1px solid var(--line-side); background: var(--bg-side); }
+/* ------------------------------------------------------------------ the panel: the run's tabs and the open files */
+.inspector { position: relative; width: var(--inspector-w); display: flex; flex-direction: column; min-height: 0; border-left: 1px solid var(--line-side); background: var(--bg-side); }
 body.narrow .inspector { position: fixed; right: 0; top: 0; bottom: 0; z-index: 20; box-shadow: var(--shadow); max-width: 92vw; }
 /* As high as the title bar beside it, and like it with no line under it: the tabs sit on the panel's own surface. */
 .inspector-head { display: flex; align-items: center; gap: var(--space-1); height: var(--topbar-h); padding: 0 var(--space-2); }
 .tabs { display: flex; gap: 2px; min-width: 0; overflow-x: auto; }
+/* One strip: the run's four tabs, then a tab per open file; it scrolls sideways when they do not fit. */
+.panel-tabs { flex: 1 1 auto; display: flex; align-items: center; gap: 2px; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.panel-tabs::-webkit-scrollbar { display: none; }
+.tab.file-tab { flex: none; display: inline-flex; align-items: center; gap: var(--space-1); max-width: 220px; padding: 0 2px 0 var(--space-2); font-size: var(--text-sm); }
+.tab:not(.file-tab) + .file-tab { margin-left: var(--space-2); }
+.file-tab .codicon { flex: none; font-size: var(--text-md); }
+.file-tab-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.file-tab-folder { flex: none; max-width: 80px; overflow: hidden; text-overflow: ellipsis; color: var(--fg-muted); font-size: var(--text-xs); }
+/* Unsaved: a dot beside the name (and "chưa lưu" to a screen reader). */
+.file-tab-dirty { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--warn-c); }
+.file-tab-close { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; padding: 0; border: 0; border-radius: var(--r-sm); background: none; color: var(--fg-muted); cursor: pointer; opacity: 0; }
+.file-tab:hover .file-tab-close, .file-tab.active .file-tab-close, .file-tab:focus-visible .file-tab-close, .file-tab-close:focus-visible { opacity: 1; }
+.file-tab-close:hover { color: var(--fg); background: var(--hover-bg); }
+/* The panel's left edge, over the line between it and the chat: dragged, it sets the panel's width. */
+.panel-edge { position: absolute; top: 0; bottom: 0; left: -3px; width: 6px; z-index: 6; cursor: col-resize; -webkit-app-region: no-drag; }
+.panel-edge::after { content: ""; position: absolute; top: 0; bottom: 0; left: 2px; width: 2px; background: transparent; transition: background-color var(--dur-fast) var(--ease); }
+.panel-edge:hover::after, .panel-edge:focus-visible::after, body.resizing .panel-edge:hover::after { background: var(--focus-c); }
+.panel-edge:focus-visible { outline: none; }
+@media (prefers-reduced-motion: reduce) { .panel-edge::after { transition: none; } }
 .tab {
   height: var(--control-md); padding: 0 var(--space-3); border: 0; border-radius: var(--r-md);
   background: none; color: var(--fg-muted); font: inherit; white-space: nowrap; cursor: pointer;
@@ -46,6 +65,11 @@ body.narrow .inspector { position: fixed; right: 0; top: 0; bottom: 0; z-index: 
   display: flex; align-items: center; gap: var(--space-2); width: 100%; min-height: var(--control-md); padding: 0 var(--space-2);
   border: 0; border-radius: var(--r-md); background: none; color: inherit; font: inherit; text-align: left; cursor: pointer;
 }
+.change-row { display: flex; align-items: center; gap: 2px; }
+.change-row > .change { flex: 1 1 auto; min-width: 0; }
+/* Open the file in a tab: there on hover and on focus. */
+.icon-btn.change-open { flex: none; opacity: 0; }
+.change-row:hover .change-open, .change-open:focus-visible { opacity: 1; }
 .change:hover { background: var(--hover-bg); }
 .change.active { background: var(--select-bg); }
 .change:focus-visible { outline: var(--focus-w) solid var(--focus-c); outline-offset: -2px; }

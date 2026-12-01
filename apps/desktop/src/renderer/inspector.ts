@@ -3,6 +3,7 @@
 // list named (so it keeps showing those after the run takes a newer one); Checks shows the run and its gates.
 import type { ViewState } from "@agentduo/host/viewState";
 import { markdownBody } from "@agentduo/webview/render";
+import { formatForPath } from "../shared/documents.js";
 import type { ArtifactName, ChangeFile, ChangeListView } from "../shared/protocol.js";
 import { button, call, el, errorText, icon } from "./bridge.js";
 import { diffStats, lineDiff } from "./diff.js";
@@ -27,7 +28,8 @@ function documentNode(text: string): Node[] {
 }
 
 export type InspectorTab = "plan" | "changes" | "checks" | "report";
-const TABS: Array<[InspectorTab, string]> = [["plan", "Plan"], ["changes", "Changes"], ["checks", "Checks"], ["report", "Report"]];
+/** The run's tabs, as the panel's strip shows them (renderer/panel.ts). */
+export const INSPECTOR_TABS: ReadonlyArray<readonly [InspectorTab, string]> = [["plan", "Plan"], ["changes", "Changes"], ["checks", "Checks"], ["report", "Report"]];
 
 export interface InspectorContext {
   projectId: string | null;
@@ -36,33 +38,28 @@ export interface InspectorContext {
   state: ViewState | null;
 }
 
+/** Opens a file the Changes tab lists, by the list's id and its place in it (main resolves it: never a path). */
+export type OpenChange = (change: { projectId: string; conversationId: string; listId: string; index: number; label: string }) => void;
+
+/** The run's tabs' content, in the right-hand panel (renderer/panel.ts draws the tabs). */
 export class Inspector {
-  private tab: InspectorTab = "plan";
-  private readonly tabs = el("div", { class: "tabs", attrs: { role: "tablist", "aria-label": "Inspector" } });
-  private readonly body = el("div", { class: "inspector-body", attrs: { role: "tabpanel" } });
+  private current: InspectorTab = "plan";
+  /** The shown tab's content. */
+  readonly element = el("div", { class: "inspector-body", attrs: { role: "tabpanel" } });
+  private readonly body = this.element;
   private list: ChangeListView | null = null;
   private openFile: number | null = null;
   private seq = 0;
 
-  constructor(private readonly root: HTMLElement, private readonly ctx: () => InspectorContext, private readonly onClose: () => void) {
-    const head = el("header", { class: "inspector-head" }, this.tabs, el("span", { class: "spacer" }),
-      button("", () => void this.refresh(), { class: "icon-btn", icon: "refresh", title: "Refresh" }),
-      button("", onClose, { class: "icon-btn", icon: "layout-sidebar-right-off", title: "Hide the panel" }));
-    root.replaceChildren(head, this.body);
-    this.drawTabs();
-  }
+  constructor(private readonly ctx: () => InspectorContext, private readonly openChange?: OpenChange) {}
 
-  private drawTabs(): void {
-    this.tabs.replaceChildren(...TABS.map(([id, label]) => {
-      const b = el("button", { class: `tab${id === this.tab ? " active" : ""}`, text: label, attrs: { type: "button", role: "tab", "aria-selected": String(id === this.tab) } });
-      b.addEventListener("click", () => this.show(id));
-      return b;
-    }));
+  /** The tab shown. */
+  get tab(): InspectorTab {
+    return this.current;
   }
 
   show(tab: InspectorTab, artifact?: ArtifactName): void {
-    this.tab = tab;
-    this.drawTabs();
+    this.current = tab;
     void this.refresh(artifact);
   }
 
@@ -84,7 +81,7 @@ export class Inspector {
     const stale = () => seq !== this.seq;
     try {
       let nodes: Node[];
-      switch (this.tab) {
+      switch (this.current) {
         case "plan":
           nodes = await this.artifacts(projectId, conversationId, ["plan"]);
           break;
@@ -132,7 +129,15 @@ export class Inspector {
         for (const x of files.querySelectorAll(".change")) x.classList.toggle("active", x === b);
         void this.file(projectId, list.listId, index, detail);
       });
-      files.append(el("li", {}, b));
+      const row = el("li", { class: "change-row" }, b);
+      // The file as it is now, in a tab of its own beside the run's tabs, with its changed lines marked (a deleted file is
+      // not there to open, and an image or another binary file is not text).
+      if (this.openChange && conversationId && c.status !== "D" && formatForPath(c.path)) {
+        const name = c.path.slice(c.path.lastIndexOf("/") + 1);
+        row.append(button("", () => this.openChange!({ projectId, conversationId, listId: list.listId, index, label: name }),
+          { class: "icon-btn change-open", icon: "go-to-file", title: `Open ${c.path}` }));
+      }
+      files.append(row);
     });
     if (!list.changes.length) files.append(el("li", { class: "muted", text: "No changes." }));
     const reload = button("Newest changes", () => {

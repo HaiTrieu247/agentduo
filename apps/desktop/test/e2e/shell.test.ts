@@ -208,7 +208,7 @@ describe("the shell", () => {
     for (const [w, h] of [[1360, 860], [720, 480]] as const) {
       await resize(w, h);
       expect(await noHorizontalScroll(), `no sideways scroll at ${w}×${h}`).toBe(true);
-      expect((await inWindow('.topbar button[title="Plan, changes and checks"]')).ok, `the inspector button at ${w}×${h}`).toBe(true);
+      expect((await inWindow('.topbar button[title="Plan, changes, checks and open files"]')).ok, `the inspector button at ${w}×${h}`).toBe(true);
       expect((await inWindow(".sidebar .nav-item.conversation .nav-main")).ok).toBe(true);
       expect((await inWindow(`${SHOWN} .composer-input`)).ok).toBe(true);
       // A row's title does not widen the sidebar.
@@ -224,7 +224,7 @@ describe("the shell", () => {
   it("opens and closes the inspector at both sizes without losing the composer, and the page stays whole", async () => {
     for (const [w, h] of [[1360, 860], [720, 480]] as const) {
       await resize(w, h);
-      const toggle = page.locator('.topbar button[title="Plan, changes and checks"]');
+      const toggle = page.locator('.topbar button[title="Plan, changes, checks and open files"]');
       // A wide window opens with the inspector beside the chat; a small one keeps it closed until asked.
       if (await page.locator(".inspector").isVisible()) {
         await toggle.click();
@@ -234,7 +234,7 @@ describe("the shell", () => {
       await page.locator(".inspector").waitFor({ state: "visible", timeout: 5000 });
       expect(await noHorizontalScroll(), `no sideways scroll with the inspector open at ${w}×${h}`).toBe(true);
       expect((await inWindow(".inspector")).ok, "the inspector is inside the window").toBe(true);
-      expect((await inWindow('.topbar button[title="Plan, changes and checks"]')).ok || w === 720, "the toggle can close it again").toBe(true);
+      expect((await inWindow('.topbar button[title="Plan, changes, checks and open files"]')).ok || w === 720, "the toggle can close it again").toBe(true);
       if (w === 1360) expect((await inWindow(`${SHOWN} .composer-input`)).ok, "the composer is still there beside the inspector").toBe(true);
       await toggle.click({ force: true });
       await expect.poll(() => page.locator(".inspector").isVisible(), { timeout: 5000 }).toBe(false);

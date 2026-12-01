@@ -21,13 +21,18 @@ const CHAT = ".chat-mount:not([hidden])";
 const SAVE = /^(Lưu|Save)$/i;
 const DISCARD = /^(Bỏ thay đổi|Discard|Discard changes)$/i;
 const KEEP = /^(Tiếp tục chỉnh sửa|Keep editing|Continue editing)$/i;
-const CLOSE = /^(Đóng|Đóng tài liệu|Close|Close document)$/i;
+// A file's tab has its own close button, named after the file.
+const CLOSE = /^(Đóng|Close) /i;
 const DIRTY = /chưa lưu|unsaved/i;
 const SAVED = /đã lưu|saved/i;
 const modal = () => page.locator('[role="alertdialog"]:visible');
 const saveButton = () => page.getByRole("button", { name: SAVE, exact: true });
 // User-facing formatted content, never a Markdown textarea. No dependency on T4's private component names.
 const editable = () => page.locator(':is([contenteditable="true"],[contenteditable="plaintext-only"]):visible');
+// A link the chat lets open: main has given it an id (granted a moment after the message is drawn).
+const openable = (label: string) => page.locator(`${CHAT} .md-link-open`).filter({ hasText: label });
+const pane = () => page.getByRole("region", { name: /^Mở/ });
+const selectedTab = () => page.getByRole("tab", { selected: true });
 
 let buildDir: ReturnType<typeof tempDir>;
 let scratch: ReturnType<typeof tempDir>;
@@ -57,11 +62,10 @@ const requests = () => control((qa) => qa.requests);
 const saves = async () => (await requests()).filter((r) => r.method === "document.save");
 const dirtyIds = () => control((qa) => qa.dirtyIds());
 
-async function openLink(label = "QA primary", throughCoveredChat = false): Promise<void> {
-  const link = page.locator(`${CHAT} .md-link`).filter({ hasText: label });
-  if (throughCoveredChat) await link.dispatchEvent("click");
-  else await link.click();
+async function openLink(label = "QA primary"): Promise<void> {
+  await openable(label).click();
   await saveButton().waitFor({ timeout: 2000 });
+  await expect.poll(() => pane().getAttribute("aria-busy"), { timeout: 2000 }).toBe("false");
   await expect.poll(() => editable().count(), { timeout: 2000 }).toBeGreaterThan(0);
 }
 
@@ -97,8 +101,9 @@ async function saved(): Promise<void> {
   await expect.poll(dirtyIds, { timeout: 3000 }).toEqual([]);
   expect(await page.locator("body").innerText()).toMatch(SAVED);
 }
+/** Closes the file shown, by its tab's close button. */
 async function closeDocument(): Promise<void> {
-  await page.getByRole("button", { name: CLOSE, exact: true }).click();
+  await selectedTab().getByRole("button", { name: CLOSE }).click();
 }
 async function seeError(pattern: RegExp): Promise<void> {
   await expect.poll(() => page.locator("body").innerText(), { timeout: 2000 }).toMatch(pattern);
@@ -172,7 +177,7 @@ beforeEach(async ({ onTestFailed }) => {
   page = await app.firstWindow();
   page.setDefaultTimeout(3000);
   page.on("dialog", (d) => { nativeDialogs.push(d.message()); void d.dismiss(); });
-  await page.locator(`${CHAT} .md-link`).filter({ hasText: "QA primary" }).waitFor();
+  await openable("QA primary").waitFor();
 });
 afterEach(async () => {
   if (app) {
@@ -188,7 +193,12 @@ afterAll(() => buildDir?.cleanup());
 describe("T4 QA — PM link → formatted editing → explicit save (AC1–AC5)", () => {
   it("C1 opens the exact external worktree file by mouse, identifies Mở/name/location, and never saves on opening", async () => {
     await openLink();
-    expect(await page.locator("body").innerText()).toMatch(/Mở/);
+    expect(await page.getByRole("region", { name: "Mở: notes (Việt).md", exact: true }).count()).toBe(1);
+    expect(await selectedTab().innerText()).toContain("notes (Việt).md");
+    // The file opens in the panel beside the chat: the conversation stays where it is, and can still be used.
+    expect(await page.locator(`${CHAT} .composer-input`).isVisible()).toBe(true);
+    const box = (await openable("QA primary").boundingBox())!;
+    expect(await page.evaluate(({ x, y }) => !!document.elementFromPoint(x, y)?.closest(".md-link-open"), { x: box.x + box.width / 2, y: box.y + box.height / 2 })).toBe(true);
     expect(await page.getByText("notes (Việt).md", { exact: true }).count()).toBeGreaterThan(0);
     const locationShown = await page.getByText(target, { exact: false }).count();
     const locationInTitle = await page.locator("[title]").evaluateAll((els, path) => els.some((e) => e.getAttribute("title")?.includes(path)), target);
@@ -275,7 +285,7 @@ describe("T4 QA — PM link → formatted editing → explicit save (AC1–AC5)"
 describe("T4 QA — errors, delayed responses and retained drafts (AC3, AC4, AC7)", () => {
   it.each(["missing", "unreadable"])("C6 clearly reports an %s open without substituting a same-name file", async (kind) => {
     if (kind === "unreadable") await control((qa) => qa.fault("unreadable"));
-    await page.locator(`${CHAT} .md-link`).filter({ hasText: kind === "missing" ? "QA missing" : "QA primary" }).click();
+    await openable(kind === "missing" ? "QA missing" : "QA primary").click();
     await seeError(kind === "missing" ? /not found|not exist|không tồn tại/i : /read|đọc/i);
     expect(await saves()).toEqual([]);
     expect(readFileSync(decoy, "utf8")).toContain("WORKSPACE DECOY");
@@ -316,21 +326,24 @@ describe("T4 QA — errors, delayed responses and retained drafts (AC3, AC4, AC7
     expect(sent[1].revision).not.toBe(sent[0].revision);
   });
 
-  it("C9 a late open response cannot replace edits in a newer document", async () => {
+  it("C9 a late open response fills its own tab and never replaces edits in the one shown", async () => {
     await control((qa) => qa.hold("open", true));
-    await page.locator(`${CHAT} .md-link`).filter({ hasText: "QA primary" }).click();
+    await openable("QA primary").click();
     await expect.poll(() => control((qa) => qa.waiting("open"))).toBe(true);
     // Stop holding future opens, but retain the already pending result until explicitly released.
     await control((qa) => qa.hold("open", false));
-    await openLink("QA second", true);
+    await openLink("QA second");
     await replaceVisible("Second body.", "Second draft retained.");
     await control((qa) => qa.release("open"));
-    // Wait for the stale result's session cleanup, rather than guessing how many animation frames IPC will take.
-    await expect.poll(() => control((qa) => qa.sessions().length)).toBe(1);
+    // The late answer opens its own tab, behind the one being edited (two sessions, one per file).
+    await expect.poll(() => control((qa) => qa.sessions().length)).toBe(2);
+    expect(await selectedTab().innerText()).toContain("second.md");
     expect(await editable().allTextContents()).toEqual(expect.arrayContaining([expect.stringContaining("Second draft retained.")]));
     await saved();
     expect(readFileSync(join(workspace, "second.md"), "utf8")).toContain("Second draft retained.");
     expect(readFileSync(target, "utf8")).toBe(source);
+    await page.getByRole("tab", { name: /notes \(Việt\)\.md/ }).click();
+    await expect.poll(() => page.locator("h1,h2,h3,h4,h5,h6").filter({ hasText: "Heading original" }).count()).toBeGreaterThan(0);
   });
 
   it("C10 refuses a changed-on-disk save, keeps the local draft and never silently overwrites", async () => {
@@ -351,45 +364,61 @@ describe("T4 QA — shared unsaved-changes decision (AC6, AC7)", () => {
   const leave = async (route: string) => {
     switch (route) {
       case "close": return closeDocument();
-      // Exercise the existing rendered link's handler even if a document layer covers the chat. The initial open
-      // tests above require a real user click; this guard test makes no extra requirement about the panel's layout.
-      case "another document": return page.locator(".chat-mount .md-link").filter({ hasText: "QA second" }).dispatchEvent("click");
+      case "another document": return openable("QA second").click();
       case "conversation": return page.locator(".sidebar .nav-item.conversation").filter({ hasText: "Other conversation" }).locator(".nav-main").click();
       case "project": return page.getByRole("button", { name: "Other project", exact: true }).click();
       case "settings": return page.locator(".side-foot button", { hasText: "Settings" }).click();
       default: throw new Error(route);
     }
   };
-  for (const route of ["close", "another document", "conversation", "project", "settings"]) {
-    for (const choice of ["keep", "discard", "save"]) {
-      it(`C11 ${route}: ${choice} settles the same three-choice dialog`, async () => {
-        await openLink();
-        await replaceVisible("Paragraph original.", "Unsaved choice draft.");
-        await leave(route);
-        const dialog = modal();
-        await dialog.waitFor();
-        for (const name of [SAVE, DISCARD, KEEP]) expect(await dialog.getByRole("button", { name, exact: true }).count()).toBe(1);
-        await dialog.getByRole("button", { name: choice === "keep" ? KEEP : choice === "discard" ? DISCARD : SAVE, exact: true }).click();
-        await dialog.waitFor({ state: "hidden" });
-        if (choice === "keep") {
-          expect(await dirtyIds()).not.toEqual([]);
-          expect(await editable().allTextContents()).toEqual(expect.arrayContaining([expect.stringContaining("Unsaved choice draft.")]));
-          expect(readFileSync(target, "utf8")).toBe(source);
-          expect(await saves()).toEqual([]);
-          if (route === "project") expect((await requests()).some((r) => r.method === "project.select")).toBe(false);
-          if (route === "conversation") expect((await requests()).some((r) => r.method === "conversation.open" && r.conversationId.includes("other-qa"))).toBe(false);
-        } else {
-          await expect.poll(dirtyIds).toEqual([]);
-          expect(readFileSync(target, "utf8")).toBe(choice === "save" ? source.replace("Paragraph original.", "Unsaved choice draft.") : source);
-          if (choice === "discard") expect(await saves()).toEqual([]);
-          if (route === "another document") await page.getByText("Second document", { exact: true }).waitFor();
-          else if (route === "settings") await page.locator(".overlay.settings").waitFor();
-          else if (route === "close") await expect.poll(() => editable().count()).toBe(0);
-          else await expect.poll(async () => (await requests()).some((r) => route === "project" ? r.method === "project.select" : r.method === "conversation.open" && r.conversationId.includes("other-qa"))).toBe(true);
-        }
-        expect(nativeDialogs).toEqual([]);
-      });
-    }
+  // Only closing the file's tab (and quitting or closing the window, C13) leaves the file. Another file opens in a tab of
+  // its own, and the panel stays when the conversation, the project or Settings is shown: nothing asks, the draft stays.
+  for (const route of ["another document", "conversation", "project", "settings"]) {
+    it(`C11 ${route}: the draft stays in its tab, and nothing asks`, async () => {
+      await openLink();
+      await replaceVisible("Paragraph original.", "Unsaved choice draft.");
+      await leave(route);
+      if (route === "another document") await page.getByText("Second document", { exact: true }).waitFor();
+      else if (route === "settings") await page.locator(".overlay.settings").waitFor();
+      else await expect.poll(async () => (await requests()).some((r) => route === "project" ? r.method === "project.select" : r.method === "conversation.open" && r.conversationId.includes("other-qa"))).toBe(true);
+      expect(await modal().count()).toBe(0);
+      expect(await dirtyIds()).not.toEqual([]);
+      expect(await saves()).toEqual([]);
+      expect(readFileSync(target, "utf8")).toBe(source);
+      const tab = page.getByRole("tab", { name: /notes \(Việt\)\.md/ });
+      expect(await tab.innerText()).toContain("notes (Việt).md");
+      if (route !== "settings") {
+        await tab.click();
+        expect(await editable().allTextContents()).toEqual(expect.arrayContaining([expect.stringContaining("Unsaved choice draft.")]));
+      }
+      expect(nativeDialogs).toEqual([]);
+    });
+  }
+  for (const choice of ["keep", "discard", "save"]) {
+    it(`C11 close: ${choice} settles the same three-choice dialog`, async () => {
+      await openLink();
+      await replaceVisible("Paragraph original.", "Unsaved choice draft.");
+      await leave("close");
+      const dialog = modal();
+      await dialog.waitFor();
+      for (const name of [SAVE, DISCARD, KEEP]) expect(await dialog.getByRole("button", { name, exact: true }).count()).toBe(1);
+      await dialog.getByRole("button", { name: choice === "keep" ? KEEP : choice === "discard" ? DISCARD : SAVE, exact: true }).click();
+      await dialog.waitFor({ state: "hidden" });
+      if (choice === "keep") {
+        expect(await dirtyIds()).not.toEqual([]);
+        expect(await editable().allTextContents()).toEqual(expect.arrayContaining([expect.stringContaining("Unsaved choice draft.")]));
+        expect(readFileSync(target, "utf8")).toBe(source);
+        expect(await saves()).toEqual([]);
+      } else {
+        await expect.poll(dirtyIds).toEqual([]);
+        expect(readFileSync(target, "utf8")).toBe(choice === "save" ? source.replace("Paragraph original.", "Unsaved choice draft.") : source);
+        if (choice === "discard") expect(await saves()).toEqual([]);
+        // The tab is gone with its editor.
+        await expect.poll(() => editable().count()).toBe(0);
+        expect(await page.getByRole("tab", { name: /notes \(Việt\)\.md/ }).count()).toBe(0);
+      }
+      expect(nativeDialogs).toEqual([]);
+    });
   }
 
   it("C12 Save on leaving fails: the original document, draft and dirty state remain visible", async () => {
@@ -435,7 +464,7 @@ describe("T4 QA — accessibility, paste, themes, DOM safety and legacy host", (
   });
 
   it("C14 opens by keyboard and traps all three dialog choices; Escape keeps edits and restores usable focus", async () => {
-    const link = page.locator(`${CHAT} .md-link`).filter({ hasText: "QA primary" });
+    const link = openable("QA primary");
     await link.focus();
     await link.press("Enter");
     await saveButton().waitFor();
@@ -513,7 +542,7 @@ describe("T4 QA — accessibility, paste, themes, DOM safety and legacy host", (
       (globalThis as typeof globalThis & { openMarkdownQa: OpenMarkdownQa }).openMarkdownQa.post({ type: "theme", dark: mode === "dark" });
     }, theme);
     await expect.poll(() => page.evaluate(() => window.innerWidth)).toBe(720);
-    for (const control of [saveButton(), page.getByRole("button", { name: CLOSE, exact: true })]) {
+    for (const control of [saveButton(), selectedTab().getByRole("button", { name: CLOSE })]) {
       const box = await control.boundingBox();
       expect(box).not.toBeNull();
       expect(box!.x).toBeGreaterThanOrEqual(0);
@@ -532,7 +561,9 @@ describe("T4 QA — accessibility, paste, themes, DOM safety and legacy host", (
     const network: string[] = [];
     page.on("request", (request) => { if (/example\.test/.test(request.url()) || request.url() === localImage) network.push(request.url()); });
     await openLink();
-    expect(await page.locator("script[src*='example.test'],iframe,object,embed,img[src*='example.test']").count()).toBe(0);
+    // The code editor's frame is the app's own page (editor.html), never one the document names.
+    expect(await page.locator("script[src*='example.test'],iframe:not([title='Trình soạn mã']),object,embed,img[src*='example.test']").count()).toBe(0);
+    expect(await page.locator("iframe").evaluateAll((frames) => frames.every((f) => !f.getAttribute("src") || f.getAttribute("src") === "editor.html"))).toBe(true);
     const evil = page.getByRole("link", { name: "evil", exact: true });
     if (await evil.count()) await evil.click();
     expect(network).toEqual([]);

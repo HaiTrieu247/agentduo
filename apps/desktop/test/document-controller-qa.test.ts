@@ -62,8 +62,8 @@ function setup(choice: LeaveChoice = "keep") {
   return { controller, requests, drafts, reads, saves, reloadWith: (value: Promise<DocumentOpened>) => { reload = value; } };
 }
 
-describe("T4 independent QA — late reads cannot undo a completed leave (AC6, AC7)", () => {
-  it.each(["clean", "dirty-discard", "dirty-save"])("does not reopen a document after %s navigation completed", async (mode) => {
+describe("T4 independent QA — late reads cannot undo a completed close (AC6, AC7)", () => {
+  it.each(["clean", "dirty-discard", "dirty-save"])("does not show a document whose tab was closed while it opened (%s first tab)", async (mode) => {
     const h = setup(mode === "dirty-save" ? "save" : "discard");
     await h.controller.openLink(link(1));
     const draft = h.drafts[0]!;
@@ -72,15 +72,18 @@ describe("T4 independent QA — late reads cannot undo a completed leave (AC6, A
     h.reads.set("k2", read.promise);
     const opening = h.controller.openLink(link(2));
     expect(h.requests.at(-1)).toMatchObject({ method: "document.open", linkId: "k2" });
-    // This is what main.ts awaits before switching project/conversation or covering the document with Settings.
+    // The new tab says it is opening; the user closes it before main answers.
+    expect(h.controller.loading).toEqual({ label: "document 2" });
     expect(await h.controller.leave("leave")).toBe(true);
-    expect(h.controller.document).toBeNull();
+    expect(h.controller.document?.documentId, "the first tab is shown again, as it was").toBe("d1");
     read.resolve(opened(info("d2")));
     await opening;
-    expect(h.controller.document, "a response from before leaving must not show a document in the new context").toBeNull();
-    expect(h.controller.shown).toBe(false);
+    expect(h.controller.tabs().map((t) => t.name), "a response for a closed tab must not show a document").toEqual(["d1.md"]);
     expect(h.requests).toContainEqual({ method: "document.close", documentId: "d2" });
-    expect(draft.destroyed).toBe(true);
+    // The first file keeps its edits, untouched by what happened to the other tab.
+    expect(draft.destroyed).toBe(false);
+    expect(h.controller.dirty()).toBe(mode !== "clean");
+    expect(draft.value).toBe(mode === "clean" ? "# d1\n" : "# User's pending edit\n");
   });
 
   it("keeps the winner's text when an earlier open answers after a newer document is edited", async () => {
@@ -93,11 +96,13 @@ describe("T4 independent QA — late reads cannot undo a completed leave (AC6, A
     winner.type("# New document draft\n");
     read.resolve(opened(info("d1")));
     await earlier;
+    // The latest click is the tab shown; the earlier answer fills its own tab, where it was, and is not shown.
     expect(h.controller.document?.documentId).toBe("d2");
     expect(h.controller.viewer).toBe(winner);
     expect(winner.value).toBe("# New document draft\n");
     expect(h.controller.dirty()).toBe(true);
-    expect(h.requests).toContainEqual({ method: "document.close", documentId: "d1" });
+    expect(h.controller.tabs().map((t) => [t.name, t.dirty])).toEqual([["d1.md", false], ["d2.md", true]]);
+    expect(h.requests.some((r) => r.method === "document.close")).toBe(false);
   });
 
   it("deduplicated reopening of the same file retains the actual unsaved draft", async () => {

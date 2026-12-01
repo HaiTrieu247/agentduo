@@ -2,6 +2,8 @@
 
 Status: implemented (desktop). Built by an agentduo team run (T1–T4: the contract, the Markdown model, the file service, the page), finished by hand (T5: quit, window close and restart into an update). Code: `apps/desktop/src/shared/documents.ts` (types, link rules, the table of link ids, the Markdown model's API), `apps/desktop/src/shared/protocol.ts` (requests, results, events, validation), `shared/markdown-document.ts`, `main/documents.ts`, `main/document-lifecycle.ts`, `renderer/documents.ts`, `renderer/markdown-editor.ts`. Tests: `apps/desktop/test/document-*.test.ts`, `documents*.test.ts`, `markdown-*.test.ts`, and the Electron suites `test/e2e/open-markdown-qa.test.ts`, `open-markdown-editor.test.ts` (the page against the real file service) and `open-lifecycle.test.ts` (the whole app: quit and window close). What was run: `apps/desktop/VERIFICATION.md`.
 
+Amended 2026-11-30 by section 10: every text file of a codebase opens (in a code editor, Monaco), with the lines that differ from Git HEAD or from the start of the conversation's run marked, and a file opens in a tab of the right-hand panel beside the chat instead of over it. Where sections 1 to 9 say otherwise, section 10 holds.
+
 Brief: a user clicks a link to a `.md` file in a message of the chat (the PM's, an agent's), sees it as formatted Markdown in the app, edits it in place, and saves it on purpose into the file the link points to. The feature is called "Mở". Desktop only; other file types come later without redesigning the click on a link.
 
 Out of scope: VS Code and the CLI; types other than `.md`; autosave, collaboration, history; creating a file or "save as".
@@ -114,7 +116,7 @@ Because the page can only produce `text` by `serialize()`, and the page's save i
 
 ## 8. Closing with unsaved changes (AC6)
 
-Inside the page (switching conversation, opening another document, closing the document's view): the page asks the user itself with `confirmDialog` (never the browser's `confirm()`), with three choices: **Save**, **Discard**, **Keep editing**. Save with a failure keeps the document open and shows the error. This needs no protocol.
+Inside the page (closing a file's tab; before section 10, also switching conversation and opening another document): the page asks the user itself with `confirmDialog` (never the browser's `confirm()`), with three choices: **Save**, **Discard**, **Keep editing**. Save with a failure keeps the document open and shows the error. This needs no protocol.
 
 When main must close something (quit, closing the window): the page cannot be assumed to have answered, so main asks:
 
@@ -134,7 +136,60 @@ In main this is `DocumentCloseGuard` (`main/document-lifecycle.ts`, no Electron;
 ## 9. Decisions and what the techlead should know
 
 - Chosen: ids granted by main for links, instead of the renderer sending `(item, ordinal)` for main to resolve, so a request names only something main handed out and it can be revoked. The table lives in `shared` (pure) so main (T3) uses it as is and it is tested here.
-- A link is clickable only if its extension is a registered format, so unsupported links look as before; the alternative (all file links clickable, error on click) was refused because it would change how every `.ts` link in an answer behaves.
+- A link is clickable only if its extension is a registered format, so unsupported links look as before; the alternative (all file links clickable, error on click) was refused because it would change how every `.ts` link in an answer behaves. (Section 10 makes every text file a registered format; a link to a file that is never text, by its extension, still looks as before.)
 - A document session outlives link ids and conversation switches, so edits are never lost when a view is attached again.
 - `ipc.ts` must add a case for each `document.*` method (the dispatcher's switch is exhaustive); that is T3's. `document-protocol.test.ts` already covers the refusal paths through the `Dispatcher`.
 - Not decided here: how the editor turns an edited block into Markdown (T2/T4), the revision's digest (T3; any content digest as hex of 16 to 64 characters), the exact dialog texts (T4).
+
+## 10. Every file of a codebase, its changed lines, and the panel (2026-11-30)
+
+Asked for: any file a codebase has (every programming language, any text) opens and edits as Markdown does; the lines added, changed and deleted are shown; and a file opens in the right-hand sidebar, the conversation staying in the middle. Decided with the user: compared with Git HEAD by default and with the start of the conversation's run at a switch; Monaco, as the Claude app does; one tab per file.
+
+### Formats
+
+`DOCUMENT_FORMATS` (`shared/documents.ts`) has two entries: `markdown` (`.md`, `.markdown`, 2 MiB) and `code`, the `fallback` (5 MiB): every file no other format names by its extension opens as text, a file with no extension and a dotfile too. Its bytes must be UTF-8 (`decodeUtf8Strict`): anything else is refused as `not-text` when it is opened. `BINARY_EXTENSIONS` (images, archives, binaries, media, fonts, office files) are never text: `formatForPath` gives them no format, so a link to one gets no id and stays as the chat drew it (C18), and the run's Changes offers no Open for one. A format may still claim one of those extensions by name. Main's `code` codec keeps the bytes as they are (a byte order mark, CRLF): only the edit the user makes changes the file.
+
+### Opening a changed file from the run's Changes
+
+`document.openChange { projectId, conversationId, listId, index }` opens a file of a change list main gave (`changes.list`): main takes the path from its own list (`ProjectManager.openChange`), never from the request, and opens it with the same checks and the same session as a link would (`DocumentService.openPath`). A deleted file is not there to open (`not-found`); an index the list does not have is `link-stale`. Each Changes row (`renderer/inspector.ts`) has an Open button (go-to-file) beside the row that shows its diff.
+
+### What a file is compared with
+
+`document.base { documentId, base: "head" | "run" }` returns `{ ok: true, base: { kind, text, present, commit, runId? } }` or `base-unavailable` with the reason in the user's words. Main reads it from the session's resolved path, never from a request:
+
+- **Git HEAD** (`main/git-base.ts`, `readHeadBase`): the file in the last commit of the repository that holds it, found from the file's own folder (so a team worktree's or a file outside every project works). Read-only commands only (`rev-parse`, `ls-tree`, `check-ignore`, `cat-file`), no optional locks, literal pathspecs, and git's own variables dropped from the environment. A file git does not track yet was not there (`present: false`: every line is new). No repository, no commit, an ignored file, a submodule, a binary or a too large one: nothing to compare with, and why.
+- **Start of the run** (`ProjectManager.runBase`, the host's `readRunBase`, protocol 17): the file as it was in the snapshot the conversation's run started from (`state.git`, native or agentduo's own repository), for a file inside the project's folder. A conversation with no project, or with no run, has nothing here, and says so.
+
+The page asks for Git HEAD first and, when it has nothing, the run's start (`choose(…, auto)`); the switch "So với: Git HEAD | Đầu run" asks for the other, and a side the user asks for that has nothing says why in the toolbar. "Đọc lại bản để so" reads the chosen side again (a commit, a run that moved on).
+
+### The marks
+
+`lineMarks(base, text)` (`renderer/code-marks.ts`, pure) computes, with the app's line diff (`diff.ts`), what VS Code's gutter shows: added lines, modified lines, and a deletion as a notch above or below the line it went from. The code editor draws them in the gutter (`linesDecorationsClassName`) and on the scrollbar's lane (the overview ruler), green `--ok-c`, blue `--mod-c`, red `--err-c` (the tokens of both themes, measured at 3:1 or more on the page), recomputes them 250 ms after the last keystroke, and counts them in the toolbar (`+a ~m −d`, or "Không đổi"). "Hiện dòng cũ" shows Monaco's inline diff of the same text model against the chosen side (`renderSideBySide: false`): the old lines under the new ones, as the Claude app shows them; the editor comes back when it is turned off.
+
+### The code editor (Monaco, in a frame of its own)
+
+`monaco-editor` (0.57, a devDependency of the desktop, bundled: no new runtime dependency) runs in `editor.html`, a page of the app's origin (`agentduo://app/editor.html`) in an `<iframe>` of the chat's page (`renderer/code-host.ts`):
+
+- Monaco writes styles (style attributes and `<style>` elements) and starts a web worker. The chat's page keeps its policy (`style-src 'self'`), and only adds `frame-src agentduo://app/editor.html`; the frame's page has its own (`EDITOR_CONTENT_SECURITY_POLICY`, `main/resources.ts`: `style-src 'self' 'unsafe-inline'`, `worker-src 'self'`, `frame-ancestors 'self'`, `connect-src 'none'`), set as a header per page (`pagePolicy`) and in its `<meta>`.
+- The build (`scripts/build.mjs`) makes `monaco.js` (the editor, its languages and contributions; Monaco's own codicon stylesheet left out: the app's codicon font has the same code points) and `editor.worker.js`, checks that neither imports Node, and ships Monaco's licence (`monaco-LICENSE.txt`).
+- The frame has no bridge to main (the preload runs in the top frame only, and `trustedSender` accepts the top frame only). The page drives it through the frame's `agentduoMonaco`: a file's text goes in as a model's value, never as HTML. It is loaded the first time a file needs it, so the window starts as before; one frame serves every open file, each file a box of its own in it.
+- An editor is created when the frame has a size on the screen (Monaco measures its font then); its theme is made from the app's tokens and follows the app's theme and text size.
+- What is written is the text as it was read: `getValue(undefined, true)` keeps a byte order mark; a file whose line endings are mixed opens to read only (Monaco would make them one kind), and says why; a file main opened read-only stays so. Whether a file is edited follows Monaco's alternative version id (an undo back to the start is not an edit). ⌘S / Ctrl+S saves from inside the frame too.
+
+A Markdown file has a switch, "Xem | Mã nguồn" (`renderer/markdown-modes.ts`): the formatted editor of section 7, or its text in the code editor, marked. The text goes with the switch both ways; the formatted editor refuses to hand over a text it cannot write without loss (its refusals), and says why under the switch.
+
+### The panel and its tabs
+
+The right-hand panel (`renderer/panel.ts`, `.inspector`) is one strip of tabs: the run's (Plan, Changes, Checks, Report) and then one per open file, and below it the tab shown. A link clicked in the chat, or Open on a change, opens its file in a tab (or shows its tab, when it is open already: one session per file, by `documentId`) and shows the panel; the chat stays where it is, and the region is named "Mở: <file>". The panel's left edge sets its width (`prefs.panelWidth`, within `PANEL_WIDTHS` and the room the window leaves the chat). In a narrow window the panel floats over the chat, and while it shows a file it stays shown (until the user hides it).
+
+`DocumentController` (`renderer/documents.ts`) holds the tabs: each loading, failed (the error in its tab, with "Thử lại" when trying again can help) or open. A click shows its tab at once; an answer that comes late fills its own tab and never another's. A tab's label is the file's name, and its folder too when two open files have the same name; a dot says it is unsaved; its close button, a middle click, or Delete on the focused tab close it.
+
+Unsaved changes (amending section 8): closing a tab asks the three choices for that file. Switching the conversation or the project, opening Settings, or opening another file no longer asks: the files stay open in their tabs, their edits with them. Removing a project from the list closes its files (one question for every unsaved one). Quitting and closing the window ask once for every unsaved file ("Lưu thay đổi của N tài liệu?"); Save saves each, and a save that fails keeps that file open and the app with it.
+
+### Tests
+
+`code-marks.test.ts` (marks, languages, colours, line endings), `panel.test.ts` (widths, tab labels), `document-view.test.ts` and `document-controller-qa.test.ts` (the tabs), `git-base.test.ts`, `documents.test.ts` and `projects.test.ts` (formats, bases, opening a change), `resources.test.ts` (the two page policies), and the Electron suite `test/e2e/open-code.test.ts`: a source file from an agent's link opens in a tab beside the chat, in Monaco, with HEAD's marks; typing moves them and only Save writes; the run's side says why it has nothing; HEAD read again; the old lines shown and hidden; quitting with two unsaved tabs asks once. `open-markdown-qa.test.ts` and `open-lifecycle.test.ts` follow the panel (C9: a late answer fills its own tab; C11: only closing a tab asks).
+
+### Out of scope
+
+A side-by-side diff; comparing with any commit but HEAD; creating, renaming or deleting a file ("save as"); reloading a file changed on disk while it is open (a save still refuses `changed-on-disk`, section 6); VS Code and the CLI.

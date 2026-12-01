@@ -93,10 +93,10 @@ describe("the desktop package", () => {
     expect(lock.packages[""].version).toBe(rootPkg.version);
   });
 
-  it("is private, with no runtime dependencies, and the build tools it was allowed (electron-updater is bundled into main)", () => {
+  it("is private, with no runtime dependencies, and the build tools it was allowed (electron-updater is bundled into main, monaco-editor into the code editor's page)", () => {
     expect(pkg.private).toBe(true);
     expect(pkg.dependencies).toBeUndefined();
-    expect(Object.keys(pkg.devDependencies).sort()).toEqual(["@electron/fuses", "electron", "electron-builder", "electron-updater", "playwright"]);
+    expect(Object.keys(pkg.devDependencies).sort()).toEqual(["@electron/fuses", "electron", "electron-builder", "electron-updater", "monaco-editor", "playwright"]);
   });
 
   it("leaves agentduo's five runtime dependencies as they are", () => {

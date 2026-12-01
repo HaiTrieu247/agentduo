@@ -4,7 +4,7 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, Notification, protocol, shell, type MenuItemConstructorOptions } from "electron";
 import { AppImageUpdater, autoUpdater, type AppUpdater } from "electron-updater";
 import { readFileSync, rmSync, mkdirSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { setPackageRoot } from "@agentduo/engine/paths";
 import { EVENT_CHANNEL, INVOKE_CHANNEL, LINKS, type AppSnapshot, type DesktopEvent, type LauncherInfo, type MenuCommand } from "../shared/protocol.js";
 import { LogBuffer } from "./diagnostics.js";
@@ -13,7 +13,7 @@ import { launcherEnvironment } from "./environment.js";
 import { Dispatcher } from "./ipc.js";
 import { PreferencesStore } from "./preferences.js";
 import { ProjectManager } from "./projects.js";
-import { appFile, CONTENT_SECURITY_POLICY, ResourceTokens } from "./resources.js";
+import { appFile, pagePolicy, ResourceTokens } from "./resources.js";
 import { bundledNode, runtimeDir, runtimeProblems } from "./runtime.js";
 import { macDeveloperId, updateMode, Updates, type UpdateMode, type Updater } from "./updates.js";
 import { createWindow } from "./window.js";
@@ -200,7 +200,7 @@ async function main(): Promise<void> {
     const found = url.host === "app" ? appFile(rendererDir, url.pathname) : url.host === "resource" ? tokens.resolve(url.pathname.replace(/^\//, "")) : null;
     if (!found) return new Response("not found", { status: 404 });
     const headers: Record<string, string> = { "content-type": found.type, "x-content-type-options": "nosniff", "cache-control": "no-store" };
-    if (found.type.startsWith("text/html")) headers["content-security-policy"] = CONTENT_SECURITY_POLICY;
+    if (found.type.startsWith("text/html")) headers["content-security-policy"] = pagePolicy(basename(found.file));
     return new Response(readFileSync(found.file), { status: 200, headers });
   });
 

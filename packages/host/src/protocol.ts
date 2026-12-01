@@ -41,7 +41,7 @@ import type { ViewAction, ViewState } from "./viewState.js";
  * 16: research phases 2 and 3: an experiment's runs (`research.run`, each whole as it changes), where a phase stands
  *    (`research.progress`), and the documents `setup`, `batch`, `experiments` and `paper`.
  */
-export const PROTOCOL_VERSION = 16;
+export const PROTOCOL_VERSION = 17;
 
 export const BACKENDS = ["codex", "claude"] as const;
 /** How the composer's text is meant: a message (to the recipient, or a slash command), a pipeline task, or a question to discuss. */
@@ -128,6 +128,11 @@ export type WorkerRequest =
   | { type: "readArtifact"; artifact: ArtifactName; conversation: string | null }
   | { type: "listChanges"; conversation: string | null }
   | { type: "readSnapshotFile"; runId: string; base: string; snapshot: string; side: SnapshotSide; path: string }
+  /**
+   * A workspace file as it was when the conversation's own run started (its base snapshot), for an editor to mark what
+   * changed since. Any path inside the workspace, changed by the run or not; a run of another conversation is not used.
+   */
+  | { type: "readRunBase"; conversation: string; path: string }
   /** The Account & Usage view: both agents' accounts and limits, as /usage looks them up, with the workspace's config. */
   | { type: "accountUsage" }
   /**
@@ -223,6 +228,13 @@ export interface ChangeList {
   changes: Change[];
 }
 
+/** One file at the start of a conversation's run: the run, its base snapshot (a commit), and the file there. */
+export interface RunBaseFile {
+  runId: string;
+  base: string;
+  file: SnapshotFile;
+}
+
 export interface SnapshotFile {
   /** The file does not exist on this side (added or deleted by the run). */
   missing: boolean;
@@ -257,6 +269,7 @@ export interface WorkerResults {
   readArtifact: ArtifactContent;
   listChanges: ChangeList;
   readSnapshotFile: SnapshotFile;
+  readRunBase: RunBaseFile;
   accountUsage: AccountUsage;
   readConfiguration: ConfigurationView;
   updateConfiguration: ConfigurationView;
@@ -624,7 +637,7 @@ export function parseRequest(v: unknown): WorkerRequest {
   const o = obj(v, "request");
   const type = oneOf(o.type, [
     "initialize", "submit", "stageAttachment", "removeAttachment", "recipient", "setting", "interrupt", "cycleMode", "usage", "closeConversation", "findFiles", "decision",
-    "permissionAnswer", "clarificationAnswer", "inspectFocusedRun", "readArtifact", "listChanges", "readSnapshotFile", "accountUsage", "doctor", "shutdown",
+    "permissionAnswer", "clarificationAnswer", "inspectFocusedRun", "readArtifact", "listChanges", "readSnapshotFile", "readRunBase", "accountUsage", "doctor", "shutdown",
     ...CONFIGURATION_REQUESTS,
   ] as const, "request.type");
   switch (type) {
@@ -673,6 +686,9 @@ export function parseRequest(v: unknown): WorkerRequest {
       if (!isWorkspacePath(o.path)) throw new ProtocolError("path must be relative to the workspace");
       return { type, runId: o.runId, base: o.base, snapshot: o.snapshot, side: oneOf(o.side, ["base", "snapshot"] as const, "side"), path: o.path };
     }
+    case "readRunBase":
+      if (!isWorkspacePath(o.path)) throw new ProtocolError("path must be relative to the workspace");
+      return { type, conversation: conversationId(o.conversation), path: o.path };
     default:
       return { type };
   }

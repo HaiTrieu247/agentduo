@@ -1,42 +1,43 @@
 // The desktop window: projects and conversations on the left, the active conversation's chat in the middle (the VS
-// Code tab's own UI), its run on the right (plan, changes, checks), Settings and the first-run setup over them. The
-// page has no Node and no Electron: it asks main through the preload, and main pushes what changed.
+// Code tab's own UI), a panel on the right with its run (plan, changes, checks) and the files opened from the chat, one
+// tab each, Settings and the first-run setup over them. The page has no Node and no Electron: it asks main through the
+// preload, and main pushes what changed.
 import type { WebviewCommand } from "@agentduo/host/protocol";
-import { CONVERSATIONS_PROJECT_ID } from "../shared/protocol.js";
+import { CONVERSATIONS_PROJECT_ID, PANEL_WIDTHS } from "../shared/protocol.js";
 import type { AppSnapshot, ConversationItem, DesktopEvent, Preferences, UpdateState } from "../shared/protocol.js";
 import { updatedText } from "@agentduo/webview/account";
 import { button, call, el, errorText, icon, onEvent } from "./bridge.js";
 import { ChatHost, chatStatus, type Mount } from "./chat.js";
-import { choiceDialog, confirmDialog, rememberFocus } from "./dialog.js";
-import { DocumentController, DocumentLayer, leaveQuestion } from "./documents.js";
+import { CodeHost } from "./code-host.js";
+import { choiceDialog, confirmDialog } from "./dialog.js";
+import { DocumentController, DocumentPane, leaveQuestion } from "./documents.js";
 import { Inspector, type InspectorTab } from "./inspector.js";
+import { Panel } from "./panel.js";
 import { Onboarding } from "./onboarding.js";
 import { SettingsPanel, type SettingsSection } from "./settings.js";
-import { sidebarResizer } from "./resizer.js";
+import { panelResizer, sidebarResizer } from "./resizer.js";
 import { renderSidebar, type SidebarModel } from "./sidebar.js";
 import { applyAppearance } from "./theme.js";
 import { restartQuestion } from "./update.js";
 import { turnEnded, USAGE_PERIOD_MS, USAGE_STALE_MS, UsageStore } from "./usage.js";
 
-/** The inspector stays beside the chat only while the chat keeps this much room; below, it floats over the chat. */
+/** The panel stays beside the chat only while the chat keeps this much room; below, it floats over the chat. */
 const CHAT_ROOM = 520;
-/** The inspector's width beside the chat (--inspector-w). */
-const INSPECTOR_W = 380;
-/** Below this window width the inspector always floats, whatever the sidebar's width. */
+/** Below this window width the panel always floats, whatever the sidebar's width. */
 const NARROW = 900;
 
 const root = document.getElementById("root")!;
 const sidebar = el("aside", { class: "sidebar", attrs: { "aria-label": "Projects and conversations" } });
 const topTitle = el("div", { class: "top-title" });
 const topStatus = el("span", { class: "top-status", attrs: { role: "status", "aria-live": "polite" } });
-const inspectorToggle = button("", () => void toggleInspector(), { class: "icon-btn", icon: "layout-sidebar-right", title: "Plan, changes and checks" });
+const inspectorToggle = button("", () => void toggleInspector(), { class: "icon-btn", icon: "layout-sidebar-right", title: "Plan, changes, checks and open files" });
 const topbar = el("header", { class: "topbar" }, topTitle, topStatus, el("span", { class: "spacer" }), inspectorToggle);
 const chatArea = el("div", { class: "chat-area" });
 const empty = el("div", { class: "center-empty" });
-// "Mở": a document opened from a link in the chat, over the chat (documents.ts).
-const docLayer = el("section", { class: "doc-view" });
-const center = el("main", { class: "center" }, topbar, chatArea, docLayer, empty);
-const inspectorEl = el("aside", { class: "inspector", attrs: { "aria-label": "Run inspector" } });
+const center = el("main", { class: "center" }, topbar, chatArea, empty);
+// The right-hand panel: the run's tabs and the files opened from the chat ("Mở", documents.ts), one tab each.
+const inspectorEl = el("aside", { class: "inspector", attrs: { "aria-label": "Run and files" } });
+const panelEdge = el("div", { class: "panel-edge" });
 const settingsEl = el("section", { class: "overlay settings", attrs: { role: "dialog", "aria-label": "Settings" } });
 const onboardEl = el("section", { class: "overlay onboarding" });
 const toastText = el("span", { class: "toast-text" });
@@ -63,6 +64,12 @@ let narrowOverride: boolean | null = null;
 const sidebarWidth = sidebarResizer(sidebarEdge, (width) => {
   layout();
   void setPrefs({ sidebarWidth: width }).catch(showError);
+});
+// The panel's width: as wide as the user made it, while the chat keeps its room beside it (or most of the window when it
+// floats over the chat).
+const panelWidth = panelResizer(panelEdge, () => (isNarrow() ? window.innerWidth * 0.92 : window.innerWidth - sidebarWidth.width() - CHAT_ROOM), (width) => {
+  layout();
+  void setPrefs({ panelWidth: width }).catch(showError);
 });
 
 let toastTimer: number | undefined;
@@ -111,50 +118,45 @@ const chats = new ChatHost(chatArea, {
     if (chats.active() === mount) drawTop();
   },
   openDocument: (mount, linkId, label) => {
-    giveFocusBack = rememberFocus();
     void documents.openLink({ projectId: mount.projectId, conversationId: mount.conversationId, view: mount.links.view, linkId, label });
   },
 });
 
-// ------------------------------------------------------------------ "Mở": documents opened from the chat
+// ------------------------------------------------------------------ "Mở": files opened from the chat, in the panel
+// The files stay open, each in its tab, whatever conversation or project the chat shows; a project removed from the list
+// closes its files (asked first about unsaved edits), and quitting or closing the window asks about all of them.
+const codeHost = new CodeHost();
 const documents = new DocumentController({
   request: (r) => call(r),
-  ask: ({ name, reason }) => {
-    const q = leaveQuestion(name, reason);
+  ask: ({ names, reason }) => {
+    const q = leaveQuestion(names, reason);
     return choiceDialog({
       title: q.title,
       message: q.message,
       choices: [
         { value: "keep", label: "Tiếp tục chỉnh sửa" },
-        { value: "discard", label: "Bỏ thay đổi", tone: "danger" },
-        { value: "save", label: "Lưu", tone: "primary" },
+        { value: "discard", label: names.length > 1 ? "Bỏ tất cả thay đổi" : "Bỏ thay đổi", tone: "danger" },
+        { value: "save", label: names.length > 1 ? "Lưu tất cả" : "Lưu", tone: "primary" },
       ],
       cancel: "keep",
     });
   },
   confirm: (o) => confirmDialog({ ...o, cancel: "Huỷ" }),
+  code: codeHost,
 });
-let giveFocusBack: (() => void) | null = null;
-new DocumentLayer(docLayer, documents, {
-  shown: (visible) => center.classList.toggle("doc-open", visible),
-  restoreFocus: () => {
-    const back = giveFocusBack;
-    giveFocusBack = null;
-    if (back) back();
-    if (!document.activeElement || document.activeElement === document.body) chats.focus();
-  },
-});
+const documentPane = new DocumentPane(el("section", { class: "doc-view" }), documents, codeHost);
 
-/**
- * Every way away from an open document (another conversation or project, a new one, Settings or the setup over it)
- * asks first when it holds unsaved edits: false when the user keeps editing (or a save failed), and nothing moves.
- */
-const leaveDocument = (): Promise<boolean> => documents.leave("leave");
-
-const inspector = new Inspector(inspectorEl, () => {
+const inspector = new Inspector(() => {
   const m = chats.active();
   return { projectId: snapshot?.active.projectId ?? null, conversationId: snapshot?.active.conversationId ?? m?.conversationId ?? null, state: m?.state ?? null };
-}, () => void toggleInspector(false));
+}, (change) => void documents.openChange(change));
+const panel = new Panel(inspectorEl, inspector, documents, documentPane, {
+  reveal: () => {
+    if (!inspectorShown()) void toggleInspector(true);
+  },
+  hide: () => void toggleInspector(false),
+});
+inspectorEl.append(panelEdge);
 
 const settings = new SettingsPanel(settingsEl, {
   snapshot: () => snapshot,
@@ -190,6 +192,7 @@ function setSnapshot(next: AppSnapshot): void {
   setUpdate(next.update);
   inspectorOpen = next.prefs.inspector;
   sidebarWidth.set(next.prefs.sidebarWidth);
+  panelWidth.set(next.prefs.panelWidth);
   applyAppearance({ theme: next.prefs.theme, dark: next.dark, fontSize: next.prefs.fontSize });
   if (before?.projectId !== next.active.projectId) {
     model.runs = null;
@@ -203,6 +206,7 @@ function setSnapshot(next: AppSnapshot): void {
   if (before?.projectId !== next.active.projectId || before?.conversationId !== next.active.conversationId) {
     void showActive().catch(showError);
     inspector.reset();
+    panel.refresh();
   }
   layout();
   drawSidebar();
@@ -314,7 +318,7 @@ function drawSidebar(): void {
   usageAge = answer ? updatedText(answer.at, model.account.now) : "";
   renderSidebar(sidebar, model, {
     openProject: () => void openProject(),
-    selectProject: (projectId) => void leaveDocument().then((left) => (left ? call({ method: "project.select", projectId }).then(setSnapshot, showError) : undefined)),
+    selectProject: (projectId) => void call({ method: "project.select", projectId }).then(setSnapshot, showError),
     forgetProject: (projectId) => void forgetProject(projectId),
     restartProject: (projectId) => void call({ method: "project.restart", projectId }).catch(showError),
     newConversation: () => void newConversation(),
@@ -383,7 +387,6 @@ async function loadRuns(): Promise<void> {
 }
 
 async function openProject(): Promise<boolean> {
-  if (!(await leaveDocument())) return false;
   try {
     const p = await call({ method: "project.open" });
     if (!p) return false;
@@ -398,14 +401,14 @@ async function openProject(): Promise<boolean> {
 /** Off the list, after asking: its folder, conversations and runs stay where they are. */
 async function forgetProject(projectId: string): Promise<void> {
   const name = snapshot?.projects.find((p) => p.id === projectId)?.name ?? "this project";
-  // Its open document ends with it: settled first.
-  if (documents.document?.origin.projectId === projectId && !(await leaveDocument())) return;
   const yes = await confirmDialog({
     title: `Remove «${name}» from the list?`,
     message: "Its files and conversations stay where they are.",
     confirm: "Remove",
   });
   if (!yes) return;
+  // Its open files close with it: their unsaved edits are settled first.
+  if (!(await documents.closeProject(projectId))) return;
   chats.dropProject(projectId);
   void call({ method: "project.forget", projectId }).then(setSnapshot, showError);
 }
@@ -413,7 +416,6 @@ async function forgetProject(projectId: string): Promise<void> {
 async function newConversation(): Promise<void> {
   const projectId = snapshot?.active.projectId;
   if (!projectId) return void openProject();
-  if (!(await leaveDocument())) return;
   try {
     const { conversationId } = await call({ method: "conversation.new", projectId });
     await openConversation(conversationId);
@@ -429,7 +431,6 @@ async function newConversation(): Promise<void> {
 async function resumeRun(runId: string): Promise<void> {
   const projectId = snapshot?.active.projectId;
   if (!projectId || !snapshot) return;
-  if (!(await leaveDocument())) return;
   try {
     const conversationId = model.runs?.find((r) => r.id === runId)?.conversationId
       ?? (await call({ method: "conversation.new", projectId })).conversationId;
@@ -444,7 +445,6 @@ async function resumeRun(runId: string): Promise<void> {
 async function archiveConversation(conversationId: string): Promise<void> {
   const projectId = snapshot?.active.projectId;
   if (!projectId) return;
-  if (snapshot?.active.conversationId === conversationId && !(await leaveDocument())) return;
   try {
     await call({ method: "conversation.archive", projectId, conversationId });
     chats.drop(projectId, conversationId);
@@ -495,30 +495,30 @@ async function deleteConversation(conversationId: string): Promise<void> {
 async function openConversation(conversationId: string): Promise<void> {
   const projectId = snapshot?.active.projectId;
   if (!projectId || !snapshot) return;
-  if (snapshot.active.conversationId !== conversationId || documents.shown) {
-    if (!(await leaveDocument()) || !snapshot) return;
-  }
   setSnapshot({ ...snapshot, active: { projectId, conversationId } });
 }
 
 // ------------------------------------------------------------------ panels
-/** No room for the inspector beside the chat: below 900px, or when the sidebar and the inspector would leave the chat
- * less than CHAT_ROOM. The inspector then floats over the chat, shown only on demand. */
+/** No room for the panel beside the chat: below 900px, or when the sidebar and the narrowest panel would leave the chat
+ * less than CHAT_ROOM. The panel then floats over the chat, shown only on demand. */
 function isNarrow(): boolean {
-  return window.innerWidth < NARROW || window.innerWidth - sidebarWidth.width() - INSPECTOR_W < CHAT_ROOM;
+  return window.innerWidth < NARROW || window.innerWidth - sidebarWidth.width() - PANEL_WIDTHS.min < CHAT_ROOM;
 }
 
+/** A narrow window shows the panel when asked, or, until the user says otherwise, while it shows a file (a file being
+ * edited does not go away because the window was made smaller). */
 function inspectorShown(): boolean {
-  if (isNarrow()) return narrowOverride ?? false;
+  if (isNarrow()) return narrowOverride ?? panel.showing === "document";
   return inspectorOpen;
 }
 
 function layout(): void {
   const narrow = isNarrow();
   if (!narrow) narrowOverride = null;
+  document.body.classList.toggle("narrow", narrow);
+  panelWidth.fit();
   const shown = inspectorShown();
   inspectorEl.hidden = !shown;
-  document.body.classList.toggle("narrow", narrow);
   inspectorToggle.setAttribute("aria-pressed", String(shown));
 }
 
@@ -530,17 +530,17 @@ async function toggleInspector(force?: boolean): Promise<void> {
     await setPrefs({ inspector: next }).catch(showError);
   }
   layout();
-  if (next) void inspector.refresh();
+  if (next) panel.refresh();
 }
 
 function openInspector(tab: InspectorTab, artifact?: "plan" | "review" | "feedback" | "report"): void {
   if (!inspectorShown()) void toggleInspector(true);
-  inspector.show(tab, artifact);
+  panel.showInspector(tab, artifact);
 }
 
-/** Settings over the window: an open document is left first (asked when it has unsaved edits). */
+/** Settings over the window (the open files stay as they are beneath it). */
 function openSettings(section?: SettingsSection): void {
-  void leaveDocument().then((left) => left && showSettings(section));
+  showSettings(section);
 }
 
 function showSettings(section?: SettingsSection): void {
@@ -550,7 +550,6 @@ function showSettings(section?: SettingsSection): void {
 }
 
 async function showOnboarding(): Promise<void> {
-  if (!(await leaveDocument())) return;
   onboardEl.hidden = false;
   await onboarding.open();
 }

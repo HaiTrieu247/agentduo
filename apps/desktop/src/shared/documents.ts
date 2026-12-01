@@ -8,8 +8,9 @@
 //  - A link's target is exactly what it says (`splitHref`, `resolveLink`): an absolute path or file URL keeps its
 //    target, a relative path is read from the conversation's workspace, and nothing searches for a file by its label
 //    or name, nor swaps it for a file of the workspace.
-//  - What opens a file of a given type is picked by its extension from `DOCUMENT_FORMATS`; a new type is one more entry
-//    here, a codec in main and a viewer in the renderer, and no change to the click on a link.
+//  - What opens a file of a given type is picked by its extension from `DOCUMENT_FORMATS` (Markdown), and every other
+//    file opens as text (the `fallback` format, the code editor); a new type is one more entry here, a codec in main and
+//    a viewer in the renderer, and no change to the click on a link.
 import type { TimelineItem } from "@agentduo/host/viewState";
 import { parseMarkdown, type Block, type Inline } from "@agentduo/webview/markdown";
 
@@ -32,16 +33,22 @@ export interface DocumentFormat {
   readonly extensions: readonly string[];
   /** A larger file is refused when it is opened (bytes). */
   readonly maxBytes: number;
+  /** Opens every file no other format names by its extension (a name with no extension, a dotfile, too). */
+  readonly fallback?: boolean;
 }
 
 export const MAX_MARKDOWN_BYTES = 2 * 1024 * 1024;
+/** A source file or any other text: larger than this, the editor would be slow, and the file is refused when opened. */
+export const MAX_TEXT_BYTES = 5 * 1024 * 1024;
 
 /**
  * Every type "Mở" opens. A new type is added here (and gets a codec in main and a viewer in the renderer, both keyed
- * by `id`); the link click, `document.open` and the session protocol do not change.
+ * by `id`); the link click, `document.open` and the session protocol do not change. `code` opens every other file: its
+ * bytes must still be UTF-8 text (`decodeUtf8Strict`), so a binary file is refused as `not-text` when it is opened.
  */
 export const DOCUMENT_FORMATS: readonly DocumentFormat[] = [
-  { id: "markdown", label: "Markdown", extensions: [".md"], maxBytes: MAX_MARKDOWN_BYTES },
+  { id: "markdown", label: "Markdown", extensions: [".md", ".markdown"], maxBytes: MAX_MARKDOWN_BYTES },
+  { id: "code", label: "Text", extensions: [], maxBytes: MAX_TEXT_BYTES, fallback: true },
 ];
 
 /** The most characters a save may carry: the largest format's byte limit (a character is at least one byte). */
@@ -54,9 +61,33 @@ export function extensionOf(path: string): string {
   return dot > 0 && dot < name.length - 1 ? name.slice(dot).toLowerCase() : "";
 }
 
+/** The last segment of a path ("" for a path that ends with a separator: a folder). */
+const lastSegment = (path: string): string => path.slice(Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) + 1);
+
+/**
+ * Extensions of files that are never text (images, archives, binaries, media, fonts, office files). The fallback does
+ * not take them: a link to one stays as the chat drew it before "Mở" (C18), and Changes offers no Open for it. Any other
+ * file that turns out not to be UTF-8 is refused as `not-text` when it is opened. A format may still claim one by name.
+ */
+export const BINARY_EXTENSIONS: ReadonlySet<string> = new Set([
+  ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".ico", ".icns", ".tif", ".tiff", ".heic", ".avif", ".psd",
+  ".pdf", ".zip", ".gz", ".tgz", ".bz2", ".xz", ".zst", ".7z", ".rar", ".tar", ".jar", ".war", ".class",
+  ".exe", ".dll", ".so", ".dylib", ".o", ".a", ".lib", ".obj", ".bin", ".wasm", ".pyc", ".node", ".db", ".sqlite",
+  ".mp3", ".mp4", ".m4a", ".mov", ".avi", ".mkv", ".wav", ".flac", ".ogg", ".webm",
+  ".ttf", ".otf", ".woff", ".woff2", ".eot", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".dmg", ".iso",
+]);
+
+/**
+ * The format a file opens with: by its extension, else the fallback; null for a path that names no file (a folder,
+ * `..`) or a file that is never text (`BINARY_EXTENSIONS`).
+ */
 export function formatForPath(path: string, formats: readonly DocumentFormat[] = DOCUMENT_FORMATS): DocumentFormat | null {
+  const name = lastSegment(path);
+  if (!name || name === "." || name === "..") return null;
   const ext = extensionOf(path);
-  return ext ? formats.find((f) => f.extensions.includes(ext)) ?? null : null;
+  const named = ext ? formats.find((f) => f.extensions.includes(ext)) : undefined;
+  if (named) return named;
+  return BINARY_EXTENSIONS.has(ext) ? null : formats.find((f) => f.fallback) ?? null;
 }
 
 export const formatById = (id: string, formats: readonly DocumentFormat[] = DOCUMENT_FORMATS): DocumentFormat | null => formats.find((f) => f.id === id) ?? null;
@@ -82,7 +113,9 @@ export type DocumentErrorCode =
   | "changed-on-disk"
   | "save-failed"
   /** The model cannot write the edit without losing something (AC5): decided in the renderer, never sent to main. */
-  | "unsafe-to-save";
+  | "unsafe-to-save"
+  /** There is nothing to compare the file with on that side (no git, no commit, an ignored file, no run). */
+  | "base-unavailable";
 
 export interface DocumentError {
   code: DocumentErrorCode;
@@ -95,7 +128,7 @@ export interface DocumentError {
 /** Said in the user's words; `subject` is the file name or link text it is about, `detail` what the system said. */
 export function documentError(code: DocumentErrorCode, subject: string, detail?: string): DocumentError {
   const d = detail ? `: ${detail}` : "";
-  const known = DOCUMENT_FORMATS.map((f) => `${f.label} (${f.extensions.join(", ")})`).join(", ");
+  const known = DOCUMENT_FORMATS.map((f) => (f.fallback ? `${f.label.toLowerCase()} (any other UTF-8 file)` : `${f.label} (${f.extensions.join(", ")})`)).join(", ");
   switch (code) {
     case "link-stale":
       return { code, retryable: false, message: "This link is no longer available. Open the conversation again, then click the link once more." };
@@ -125,6 +158,8 @@ export function documentError(code: DocumentErrorCode, subject: string, detail?:
       return { code, retryable: true, message: `Could not save ${subject}${d}. Your edits are kept: try again.` };
     case "unsafe-to-save":
       return { code, retryable: false, message: `${subject} was not saved: saving would change or lose content${d}. The file is untouched and your edits are kept.` };
+    case "base-unavailable":
+      return { code, retryable: true, message: `Nothing to compare with in ${subject}${d}.` };
   }
 }
 
@@ -473,7 +508,7 @@ export function linkParts(item: TimelineItem): Array<{ part: string; text: strin
   }
 }
 
-/** Every link of the timeline that points to a file "Mở" can open (by its extension), in order. */
+/** Every link of the timeline that points to a file "Mở" can open (every file, with the fallback format), in order. */
 export function documentLinkSites(timeline: readonly TimelineItem[], formats: readonly DocumentFormat[] = DOCUMENT_FORMATS): DocumentLinkSite[] {
   const sites: DocumentLinkSite[] = [];
   for (const item of timeline) {
@@ -611,6 +646,26 @@ export type DocumentResult<T> = ({ ok: true } & T) | { ok: false; error: Documen
 
 export type DocumentOpened = DocumentResult<{ document: DocumentInfo; existing: boolean }>;
 export type DocumentSaved = DocumentResult<{ revision: string }>;
+
+// ------------------------------------------------------------------ what the editor compares the file with
+/** The sides a file can be compared with: the last commit of its repository, or the start of its conversation's run. */
+export const DOCUMENT_BASES = ["head", "run"] as const;
+export type DocumentBaseKind = (typeof DOCUMENT_BASES)[number];
+
+/** The file as it was on that side: the editor marks the lines added, changed and deleted since. */
+export interface DocumentBaseText {
+  kind: DocumentBaseKind;
+  /** The file's text there; "" when it was not there (`present: false`: every line is new). */
+  text: string;
+  /** The file was there: false for a file git does not track yet, or one the run added. */
+  present: boolean;
+  /** The commit compared with, cut to 12 characters: HEAD's, or the run's base snapshot's. */
+  commit: string;
+  /** The run, when `kind` is "run". */
+  runId: string | null;
+}
+
+export type DocumentBase = DocumentResult<{ base: DocumentBaseText }>;
 
 /** Main asks the renderer to settle unsaved documents before it quits or closes the window. */
 export const DOCUMENT_CLOSE_REASONS = ["quit", "window"] as const;

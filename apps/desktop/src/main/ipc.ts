@@ -298,6 +298,10 @@ export class Dispatcher {
         return { opened: true };
       case "document.open":
         return projects.openDocument(r.projectId, r.conversationId, r.view, r.linkId);
+      case "document.openChange":
+        return projects.openChange(r.projectId, r.conversationId, r.listId, r.index);
+      case "document.base":
+        return projects.documents.base(r.documentId, r.base);
       case "document.reload":
         return projects.documents.reload(r.documentId);
       case "document.save":

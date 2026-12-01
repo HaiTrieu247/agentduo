@@ -6,19 +6,51 @@ import { randomBytes } from "node:crypto";
 import { closeSync, openSync, readSync, realpathSync, statSync } from "node:fs";
 import { extname, isAbsolute, join, relative } from "node:path";
 
-/** The page's policy: our own scripts, styles and font; images from our resources; nothing remote, no frames. */
+/** The code editor's page, the one frame the window may hold (renderer/code-host.ts). */
+export const EDITOR_PAGE = "editor.html";
+
+/**
+ * The page's policy: our own scripts, styles and font; images from our resources; nothing remote; one frame, the code
+ * editor's page, and nothing may frame the page itself.
+ */
 export const CONTENT_SECURITY_POLICY = [
   "default-src 'none'",
   "script-src 'self'",
   "style-src 'self'",
   "font-src 'self'",
   "img-src 'self' agentduo://resource data:",
+  `frame-src agentduo://app/${EDITOR_PAGE}`,
   "connect-src 'none'",
   "base-uri 'none'",
   "form-action 'none'",
   "frame-ancestors 'none'",
   "object-src 'none'",
 ].join("; ");
+
+/**
+ * The code editor's page (editor.html, Monaco): the same, except that Monaco writes the styles it lays out and colours
+ * the text with (style attributes, <style> elements), so this page alone allows inline styles; it runs its worker
+ * (editor.worker.js) from our files; and only the app's own page may frame it. It shows a file's text through Monaco,
+ * which never reads it as HTML, and none of the chat's Markdown.
+ */
+export const EDITOR_CONTENT_SECURITY_POLICY = [
+  "default-src 'none'",
+  "script-src 'self'",
+  "style-src 'self' 'unsafe-inline'",
+  "font-src 'self'",
+  "img-src 'self' data:",
+  "worker-src 'self'",
+  "connect-src 'none'",
+  "base-uri 'none'",
+  "form-action 'none'",
+  "frame-ancestors 'self'",
+  "object-src 'none'",
+].join("; ");
+
+/** The policy an app page is served with, by its file's name. */
+export function pagePolicy(name: string): string {
+  return name === EDITOR_PAGE ? EDITOR_CONTENT_SECURITY_POLICY : CONTENT_SECURITY_POLICY;
+}
 
 const TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".ttf": "font/ttf",

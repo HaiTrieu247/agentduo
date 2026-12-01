@@ -10,7 +10,8 @@ import { basename, dirname, join } from "node:path";
 import type { TimelineItem } from "@agentduo/host/viewState";
 import {
   DOCUMENT_FORMATS, DocumentLinkTable, decodeUtf8Strict, documentError, documentLinkSites, encodeUtf8, formatForPath, isWritableText, linkTarget,
-  type DocumentError, type DocumentFormat, type DocumentInfo, type DocumentOpened, type DocumentSaved, type LinkTarget,
+  type DocumentBase, type DocumentBaseKind, type DocumentBaseText, type DocumentError, type DocumentFormat, type DocumentInfo, type DocumentOpened,
+  type DocumentSaved, type LinkTarget,
 } from "../shared/documents.js";
 import type { DesktopEvent } from "../shared/protocol.js";
 
@@ -33,7 +34,22 @@ export const utf8Codec = (id: string): FormatCodec => ({
   encode: (text) => (isWritableText(text) ? encodeUtf8(text) : null),
 });
 
-export const DEFAULT_CODECS: readonly FormatCodec[] = [utf8Codec("markdown")];
+export const DEFAULT_CODECS: readonly FormatCodec[] = [utf8Codec("markdown"), utf8Codec("code")];
+
+/** The file a session opened, as a reader of what it is compared with needs it: never anything from a request. */
+export interface BaseFile {
+  /** The session's resolved real path. */
+  real: string;
+  origin: { projectId: string; conversationId: string };
+  /** The format's limit: a larger side is not compared. */
+  maxBytes: number;
+}
+
+/**
+ * Reads a file as it is on one side (main/git-base.ts for HEAD, the project's worker for a run's start). It throws when
+ * there is nothing to compare with; the error's message says why, in the user's words.
+ */
+export type BaseReader = (kind: DocumentBaseKind, file: BaseFile) => Promise<DocumentBaseText>;
 
 /** The file system calls the service makes, so a test can make one of them fail (the same way on every OS). */
 export type FileOps = Pick<typeof fsp, "realpath" | "stat" | "lstat" | "open" | "rename" | "rm" | "access" | "chmod">;
@@ -47,6 +63,8 @@ export interface DocumentServiceOptions {
   ops?: Partial<FileOps>;
   platform?: NodeJS.Platform;
   log?(line: string): void;
+  /** What a document is compared with (`document.base`); without one, there is nothing to compare with. */
+  bases?: BaseReader;
 }
 
 /** What a request to open needs from the conversation: its identity and the view the page was shown by, and its workspace. */
@@ -189,10 +207,23 @@ export class DocumentService {
     }
   }
 
+  /**
+   * Opens a file main named itself (a run's changed file, joined to the workspace main knows), never a path from a
+   * request: the same checks and the same sessions as a link's file.
+   */
+  async openPath(path: string, origin: Session["origin"]): Promise<DocumentOpened> {
+    try {
+      const style = this.platform === "win32" ? "windows" : "posix";
+      return await this.openTarget({ path, style, position: null, anchor: null }, lastName(path), origin);
+    } catch (e) {
+      return this.failed(e);
+    }
+  }
+
   private async openTarget(target: LinkTarget, href: string, origin: Session["origin"]): Promise<DocumentOpened> {
     const shown = lastName(target.path);
-    const linkFormat = formatForPath(target.path, this.formats);
-    if (!linkFormat) throw new Failure(documentError("format-unsupported", href));
+    // A link to a folder (or `..`) names no file of any format.
+    if (!formatForPath(target.path, this.formats)) throw new Failure(documentError("format-unsupported", href));
     // The rules read the shape of the path, not the OS: a Windows path on another OS (or the reverse) is not a file here.
     if ((target.style === "windows") !== (this.platform === "win32")) throw new Failure(documentError("not-found", shown, "that path is not on this computer"));
     // The native realpath, on the path as the link wrote it: `..` is resolved by the file system, after symlinks.
@@ -202,9 +233,10 @@ export class DocumentService {
     } catch (e) {
       throw fileFailure(e, shown);
     }
-    // Both names must be the same registered format: a `notes.md` that is a link to another kind of file does not open.
+    // The file itself picks its format (its viewer): a `notes.md` that is a link to a `.ts` file opens as that file. Every
+    // text file opens, so the link's own name decides nothing more; a format the registry does not have stays closed.
     const realFormat = formatForPath(real, this.formats);
-    if (!realFormat || realFormat.id !== linkFormat.id) throw new Failure(documentError("format-unsupported", href));
+    if (!realFormat) throw new Failure(documentError("format-unsupported", href));
     const codec = this.codecs.get(realFormat.id);
     if (!codec) throw new Failure(documentError("format-unsupported", href));
     const owner = `${origin.projectId}/${origin.conversationId}`;
@@ -401,6 +433,24 @@ export class DocumentService {
       return own;
     } finally {
       await fh.close().catch(() => undefined);
+    }
+  }
+
+  // ------------------------------------------------------------------ what a document is compared with
+  /**
+   * The session's file on one side (its repository's HEAD, its conversation's run's start), read from the session's own
+   * path: the editor marks what changed since. Nothing to compare with is a result (`base-unavailable`), not a throw.
+   */
+  async base(documentId: string, kind: DocumentBaseKind): Promise<DocumentBase> {
+    const s = this.sessions.get(documentId);
+    if (!s) return { ok: false, error: documentError("session-unknown", "This document") };
+    const side = kind === "head" ? "Git HEAD" : "the start of the conversation's run";
+    if (!this.o.bases) return { ok: false, error: documentError("base-unavailable", side) };
+    try {
+      const base = await this.o.bases(kind, { real: s.real, origin: s.origin, maxBytes: s.format.maxBytes });
+      return { ok: true, base };
+    } catch (e) {
+      return { ok: false, error: documentError("base-unavailable", side, detailOf(e)) };
     }
   }
 

@@ -94,6 +94,8 @@ async function dispatch(s: RuntimeSession, request: WorkerRequest): Promise<Work
       return s.listChanges(request.conversation);
     case "readSnapshotFile":
       return s.readSnapshotFile(request.runId, { base: request.base, snapshot: request.snapshot }, request.side, request.path);
+    case "readRunBase":
+      return s.readRunBase(request.conversation, request.path);
     case "accountUsage":
       return s.accountUsage();
     case "readConfiguration":
