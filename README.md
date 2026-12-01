@@ -432,7 +432,11 @@ ends with a dossier in your folder. Two more phases can follow, each only when y
   too), or none.
 - **Plans.** The PI plans each chosen idea, with what result would support and what would refute it fixed before any
   result exists; a critic criticises every version, the PI answers every issue, and the plan the critic passes is
-  frozen (with a digest). One whose blocking issues come back unchanged is *contested*.
+  frozen (with a digest). One still blocked at its last version (`max_plan_rounds`), or whose blocking issues come back
+  unchanged, is *contested*: before the dossier you are asked **"Plans"**, whether the PI revises it (*One more version*,
+  or *Until agreed*: versions go on until the critic passes one, and stop once two in a row leave no fewer blocking
+  issues) or it stays contested; with several, which of them. Your own words go to the PI with its next version. Only a
+  frozen plan can go on to the experiments: a run that froze none ends with the dossier and says so.
 - **The dossier.** The advisor sums it up, you sign it, and it is written into `research/<slug>/` in your folder:
   `README.md` (the outcome, the table of what was checked and how far, who did what), `brief.md`, `survey.md`,
   `gaps.md`, `ideas.md`, `plans/<idea>.md`, `sources.md`, and the two ledgers as JSON. `/research undo` takes it back out
@@ -441,32 +445,57 @@ ends with a dossier in your folder. Two more phases can follow, each only when y
   and their times, every job and what came of it, what failed and what that cost, your decisions, the ledgers, the ideas
   and plans, the usage per member), adding no claim of its own; agentduo appends its own tables of numbers, and writes it
   as `REPORT.md` beside the dossier (undo removes it too). When the advisor cannot write it, `REPORT.md` holds the
-  numbers alone and says so. The chat then ends with the advisor's last answer: its summary of the dossier you signed,
-  and links to the dossier and to `REPORT.md`.
+  numbers alone and says so. The chat then ends with the advisor's last answer: its summary of the dossier you signed
+  (what was found and how far it can be trusted, then each frozen plan: the idea, what the plan does, its data and where
+  that comes from, its baselines and metrics), and links to the dossier and to `REPORT.md`.
 
 ### Experiments and a paper
 
 After the report, a run with a frozen plan asks **"Next phase"**: the plans to test (choose any), or *Stop here*, which
 ends the run and keeps everything. Every gate between two phases asks the same way; `/research continue` asks it again
-for this conversation's run (also one that ended phase 1 before these phases existed).
+for this conversation's run (also one that ended phase 1 before these phases existed). On a run with contested plans it
+first asks "Plans" again: the revised plans are written into the dossier in your folder (a file you changed since is
+left as you made it) and into `REPORT.md`'s numbers, then the gate is asked when a plan is frozen. On a run whose
+experiments ended with a contested contract, it asks "Contracts" again, and the experiments end anew.
 
-- **Run setup.** The advisor asks how and where the runs go (this machine, or elsewhere: Colab, a cluster, a notebook),
-  the hardware, the data, the time per run and in all, and writes a setup you approve.
+- **Run setup.** The advisor first asks where the runs go (this machine, Colab, a server or a cluster of yours), and you
+  can write the hardware there with your choice ("64 cores, 128 GB"). Then it asks only what your answer leaves open,
+  about the places you chose: the hardware (this machine's CPU and memory agentduo reads itself), the environment, the
+  data, the code's form and, only when runs are on this machine, the time a run may take (or no limit) and the hours of
+  runs here in all. It writes a setup you approve.
 - **The contract**, before any result: the PI writes each experiment's metrics, the runs it needs (the idea, a baseline,
   ablations), the seeds, the rule that would support and the one that would refute the hypothesis, and an evaluator
   (`eval/` of the experiment, with a sample output and a deliberately wrong one). A critic on the other CLI checks it;
-  agentduo then runs the evaluator on both outputs, and freezes it (a copy and a digest) only when the sample gives every
-  metric and the wrong output does not satisfy the rule. Every run is scored with that frozen copy.
+  agentduo then runs the evaluator on both outputs, on this machine (you approve it: *Run on this machine*, *Send it back
+  to the PI* with what to change, or *Skip it*; your words alone go to the advisor, which answers, and the check is asked
+  again), and freezes it (a copy and a digest) only when the sample gives every metric and the wrong output does not
+  satisfy the rule. Every run is scored with that frozen copy. A contract still not
+  passed at its last version (`max_contract_rounds`) is contested: you are asked **"Contracts"**, whether the PI revises
+  it (*One more version*, or *Until agreed*), or the experiment ends without a verdict; your own words go to the PI with
+  the next version.
 - **Code and batches.** An engineer writes the code (`code/`) and proposes a pilot batch on a subset, then the full
-  batch (every run, once per seed). Each batch is a question that lists every command exactly as it runs: *Run on this
-  machine*, *I'll run them elsewhere* (you bring each run's outputs back into its folder and agentduo scores them), or
-  *Skip*. Your own words instead send the batch back to its engineer. Nothing else runs. A run on this machine runs
+  batch (every run, once per seed). Each batch is a question that lists what every run is for and its command exactly
+  as it runs, and asks you to approve it where the run setup put it: *I'll run them on the server* (or the colab, the
+  cluster: you bring each run's outputs back into its folder and agentduo scores them) or *Run on this machine*; the
+  other place is offered only when the setup uses it. *Send it back* gives the batch to its engineer with your words,
+  *Skip* ends the experiment. Your own words alone go to the advisor, who answers them, and the batch is asked again
+  after. Run elsewhere, agentduo writes `experiments/RUNBOOK.md` and `run_all.sh` (every command, in order) and the next
+  question says which folder to copy there and where each run's outputs go back here; *Done* scores them (with nothing
+  back yet, it is asked again). Before that question, the advisor tells you in a message what the runbook holds: each
+  run and what it is for, and what the results serve (a pilot shows the pipeline works before the full runs; the full
+  batch gives the verdict), with links to `RUNBOOK.md` and `run_all.sh`. With the run setup's hand-over *together*, every experiment's pilots are asked at once,
+  with one runbook and one request for their outputs, then every full batch the same way. Your words on any of these
+  go to the advisor, which acts on them: it answers a question, writes a new run setup for a change of where or how the
+  runs go (approving it asks again about the batches it changes that have not run), or sends a batch back to its
+  engineer with what to change. Approving runs stays yours.
+  Nothing else runs. A run on this machine runs
   detached under a small wrapper of agentduo's (its `stdout.log`, `stderr.log` and `exit.json` in `runs/R…/`), stops
   after its time limit, and outlives Esc and a closed app: the next `/resume` reads how it ended.
 - **Reviews and the verdict.** A critic reviews the pilot (go on, fix, or it cannot test the plan) and audits the full
   batch against the code, the logs and the outputs. agentduo computes the verdict itself from the contract's rule on the
   runs' metrics: *supported*, *refuted* or *inconclusive*. `EXPERIMENTS.md` in the dossier lists every batch, command,
-  run, metric, review and verdict.
+  run, metric, review and verdict. The phase ends with the advisor's message in your language (what came of each
+  experiment and what it means), then agentduo's verdict lines and the links, then the gate to the paper.
 - **The paper**, after a second gate (the experiments with a verdict, a refuted one too): the advisor asks for the venue's
   template or class, the language, the page limit and anonymity, and writes a paper setup you approve. The PI writes the
   sections in LaTeX; agentduo writes `main.tex` around them, `refs.bib` from the source ledger (`\cite{S12}`),
@@ -474,7 +503,8 @@ for this conversation's run (also one that ended phase 1 before these phases exi
   source the ledger lacks, types a number by hand, or has a sentence of its results with no pointer to its evidence.
   With `latexmk` on your PATH it compiles it. A critic on the other CLI reviews each version in a fresh session with the
   process at hand, and agentduo keeps a revision only when its score rises. `paper/` (and `REVIEW.md`, the rounds) go
-  into the dossier; agentduo never writes an author's name.
+  into the dossier; agentduo never writes an author's name. The run ends with a short message: everything is done, read
+  the paper (a link to it); the abstract, the files and what to check yourself are in `REPORT.md`.
 
 Every call of a member is a **job**, a row in the chat: open it for who runs it, on which CLI and model, whether it is
 running, retrying, done, failed or stopped, since when and when it last showed output, its attempts and why each was
@@ -483,12 +513,15 @@ card's members at work are buttons to their job's row, and `duo` prints a line a
 experiment is a row too (its command, where it ran, how it ended, its metrics), and the card says where phase 2 or 3
 stands. Claude Code's
 own retries of its API show in a job as failed steps. When a job fails twice the run stops starting work, and the advisor
-first tells you what failed and what you can do (`/resume` tries it again).
+first tells you what failed and what you can do (`/resume` tries it again). When the advisor cannot write one of the
+messages above (a hand-over, a phase's end), agentduo says it in its own words and the run goes on.
 
 While it works the advisor answers you, `/research status` shows where it stands, and Esc stops it (`/resume` goes on).
 The team is `research:` in config.yaml (members on `team.levels`; `max_parallel`; `limits`: `max_topics`, `max_ideas`,
 `shortlist`, `max_idea_rounds`, `max_plan_rounds`, `max_duels`, and for phases 2 and 3 `max_contract_rounds`,
-`max_fix_rounds`, `max_parallel_runs`, `max_compute_hours`, `max_paper_rounds`; `sources`). The desktop app's Settings → Configuration →
+`max_fix_rounds`, `max_parallel_runs`, `max_compute_hours`, `max_paper_rounds`; `sources`). The three loops a critic
+ends (`max_plan_rounds`, `max_contract_rounds`, `max_paper_rounds`) also take `until_agreed`: versions go on until the
+critic passes one, and stop once two in a row leave no fewer blocking issues (in Settings, the *Until agreed* box). The desktop app's Settings → Configuration →
 Research sets all of it, for every project, this project or until the app closes; a change reaches the research runs
 started after it (a run that is going or resumed keeps its own). Its **Members** list edits who plays each role, one row
 each: the role, the CLI, the level, the model and effort (its own, else its level's), how many (scouts, critics,
@@ -669,6 +702,12 @@ When something only you know would change the scope or the result, an agent asks
 | **Codex in the chat or in `/discuss`** | No form. `codex exec` cannot ask in the middle of a turn, so Codex asks in plain text and you answer in your next message. |
 
 In `/discuss`, only Claude's turns have the form; what you chose reaches Codex at the revision and the synthesis too.
+
+**The form.** A question has one choice or several, and always a field for your own words: with a choice they are its
+details (*Only CPU*, then "32 cores, 128 GB"), alone they are another answer. agentduo's own askers (the planner, a
+team's PM, the research advisor) may also ask an open question, with no options, for what only you can write: a number,
+a model, a path. The agent gets the label you chose and your words, never an option's description. Questions asked
+together do not depend on one another: one that matters only for some answer ("if it runs here…") comes after it.
 
 **Your answers.** They are saved with the run or the conversation as soon as they are given, shown again when you reopen it, and passed to the agents they concern (also in a continued session). An answer never widens the task, waives a gate or a review, raises a limit or accepts a finding. If an answer would change the scope already agreed, the agent says so and the run goes through `revise` and scope acceptance as before.
 

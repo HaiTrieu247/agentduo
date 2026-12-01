@@ -807,6 +807,7 @@ export class TeamRun {
           s.accepted = true;
           this.setPhase("APPLY");
           this.settleUser("acceptance");
+          if (words) this.userWords(`(accepting the result) ${words}`);
         } else {
           s.acceptance = null;
           this.userChanges(`(about the result) ${words ?? "Please change it."}`);
@@ -1450,7 +1451,7 @@ export class TeamRun {
 
   /** The PM cannot decide and asks the user (through the broker): the work that depends on it waits, and the answer is information, never an approval. */
   private pmRuleQuestion(a: Extract<PmOutput["action"], { kind: "rule_question" }>): void {
-    const parsed = parseQuestions(a.questions.map((q) => ({ header: q.header, question: q.question, multiSelect: q.multi_select, options: q.options })));
+    const parsed = parseQuestions(a.questions.map((q) => ({ header: q.header, question: q.question, multiSelect: q.multi_select, options: q.options })), { open: true });
     if ("error" in parsed) return;
     const request = this.request("direction", parsed.questions);
     ledgerOpen(this.state.clarifications, request);
@@ -1508,7 +1509,7 @@ export class TeamRun {
 
   private questionProblems(a: Extract<PmOutput["action"], { kind: "rule_question" }>): string[] {
     if ((a.exception_id === null) === (a.incident_id === null)) return ["ask about one thing: an exception request (exception_id) or an incident (incident_id), the other null"];
-    const parsed = parseQuestions(a.questions.map((q) => ({ header: q.header, question: q.question, multiSelect: q.multi_select, options: q.options })));
+    const parsed = parseQuestions(a.questions.map((q) => ({ header: q.header, question: q.question, multiSelect: q.multi_select, options: q.options })), { open: true });
     if ("error" in parsed) return [`your questions cannot be shown: ${parsed.error}`];
     if (a.exception_id !== null && !this.exceptionsToAssess().some((x) => x.id === a.exception_id)) return [`'${a.exception_id}' is not an exception request waiting for you`];
     if (a.incident_id !== null && !governanceWork(this.state).lessons.some((i) => i.id === a.incident_id && i.status === "resolved")) return [`'${a.incident_id}' is not a settled incident waiting for you`];
@@ -1525,7 +1526,8 @@ export class TeamRun {
     return {
       id: "decision", header: "Exception", multiSelect: false,
       question: `${ex.from} asks to depart from ${named} for ${scopeWords(a.scope, this.state.tasks)} only.\nReason: ${a.reason}\nInstead: ${a.alternative}\n${a.summary}\n` +
-        "Approve this exception for that work only? The rules stay in force everywhere else, and refusing keeps the work under the rules as written.",
+        "Approve this exception for that work only? The rules stay in force everywhere else, and refusing keeps the work under the rules as written. " +
+        "Words of your own, with an option or without, decide nothing: they go to the PM, and the request waits for an option alone.",
       options: [
         { id: APPROVE_OPTION, label: "Approve for this work only", description: "The team departs from the rules as proposed, for that work and nothing else" },
         { id: REJECT_OPTION, label: "Refuse", description: "The rules stand; the work goes on as the rules say" },
@@ -1767,7 +1769,7 @@ export class TeamRun {
     const a = d.action;
     if (!actions.includes(a.kind)) return [`the action '${a.kind}' is not allowed now; allowed: ${actions.join(", ")}`];
     if (a.kind === "questions") {
-      const parsed = parseQuestions(a.questions.map((q) => ({ header: q.header, question: q.question, multiSelect: q.multi_select, options: q.options })));
+      const parsed = parseQuestions(a.questions.map((q) => ({ header: q.header, question: q.question, multiSelect: q.multi_select, options: q.options })), { open: true });
       if ("error" in parsed) return [`your questions cannot be shown: ${parsed.error}`];
     }
     if (a.kind === "brief" || a.kind === "change_request") {
@@ -1871,7 +1873,7 @@ export class TeamRun {
   }
 
   private pmQuestions(raw: Array<{ header: string; question: string; multi_select: boolean; options: Array<{ label: string; description: string }> }>): void {
-    const parsed = parseQuestions(raw.map((q) => ({ header: q.header, question: q.question, multiSelect: q.multi_select, options: q.options })));
+    const parsed = parseQuestions(raw.map((q) => ({ header: q.header, question: q.question, multiSelect: q.multi_select, options: q.options })), { open: true });
     if ("error" in parsed) return;
     const request = this.request("questions", parsed.questions);
     ledgerOpen(this.state.clarifications, request);

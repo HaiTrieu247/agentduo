@@ -1,6 +1,6 @@
 import type { DiscussionStep, Verdict } from "../events.js";
 import { attachmentDetail, type Attachment } from "../inputs/attachment-types.js";
-import { clarificationSection, type ClarificationEntry, type ClarifiedPair } from "../clarification/clarification.js";
+import { clarificationSection, QUESTION_FORM, type ClarificationEntry, type ClarifiedPair } from "../clarification/clarification.js";
 import type { AgentRole, Backend, GateConfig } from "../config/config.js";
 import { MAX_NOTES_PER_TURN } from "./context.js";
 import { describeGates, type GateResult } from "../quality/gates.js";
@@ -249,8 +249,8 @@ function askingSection(ctx: PromptContext, role: "planner" | "plan_reviewer" | "
         "list it in `open_questions`. Return `result.kind` `plan`.\n"];
     }
     return ["## Questions for the user\n" + ASK_RULES + " To ask, return `result.kind` `needs_clarification` with only `questions` (no plan): each " +
-      "has a short `header`, the `question`, `multi_select` (true when several options can apply) and 2 to 6 distinct `options`, each with a " +
-      "`label` and a `description` of what choosing it means. The user may also answer in their own words. You are then called again with the " +
+      "has a short `header`, the `question`, `multi_select` (true when several options can apply) and distinct `options`, each with a " +
+      "`label` and a `description` of what choosing it means. " + QUESTION_FORM + " You are then called again with the " +
       "answers and write the plan. A clear task goes straight to `result.kind` `plan` with the whole plan in `plan`." +
       (native ? " Do not use the AskUserQuestion tool in this call: asking is the `needs_clarification` result." : "") +
       " Do not ask again what the answers given to you already settle.\n"];

@@ -8,7 +8,7 @@ import { dirname, join } from "node:path";
 import { AgentRunner, type CallBudget } from "../agents/runner.js";
 import type { SchemaName } from "../agents/schema.js";
 import {
-  answerText, ledgerAnswer, ledgerClose, ledgerOpen, type ClarificationAnswer, type ClarificationQuestion, type ClarificationRequest, type ClarificationResponse,
+  answerText, ledgerAnswer, ledgerClose, ledgerOpen, MAX_OPTIONS, type ClarificationAnswer, type ClarificationQuestion, type ClarificationRequest, type ClarificationResponse,
 } from "../clarification/clarification.js";
 import { configFromSaved, type ConfigData } from "../config/config.js";
 import { Approvals } from "../crew/approvals.js";
@@ -25,21 +25,24 @@ import { attachmentLines } from "../workflow/prompts.js";
 import { slugify } from "../workflow/state.js";
 import { gapsDone, ideasChecked, liveIdea, rankable, researchJobKey, researchJobs, surveyDone, toCheck, toFix, type ResearchJob } from "./board.js";
 import { addClaims, recheckClaims, rewriteMarkers } from "./claims.js";
-import { researchMembers, researchProfile, type ResearchMember } from "./config.js";
+import { researchMembers, researchProfile, UNTIL_AGREED, type ResearchMember } from "./config.js";
 import { ROLE_IDENTITIES } from "./defaults.js";
 import { checkTable, renderDossier } from "./dossier.js";
 import { researchIdentities, researchIdentityDirs, type ResearchIdentities } from "./identity.js";
 import { ADVISOR_TITLE, countActivity, jobError, jobResult, jobTitle } from "./jobs.js";
-import { finalAnswer, processRecord, renderReport } from "./report.js";
-import type { Cli, Gap, Idea, ResearchBrief, ResearchJobRecord, ResearchPhase, ResearchState, ResearchWaiting, Topic } from "./model.js";
+import { finalAnswer, processRecord, renderReport, revisionAnswer } from "./report.js";
+import type { Cli, Gap, Idea, IdeaPlan, ResearchBrief, ResearchJobRecord, ResearchPhase, ResearchState, ResearchWaiting, Topic } from "./model.js";
 import { RESEARCH_ROLES } from "./config.js";
 import { aggregate } from "./ranking.js";
 import {
-  advisorActions, advisorPrompt, briefSection, critiquePrompt, dossierSection, gapCheckPrompt, gapsPrompt, ideasPrompt, noveltyPrompt, planPrompt, rankedSection,
-  rankingPrompt, searchSection, supportPrompt, surveyPrompt, topicsPrompt, type AdvisorOccasion, type JobFailure, type ResearchParts,
+  advisorActions, advisorPrompt, briefSection, critiquePrompt, dossierSection, frozenPlansSection, gapCheckPrompt, gapsPrompt, ideasPrompt, isMilestone, noveltyPrompt,
+  planPrompt, rankedSection, rankingPrompt, searchSection, supportPrompt, surveyPrompt, topicsPrompt, type AdvisorOccasion, type JobFailure, type ResearchParts,
 } from "./prompts.js";
-import { Experiments, killRuns, latestSetup, stepLine, type StageHost } from "./experiments/stage.js";
+import { awayText, batchLines, experimentsAnswer, experimentsFacts, verdictsSection } from "./experiments/render.js";
+import { paperAnswer, paperFacts } from "./paper/review.js";
+import { approvedSetup, contractContested, Experiments, handoverKey, killRuns, latestSetup, stepLine, thisMachine, type StageHost } from "./experiments/stage.js";
 import { PaperStage } from "./paper/stage.js";
+import { outOfRounds } from "./rounds.js";
 import { addSources, resolveSources } from "./sources.js";
 import { approvedBrief, latestBrief, nextSeq, nowIso, ResearchStore } from "./state.js";
 import {
@@ -79,6 +82,10 @@ const CHANGE = "change";
 const STOP = "stop";
 /** The option of the ideas' question that chooses none of them. */
 const NONE = "none";
+/** The options of the question about the plans the critic did not pass. */
+const ONE_MORE = "one_more";
+const UNTIL = "until_agreed";
+const LEAVE = "leave";
 /** What a message of files alone says. */
 const FILES_ALONE = "Look at the attached file(s).";
 
@@ -92,6 +99,8 @@ export function waitingText(kind: ResearchWaiting["kind"]): string {
     case "questions": return "answers";
     case "dossier": return "signature on the dossier";
     case "ideas": return "choice of ideas";
+    case "plans": return "decision on the plans the critic did not pass";
+    case "contracts": return "decision on the contracts the checks did not pass";
     case "brief": return "approval of the brief";
     case "gate": return "decision to go on to the next phase";
     case "run_setup": return "approval of the run setup";
@@ -256,6 +265,20 @@ export class ResearchRun {
     if (s.phase !== "DONE") return null;
     if (s.stage === 3) return "its paper is written: the run is done";
     const from = s.stage;
+    // Plans the critic did not pass: you are asked again whether to revise them, then the gate (when a plan is frozen).
+    if (from === 1 && this.revisable()) {
+      for (const p of s.plans) if (p.status === "contested") delete p.asked;
+      this.setPhase("PLAN");
+      this.save();
+      return null;
+    }
+    // Contracts the checks did not pass: you are asked again whether to revise them; the experiments' end and the gate come after.
+    if (from === 2 && this.experiments.revisable()) {
+      this.experiments.reopenContested();
+      this.setPhase("EXPERIMENTS");
+      this.save();
+      return null;
+    }
     if (!this.gateable(from)) {
       return from === 1 ? "no plan of it was frozen, or its dossier is no longer in your folder" : "none of its experiments has a verdict, or its dossier is no longer in your folder";
     }
@@ -442,6 +465,10 @@ export class ResearchRun {
     if (s.phase === "GAPS") return this.advanceGaps();
     if (s.phase === "IDEAS") return this.advanceIdeas();
     if (s.phase === "PLAN" && s.plans.length && s.plans.every((x) => x.status !== "drafting") && !this.loop.running.size) {
+      // A plan the critic did not pass: you decide whether the PI revises it (a version more, or until the critic agrees).
+      if (this.contestedToAsk().length) return s.waiting ? false : this.askPlans();
+      // A signed dossier (/research continue): your folder gets the revised plans, then the gate or the end.
+      if (s.written) return this.revisedSigned();
       this.refreshDossier();
       this.setPhase("DOSSIER");
       this.save();
@@ -464,10 +491,15 @@ export class ResearchRun {
         this.save();
         return true;
       }
-      return s.answered.includes(2) && !s.waiting ? this.gateOrDone(2) : false;
+      return s.answered.includes(2) && s.told.includes("phase 2") && !s.waiting ? this.gateOrDone(2) : false;
     }
     if (this.paper.advance(advisorBusy)) return true;
     if (!this.loop.running.size && this.paper.finish()) {
+      this.save();
+      return true;
+    }
+    // Done once the advisor told you (or agentduo, when its turn failed).
+    if (s.answered.includes(3) && s.told.includes("phase 3")) {
       this.setPhase("DONE");
       this.save();
       return true;
@@ -540,6 +572,114 @@ export class ResearchRun {
       this.paper.start(ideas);
       this.setPhase("PAPER");
     }
+  }
+
+  // ------------------------------------------------------------------ the plans the critic did not pass
+
+  /** Contested plans of a signed run whose dossier is still in your folder, before any gate let it go on: /research continue revises them. */
+  private revisable(): boolean {
+    const s = this.state;
+    return s.stage === 1 && s.plans.some((p) => p.status === "contested") && !!s.written && existsSync(join(this.o.workspace, s.written.dir)) &&
+      !s.gates.some((g) => g.from === 1 && g.go);
+  }
+
+  /** The contested plans you were not asked about at their latest version. */
+  private contestedToAsk(): IdeaPlan[] {
+    return this.state.plans.filter((p) => p.status === "contested" && p.asked !== p.versions.length);
+  }
+
+  /**
+   * Asks what becomes of the contested plans: one more version, versions until the critic agrees (`research/rounds.ts`
+   * ends them once they stop improving), or left contested; with several, which of them. The plans asked about are the
+   * request's subject, so the answer applies to them whatever happens in between.
+   */
+  private askPlans(): boolean {
+    const s = this.state;
+    const plans = this.contestedToAsk().slice(0, MAX_OPTIONS);
+    const blocking = this.o.cfg.quality_gates.blocking_severities;
+    const title = (id: string) => s.ideas.find((i) => i.id === id)?.title ?? "";
+    const open = (p: IdeaPlan) => (p.critiques.at(-1)?.issues ?? []).filter((x) => blocking.includes(x.severity));
+    const state = (p: IdeaPlan) => `version ${p.versions.length}, ${open(p).length} blocking issue(s) open: ${open(p).map((x) => `${x.id} ${x.issue}`).join("; ")}`;
+    const one = plans.length === 1 ? plans[0]! : null;
+    const names = plans.map((p) => p.idea);
+    const named = names.length === 1 ? names[0]! : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
+    const after = s.written ? "the gate to the experiments" : "the dossier";
+    const rounds: ClarificationQuestion = {
+      id: "rounds", header: "Plans", multiSelect: false,
+      question: (one
+        ? `The critic did not pass the plan of ${one.idea} (${title(one.idea)}) at ${state(one)}.`.slice(0, 700)
+        : `The critic did not pass the plans of ${named}.`) +
+        ` Revise ${one ? "it" : "them"} before ${after}? Each new version answers the last critique and the critic checks it again; only a frozen plan can go on to the experiments.`,
+      options: [
+        { id: ONE_MORE, label: "One more version", description: "The PI writes one more version; still blocked, you are asked again" },
+        { id: UNTIL, label: "Until agreed", description: "Versions go on until the critic passes one, or stop once two in a row leave no fewer blocking issues" },
+        { id: LEAVE, label: "Leave contested", description: s.written ? "The run goes on with the frozen plans, if any" : "The dossier records them as contested" },
+      ],
+    };
+    const which: ClarificationQuestion | null = one ? null : {
+      id: "which", header: "Which plans", multiSelect: true, question: "Which of them should the PI revise?",
+      options: plans.map((p) => ({ id: p.idea, label: `${p.idea} · ${title(p.idea)}`.slice(0, 200), description: state(p).slice(0, 1000) })),
+    };
+    return this.ask("plans", which ? [rounds, which] : rounds, names.join(","));
+  }
+
+  /** Your answer about the contested plans: the chosen ones go back to the PI with the versions you allowed, the rest stay contested. */
+  private plansDecided(answers: ClarificationAnswer[], subject: string | undefined): void {
+    const s = this.state;
+    const asked = (subject ?? "").split(",").map((id) => s.plans.find((p) => p.idea === id && p.status === "contested")).filter((p): p is IdeaPlan => !!p);
+    const rounds = answers.find((a) => a.questionId === "rounds");
+    const which = answers.find((a) => a.questionId === "which");
+    const words = rounds?.otherText?.trim() || null;
+    const ids = rounds?.optionIds ?? [];
+    // Your own words alone ask for one more version, with them.
+    const mode = ids.includes(UNTIL) ? "until" : ids.includes(ONE_MORE) || (words && !ids.includes(LEAVE)) ? "one" : "leave";
+    const picked = mode === "leave" ? [] : which ? asked.filter((p) => which.optionIds.includes(p.idea)) : asked;
+    for (const p of asked) p.asked = p.versions.length;
+    for (const p of picked) {
+      p.status = "drafting";
+      p.allowed = mode === "until" ? UNTIL_AGREED : p.versions.length + 1;
+      p.note = words;
+    }
+    const left = asked.filter((p) => !picked.includes(p)).map((p) => p.idea);
+    const text = [
+      picked.length ? `sent ${picked.map((p) => p.idea).join(", ")} back to the PI ${mode === "until" ? "until the critic agrees" : "for one more version"}` : "",
+      left.length ? `left ${left.join(", ")} contested` : "",
+    ].filter(Boolean).join("; ");
+    s.decisions.push({ kind: "plans", at: nowIso(), text: `${text}${words ? `: ${words}` : ""}` });
+  }
+
+  /**
+   * The contested plans of a signed run were revised or left (/research continue): the dossier in your folder gets the
+   * files that changed (a file you changed since the run wrote it is left as you made it, and only the run's copy is
+   * updated), REPORT.md its new numbers, and the chat where the plans stand; then the gate, or the end.
+   */
+  private revisedSigned(): boolean {
+    const s = this.state;
+    const w = s.written!;
+    const files = renderDossier(s, { shortlist: this.o.cfg.research.limits.shortlist });
+    const yours: string[] = [];
+    let changed = false;
+    for (const [path, text] of Object.entries(files)) {
+      const was = w.files.find((f) => f.path === path);
+      if (was?.digest === digest(text)) continue;
+      changed = true;
+      const abs = join(this.o.workspace, w.dir, ...path.split("/"));
+      if (was && existsSync(abs) && digest(readFileSync(abs, "utf8")) !== was.digest) {
+        yours.push(path);
+        this.o.store.writeDossier({ [path]: text });
+      } else this.writeDossierFile(path, text);
+    }
+    if (changed) this.writeReportFile();
+    if (yours.length) {
+      const text = `${yours.join(", ")} changed in ${w.dir} since the run wrote ${yours.length === 1 ? "it" : "them"}: left as you made ${yours.length === 1 ? "it" : "them"}; ` +
+        `the run's own dossier has the revised plans.`;
+      s.warnings.push(text);
+      this.o.bus.emit({ type: "warning", text });
+    }
+    this.say(revisionAnswer(s, changed));
+    this.setPhase("DOSSIER");
+    this.save();
+    return true;
   }
 
   /** An unclear gap is surveyed again, then checked again; a finished gap map opens the ideas. */
@@ -681,8 +821,9 @@ export class ResearchRun {
   }
 
   /** Opens an approval with the decider; its answer comes back through `decided`. */
-  private ask(kind: ResearchWaiting["kind"], question?: ClarificationQuestion, subject?: string): boolean {
-    const request = this.request(kind, [question ?? this.approvalQuestion(kind as "brief" | "ideas" | "dossier")]);
+  private ask(kind: ResearchWaiting["kind"], question?: ClarificationQuestion | ClarificationQuestion[], subject?: string): boolean {
+    const questions = Array.isArray(question) ? question : [question ?? this.approvalQuestion(kind as "brief" | "ideas" | "dossier")];
+    const request = this.request(kind, questions);
     ledgerOpen(this.state.clarifications, request);
     this.state.waiting = { kind, requestId: request.id, ...(subject ? { subject } : {}) };
     this.save();
@@ -719,12 +860,15 @@ export class ResearchRun {
     const words = a.otherText?.trim() || null;
     s.waiting = null;
     if (kind === "gate") this.gateDecided(subject === "3" ? 2 : 1, a.optionIds, words);
+    else if (kind === "plans") this.plansDecided(response.answers, subject);
+    else if (kind === "contracts") this.experiments.contractsDecided(response.answers, subject);
     else if (kind === "run_setup" || kind === "batch" || kind === "upload") this.experiments.decide(kind, subject, a);
     else if (kind === "paper_setup") this.paper.decide(kind, a);
     else if (kind === "dossier") {
       if (approve) {
         this.writeIntoWorkspace();
-        s.decisions.push({ kind: "dossier", at: nowIso(), text: `signed the dossier (written into ${s.written!.dir})` });
+        s.decisions.push({ kind: "dossier", at: nowIso(), text: `signed the dossier (written into ${s.written!.dir})${words ? `: ${words}` : ""}` });
+        if (words) this.userWords(`(signing the dossier) ${words}`);
         // The advisor's report of the run comes next (advisorOccasion); the run is done once it is written.
       } else {
         // The advisor answers, then writes its summary again: the dossier is asked again after it.
@@ -807,9 +951,14 @@ export class ResearchRun {
 
   /** The advisor moved on without the answers: its open questions are closed, so the run does not wait for them. */
   private closeQuestions(): void {
+    this.closeRequest((w) => w.kind === "questions");
+  }
+
+  /** The request the run waits on, closed when `which` (the advisor's action made it moot); asked again later if still due. */
+  private closeRequest(which: (w: NonNullable<ResearchState["waiting"]>) => boolean): void {
     const s = this.state;
     const w = s.waiting;
-    if (w?.kind !== "questions") return;
+    if (!w || !which(w)) return;
     const entry = s.clarifications.find((c) => c.id === w.requestId);
     if (entry?.status === "pending") {
       ledgerClose(s.clarifications, w.requestId, "cancelled", nowIso(), entry.callId);
@@ -846,8 +995,17 @@ export class ResearchRun {
     if (s.phase === "ABORTED" || s.phase === "DONE") return null;
     if (s.messages.length > s.advisorSeen && s.messages.at(-1)!.from === "user") return { kind: "conversation" };
     if (s.blocked?.reason === "search" && !s.blocked.told) return { kind: "search" };
-    if (s.stage === 2) return !s.runSetups.length && !s.waiting ? { kind: "run_setup" } : null;
-    if (s.stage === 3) return !s.paperSetups.length && !s.waiting ? { kind: "paper_setup" } : null;
+    if (s.stage === 2) {
+      // The milestones: batches handed over (their runbook), the phase's end. What follows each waits for it.
+      const handed = this.experiments.untold();
+      if (handed) return { kind: "handover", batches: handed };
+      if (s.answered.includes(2) && !s.told.includes("phase 2")) return { kind: "experiments_done" };
+      return !s.runSetups.length && !s.waiting ? { kind: "run_setup" } : null;
+    }
+    if (s.stage === 3) {
+      if (s.answered.includes(3) && !s.told.includes("phase 3")) return { kind: "paper_done" };
+      return !s.paperSetups.length && !s.waiting ? { kind: "paper_setup" } : null;
+    }
     if (s.phase === "IDEAS" && s.chosen === null && !s.ideasIntroduced && rankable(s).length && ideasChecked(s, this.members.filter((m) => m.role === "scout").map((m) => m.name)) &&
       (rankable(s).length < 2 || this.rankingSettled()) && !(rankable(s).length < 3 && s.ideaRounds < this.o.cfg.research.limits.max_idea_rounds)) {
       return { kind: "ideas" };
@@ -1059,16 +1217,20 @@ export class ResearchRun {
     const actions = advisorActions(s, occasion);
     const ranked = occasion.kind === "ideas" ? this.ranked() : null;
     const extra = occasion.kind === "search" ? searchSection(s, this.members.filter((m) => m.role === "scout")) : ranked ? rankedSection(ranked.rows, ranked.contested)
-      : occasion.kind === "summary" ? [dossierSection(s, this.status()), this.dossierChanges()].filter(Boolean).join("\n\n")
+      : occasion.kind === "summary" ? [dossierSection(s, this.status()), frozenPlansSection(s), this.dossierChanges()].filter(Boolean).join("\n\n")
         : occasion.kind === "report" ? [processRecord(s, nowIso()), dossierSection(s, this.status()), s.summary ? `## Your summary of the dossier\n${s.summary}` : ""].filter(Boolean).join("\n\n")
-          : s.stage === 2 ? this.experimentsSection() : s.stage === 3 ? this.paperSection() : "";
+          : occasion.kind === "handover" ? this.experiments.handoverSection(occasion.batches)
+            : occasion.kind === "experiments_done" ? [this.experimentsSection(), verdictsSection(s)].join("\n\n")
+              : s.stage === 2 ? this.experimentsSection() : s.stage === 3 ? this.paperSection() : "";
     const turn = () => this.call<AdvisorOut>(a, "advisor", "research_advisor", (session) => advisorPrompt({
       ...this.parts(a), ...session, occasion, seenMessages: session.identity ? 0 : seen, status: this.status(), extra,
     }), {
       unit: null, title: ADVISOR_TITLE[occasion.kind] ?? "The advisor's turn",
       check: (d) => [
         ...advisorProblems(d, actions, s), ...(occasion.kind === "failure" && !d.message?.trim() ? ["message is empty: tell the user what failed and what they can do"] : []),
+        ...(isMilestone(occasion) && !d.message?.trim() ? ["message is empty: write what the user is told now (What to do now)"] : []),
         ...(d.action.kind === "run_setup" && actions.includes("run_setup") ? this.experiments.setupProblems(d.action.run_setup) : []),
+        ...(d.action.kind === "send_back" && actions.includes("send_back") ? this.experiments.sendBackProblems(d.action.send_back) : []),
         ...(d.action.kind === "paper_setup" && actions.includes("paper_setup") ? this.paper.setupProblems(d.action.paper_setup) : []),
       ],
     });
@@ -1076,8 +1238,16 @@ export class ResearchRun {
     try {
       out = await turn();
     } catch (e) {
+      if (e instanceof Interrupted) throw e;
+      // A milestone is told in agentduo's words when the advisor's turn failed, so what waits for it goes on.
+      if (isMilestone(occasion)) {
+        this.o.bus.emit({ type: "warning", text: `The advisor could not tell you this (${jobError((e as Error).message)}): agentduo says it instead.` });
+        this.tell(occasion, null);
+        this.save();
+        return;
+      }
       // The report is the run's last step: without the advisor's text, agentduo's numbers are the report, and it says so.
-      if (occasion.kind !== "report" || e instanceof Interrupted) throw e;
+      if (occasion.kind !== "report") throw e;
       this.writeReport(null, `its turn failed: ${jobError((e as Error).message)}`);
       this.save();
       return;
@@ -1086,7 +1256,8 @@ export class ResearchRun {
     if (occasion.kind === "ideas") s.ideasIntroduced = true;
     s.advisorSeen = Math.max(s.advisorSeen, now);
     // The report turn's words are not posted: the chat ends with the run's last answer (`writeReport`).
-    if (out.message?.trim() && occasion.kind !== "report") this.say(out.message.trim());
+    if (isMilestone(occasion)) this.tell(occasion, out.message?.trim() || null);
+    else if (out.message?.trim() && occasion.kind !== "report") this.say(out.message.trim());
     const act = out.action;
     if (act.kind !== "none") this.closeQuestions();
     switch (act.kind) {
@@ -1100,7 +1271,13 @@ export class ResearchRun {
         this.writeReport(act.report.trim(), null);
         break;
       case "run_setup":
+        // A batch or its outputs asked about now are asked again under the setup you approve.
+        this.closeRequest((w) => w.kind === "batch" || w.kind === "upload");
         this.experiments.newSetup(act.run_setup);
+        break;
+      case "send_back":
+        this.closeRequest((w) => w.kind === "batch" && (w.subject ?? "").split(",").includes(act.send_back.batch.trim()));
+        this.experiments.advisorSendsBack(act.send_back);
         break;
       case "paper_setup":
         this.paper.newSetup(act.paper_setup);
@@ -1108,6 +1285,25 @@ export class ResearchRun {
       case "none": break;
     }
     this.save();
+  }
+
+  /**
+   * A milestone told: the advisor's words (agentduo's own when its turn failed), then agentduo's facts and links below
+   * them, in one message; then what waited for it goes on (the outputs asked for, the gate, the run done).
+   */
+  private tell(occasion: Extract<AdvisorOccasion, { kind: "handover" | "experiments_done" | "paper_done" }>, words: string | null): void {
+    const s = this.state;
+    if (occasion.kind === "handover") {
+      const facts = this.experiments.handoverFacts();
+      this.say([words ?? `RUNBOOK.md lists every run of ${occasion.batches.split(",").join(", ")}, what each is for, and how to run them all with run_all.sh.`, facts].join("\n\n"));
+      s.told.push(handoverKey(occasion.batches));
+    } else if (occasion.kind === "experiments_done") {
+      this.say(words ? `${words}\n\n${experimentsFacts(s)}` : experimentsAnswer(s));
+      s.told.push("phase 2");
+    } else {
+      this.say(words ? `${words}\n\n${paperFacts(s)}` : paperAnswer(s));
+      s.told.push("phase 3");
+    }
   }
 
   /** What the advisor is told of the experiments: the chosen plans, each experiment's step, the run setup. */
@@ -1122,7 +1318,18 @@ export class ResearchRun {
         return `- ${e.idea} · ${s.ideas.find((i) => i.id === e.idea)?.title ?? ""}: ${e.step}${e.verdict ? ` (${e.verdict.result})` : ""}${body ? `; the plan's data: ${body.data.join("; ")}; its compute: ${body.compute}` : ""}`;
       }),
       setup ? `Run setup v${setup.version}: ${setup.version === s.approvedRunSetup ? "approved" : setup.declined ? "the user asked for changes" : "waits for the user's approval"}.` : "No run setup yet.",
-    ].join("\n");
+      thisMachine(),
+      ...s.batches.filter((b) => b.decision === null).map((b) => `Waiting for the user's decision: ${b.id}, ${b.kind === "eval" ? `the check of ${b.idea}'s evaluator (only the ` +
+        "evaluator runs, on the PI's sample and wrong outputs)" : `${b.idea}'s ${b.kind} batch`}:\n${batchLines(s.runs.filter((r) => r.batch === b.id))}`),
+      ...s.batches.filter((b) => b.decision === "elsewhere").map((b) => {
+        const runs = s.runs.filter((r) => r.batch === b.id && r.state === "waiting");
+        const at = (rel: string) => join(this.o.workspace, rel).replace(/\\/g, "/");
+        const dir = s.experiments.find((e) => e.idea === b.idea)?.dir;
+        return runs.length ? `Waiting for the outputs of ${b.id}, ${b.idea}'s ${b.kind} batch, run ${awayText(approvedSetup(s))}: the user copies the experiment's ` +
+          `folder${dir ? ` ${at(dir)}` : ""} there, runs each command in its code/ folder as it is, puts each run's outputs back into its folder on this machine ` +
+          `(what it printed into log.txt beside it), and answers Done; agentduo then scores them:\n${runs.map((r) => `- ${r.id} ${r.name}: \`${r.command}\` → ${at(r.dir)}/outputs/`).join("\n")}` : "";
+      }),
+    ].filter(Boolean).join("\n");
   }
 
   /** What the advisor is told of the paper: the results it reports, and where it stands. */
@@ -1444,11 +1651,12 @@ export class ResearchRun {
     body.refutes = rewriteMarkers(body.refutes, all);
     plan.versions.push(body);
     (plan.answers ??= [])[plan.versions.length - 1] = out.answers;
+    if (plan.note) plan.note = null;
     this.save();
     this.ledger();
   }
 
-  /** A critic's critique of a plan's new version: passed, it is frozen; its blocking issues unchanged or the last round, contested. */
+  /** A critic's critique of a plan's new version: passed, it is frozen; its blocking issues unchanged, or its rounds over (`outOfRounds`), contested. */
   private async critiqueTurn(name: string, unit: string): Promise<void> {
     const s = this.state;
     const m = this.member(name);
@@ -1467,10 +1675,13 @@ export class ResearchRun {
     const previous = plan.critiques.at(-1);
     plan.critiques.push({ version, by: m.name, sameCli: m.backend === pi.backend, verdict: out.verdict, issues });
     const blockers = (list: typeof issues) => list.filter((x) => blocking.includes(x.severity)).map((x) => x.id).sort().join(",");
+    // The versions you allowed it when it was contested, else the run's limit (a number, or until the critic agrees).
+    const limit = plan.allowed ?? this.o.cfg.research.limits.max_plan_rounds;
+    const counts = plan.critiques.map((c) => c.issues.filter((x) => blocking.includes(x.severity)).length);
     if (!blockers(issues)) {
       plan.status = "frozen";
       plan.frozen = { version, at: nowIso(), digest: digest(JSON.stringify(plan.versions[version - 1])) };
-    } else if (version >= this.o.cfg.research.limits.max_plan_rounds || (previous && blockers(previous.issues) === blockers(issues))) {
+    } else if (outOfRounds(limit, version, counts) || (previous && blockers(previous.issues) === blockers(issues))) {
       plan.status = "contested";
     }
     this.save();
@@ -1600,5 +1811,9 @@ export function researchStatusText(s: ResearchState): string {
       `${s.runs.filter((r) => r.state === "failed" || r.state === "lost" || r.state === "timed_out").length} failed or lost); ${(s.compute.sec / 3600).toFixed(2)} h on this machine.` : "",
     s.paper ? `Paper: ${s.paper.status}; ${s.paper.versions.length} version(s)${s.paper.reviews.length ? `, scored ${s.paper.reviews.map((r) => `v${r.version} ${r.overall}/10`).join(", ")}` : ""}${s.paper.best ? `; v${s.paper.best} kept` : ""}.` : "",
     s.phase === "DONE" && s.stage < 3 && s.gates.at(-1)?.go === false ? "It stopped at a gate: /research continue asks again." : "",
+    s.phase === "DONE" && s.stage === 1 && s.plans.some((p) => p.status === "contested")
+      ? "Plans the critic did not pass are contested: /research continue asks whether the PI should revise them." : "",
+    s.phase === "DONE" && s.stage === 2 && s.experiments.some(contractContested)
+      ? "Contracts the checks did not pass ended their experiments without a verdict: /research continue asks whether the PI should revise them." : "",
   ].filter(Boolean).join("\n");
 }

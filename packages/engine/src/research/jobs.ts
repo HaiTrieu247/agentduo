@@ -49,6 +49,9 @@ export const ADVISOR_TITLE: Record<string, string> = {
   report: "Write the final report",
   run_setup: "Ask how and where to run the experiments",
   paper_setup: "Ask how to write the paper",
+  handover: "Tell you what the runbook holds",
+  experiments_done: "Tell you what the experiments found",
+  paper_done: "Tell you the paper is done",
 };
 
 const count = <T extends string>(items: readonly T[], words: Record<T, string>): string =>
@@ -64,7 +67,8 @@ export function jobResult(kind: string, data: unknown): string {
         : d.action.kind === "brief" || d.action.kind === "change_brief" ? `wrote a brief: ${d.action.brief.title}`
           : d.action.kind === "summary" ? "wrote the dossier's summary"
             : d.action.kind === "report" ? "wrote the final report"
-              : d.action.kind === "run_setup" ? "wrote a run setup" : d.action.kind === "paper_setup" ? "wrote a paper setup" : "";
+              : d.action.kind === "run_setup" ? "wrote a run setup" : d.action.kind === "paper_setup" ? "wrote a paper setup"
+                : d.action.kind === "send_back" ? `sent ${d.action.send_back.batch} back to its author` : "";
       return [said, did].filter(Boolean).join("; ") || "nothing to say";
     }
     case "topics": return plural((data as TopicsOut).topics.length, "topic");

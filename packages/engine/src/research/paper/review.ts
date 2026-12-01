@@ -47,18 +47,36 @@ export function reviewDoc(p: Paper): string {
   return `${out.join("\n").trimEnd()}\n`;
 }
 
-/** The phase's last answer, posted as the advisor's: the abstract, the links, the scores round by round, what to check. */
+const paperDir = (s: ResearchState): string => `${(s.written?.dir ?? "").replace(/\\/g, "/")}/paper`;
+
+/** What agentduo adds below the advisor's words at the run's end: the paper to read, and where the rest is. */
+export function paperFacts(s: ResearchState): string {
+  const p = s.paper!;
+  const dir = paperDir(s);
+  const report = `${(s.written?.dir ?? "").replace(/\\/g, "/")}/REPORT.md`;
+  if (!p.best) return `What the PI wrote is in the run's own folder; the review rounds are in [REVIEW.md](${dir}/REVIEW.md).`;
+  return `The paper: [${p.compiled ? "main.pdf" : "main.tex"}](${dir}/${p.compiled ? "main.pdf" : "main.tex"}). The review rounds are in ` +
+    `[REVIEW.md](${dir}/REVIEW.md), and what to check yourself in [REPORT.md](${report}).`;
+}
+
+/** The run's last answer when the advisor's turn failed: agentduo's words alone. */
 export function paperAnswer(s: ResearchState): string {
   const p = s.paper!;
-  const dir = `${(s.written?.dir ?? "").replace(/\\/g, "/")}/paper`;
   const best = p.best ? p.versions[p.best - 1] : null;
-  if (!best) return `The paper was not finished: ${p.stopped ?? "no version passed agentduo's checks"}. What the PI wrote is in the run's own folder.`;
-  const rounds = p.reviews.map((r) => `- v${r.version}: ${scoreLine(r)}${r.version === p.best ? " (kept)" : ""}`).join("\n");
+  if (!best) return `The paper was not finished: ${p.stopped ?? "no version passed agentduo's checks"}. ${paperFacts(s)}`;
+  return `Everything is done: the paper is written. Read it.\n\n${paperFacts(s)}`;
+}
+
+/** The paper's part of REPORT.md that is not a number: its title and abstract, its files (beside REPORT.md), and what to check yourself. */
+function paperRecord(s: ResearchState): string {
+  const p = s.paper!;
+  const dir = "paper";
+  const best = p.best ? p.versions[p.best - 1] : null;
+  if (!best) return "";
   return [
-    `The paper is written: **${best.title}** (version ${p.best}${p.pages ? `, ${p.pages} page${p.pages === 1 ? "" : "s"}` : ""}).`,
+    `**${best.title}** (version ${p.best}${p.pages ? `, ${p.pages} page${p.pages === 1 ? "" : "s"}` : ""})`,
     `> ${best.abstract.trim().replace(/\n+/g, " ")}`,
     `Files: [main.tex](${dir}/main.tex)${p.compiled ? `, [main.pdf](${dir}/main.pdf)` : ""}, [refs.bib](${dir}/refs.bib), [results.tex](${dir}/results.tex), and the review rounds in [REVIEW.md](${dir}/REVIEW.md).`,
-    `The rounds:\n${rounds}${p.stopped ? `\nThey ended because ${p.stopped}.` : ""}`,
     "What to check yourself: that each cited work says what the paper says it does (the critic read them, not you); each number against EXPERIMENTS.md " +
       `(every \\res comes from the run ledger); the framing of a refuted or inconclusive result; ${p.compiled ? "the PDF's layout" : "that it compiles (agentduo did not compile it)"}; ` +
       "and the authors, which agentduo never writes.",
@@ -70,6 +88,7 @@ export function paperNumbers(s: ResearchState): string {
   if (!p) return "";
   return [
     "### The paper",
+    paperRecord(s),
     `Versions: ${p.versions.length}; kept: ${p.best ? `v${p.best}` : "none"}; compiled: ${p.compiled ? `yes${p.pages ? ` (${p.pages} pages)` : ""}` : "no"}.`,
     p.reviews.length ? ["| Version | Overall | Soundness | Evidence | Honesty | Clarity | Issues |", "|---|---|---|---|---|---|---|",
       ...p.reviews.map((r) => `| ${r.version} | ${r.overall} | ${r.scores.soundness} | ${r.scores.evidence} | ${r.scores.honesty} | ${r.scores.clarity} | ${r.issues.length} |`)].join("\n") : "",

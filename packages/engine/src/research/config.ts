@@ -19,6 +19,13 @@ export interface ResearchMemberEntry {
   args?: string[];
 }
 
+/** A round limit that is no number: versions go on until the critic passes them, or stop once they stop improving (`research/rounds.ts`). */
+export const UNTIL_AGREED = "until_agreed";
+/** The versions a critiqued loop may reach: a number (the first included), or until the critic agrees. */
+export type RoundLimit = number | typeof UNTIL_AGREED;
+/** The limits that may be `until_agreed`: the loops a critic ends by passing a version. */
+export const ROUND_LIMITS = ["max_plan_rounds", "max_contract_rounds", "max_paper_rounds"] as const;
+
 export interface ResearchLimits {
   /** Topics the PI may split the survey into. */
   max_topics: number;
@@ -28,18 +35,18 @@ export interface ResearchLimits {
   shortlist: number;
   /** Rounds of ideas, the first included. */
   max_idea_rounds: number;
-  /** Versions of a plan, the first included. */
-  max_plan_rounds: number;
+  /** Versions of a plan, the first included, or until the critic passes one. */
+  max_plan_rounds: RoundLimit;
   /** Contested pairs judged once more. */
   max_duels: number;
-  /** Versions of an experiment's contract, the first included (phase 2). */
-  max_contract_rounds: number;
+  /** Versions of an experiment's contract, the first included, or until the critic passes one (phase 2). */
+  max_contract_rounds: RoundLimit;
   /** Times the engineer fixes an experiment a review sent back. */
   max_fix_rounds: number;
   /** Runs at once on this machine. */
   max_parallel_runs: number;
-  /** Versions of the paper, the first included (phase 3). */
-  max_paper_rounds: number;
+  /** Versions of the paper, the first included, or until no blocking issue is left (phase 3). */
+  max_paper_rounds: RoundLimit;
   /** Hours of runs on this machine in all, when the run setup names none. */
   max_compute_hours: number;
 }
@@ -91,6 +98,8 @@ const NAME = /^[a-z0-9][a-z0-9_-]{0,39}$/;
 const EFFORTS: Record<Cli, readonly string[]> = { claude: CLAUDE_EFFORTS, codex: CODEX_EFFORTS };
 const isPlainObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const isPosInt = (v: unknown): boolean => Number.isInteger(v) && (v as number) >= 1;
+/** A round limit as a config holds it: a positive integer, or `until_agreed`. */
+export const isRoundLimit = (v: unknown): v is RoundLimit => v === UNTIL_AGREED || isPosInt(v);
 const isModel = (v: unknown): boolean => typeof v === "string" && !!v.trim() && v.length <= 200 && !/[\s\u0000-\u001f]/.test(v);
 /** The name of an environment variable (the OpenAlex key's). */
 export const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -139,8 +148,11 @@ export function researchConfigErrors(cfg: ResearchConfig, levels: TeamConfig["le
   if (!isPosInt(cfg.max_parallel)) errors.push("research.max_parallel must be a positive integer");
   if (!isPlainObject(cfg.limits)) errors.push("research.limits must be a mapping");
   else {
-    for (const key of ["max_topics", "max_ideas", "shortlist", "max_idea_rounds", "max_plan_rounds", "max_contract_rounds", "max_parallel_runs", "max_paper_rounds", "max_compute_hours"] as const) {
+    for (const key of ["max_topics", "max_ideas", "shortlist", "max_idea_rounds", "max_parallel_runs", "max_compute_hours"] as const) {
       if (!isPosInt(cfg.limits[key])) errors.push(`research.limits.${key} must be a positive integer`);
+    }
+    for (const key of ROUND_LIMITS) {
+      if (!isRoundLimit(cfg.limits[key])) errors.push(`research.limits.${key} must be a positive integer or ${UNTIL_AGREED}`);
     }
     if (isPosInt(cfg.limits.shortlist) && cfg.limits.shortlist > 5) {
       errors.push("research.limits.shortlist must be between 1 and 5 (a question shows at most 6 options, one of them 'none')");

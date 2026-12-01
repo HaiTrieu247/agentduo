@@ -10,7 +10,7 @@ export function emptyResearch(over: Partial<ResearchState> = {}): ResearchState 
     briefs: [], approvedBrief: null, topics: [], sources: [], claims: [], gaps: [], ideas: [], ideaRounds: 0, proposals: [], ideasIntroduced: false, sourcesRetried: false, rankings: [], duels: [],
     chosen: null, plans: [], summary: null, decisions: [], members: [], searchable: {}, searchNotes: {}, blocked: null, outcome: null, written: null, messages: [],
     advisorSeen: 0, sessions: {}, clarifications: [], waiting: null,
-    usage: { calls: 0, unpricedCalls: 0, costUsd: 0, tokens: 0, workSec: 0, byMember: {} }, budget: null, warnings: [], seq: 0, jobs: [], phases: [], report: null, ...laterStages(), ...over,
+    usage: { calls: 0, unpricedCalls: 0, costUsd: 0, tokens: 0, workSec: 0, byMember: {} }, budget: null, warnings: [], seq: 0, jobs: [], phases: [], report: null, ...laterStages(), told: [], ...over,
   };
 }
 
@@ -84,7 +84,7 @@ export const researchOut = {
     runSetup: (ideas: string[] = ["I1"], over: Record<string, unknown> = {}) => ({ message: "Here is how the experiments would run.", action: { kind: "run_setup" as const, run_setup: {
       local: { hardware: "a laptop, CPU only", environment: "a venv the engineer makes in code/", notes: null },
       elsewhere: { kind: "none", how: null, hardware: null },
-      ideas: ideas.map((idea) => ({ idea, pilot: "local", full: "local", form: "scripts" })),
+      ideas: ideas.map((idea) => ({ idea, pilot: "local", full: "local", form: "scripts" })), handover: "each",
       data: "Downloaded into data/ of each experiment", max_run_minutes: 10, max_compute_hours: null, notes: null, ...over,
     } } }),
     paperSetup: (over: Record<string, unknown> = {}) => ({ message: "Here is how the paper would be written.", action: { kind: "paper_setup" as const, paper_setup: {

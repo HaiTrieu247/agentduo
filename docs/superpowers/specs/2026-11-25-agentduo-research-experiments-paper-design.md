@@ -35,11 +35,23 @@ Phase 3: paper setup (approved) → draft → agentduo's checks → compile → 
   may go on, with "Stop here". It can be put off; `/resume` asks it again. "Stop here" ends the run (`DONE`), keeping
   everything. A refuted idea can go into the paper: a refuted idea is a result.
 - `/research continue` asks the next gate again for this conversation's own run: a run that stopped at a gate, or one
-  that ended phase 1 before phases 2 and 3 existed.
+  that ended phase 1 before phases 2 and 3 existed. A run with contested plans is asked about them first (the research
+  design's "Contested plans"), and a run that ended phase 2 with contested contracts, before any gate to the paper, is
+  asked about those (`Experiments.reopenContested`): phase 2 ends again, its `EXPERIMENTS.md` and last answer written
+  anew, then the gate to the paper.
 - `state.stage` (1, 2, 3) is where the run is; `state.gates` records each answer. Phases: `EXPERIMENTS` and `PAPER`
   after `DOSSIER`. `DONE` follows "Stop here" or the paper.
-- Each phase ends the same way: the advisor's last answer of the phase (agentduo's words and the phase's links, posted as
-  the advisor's message), then the gate. REPORT.md gains agentduo's numbers of the phase.
+- Each phase ends the same way: the advisor tells you what came of it, then the gate. REPORT.md gains agentduo's numbers
+  of the phase. (Revised 2026-11-30: phases 2 and 3 ended with agentduo's English text, and a hand-over said nothing in
+  the chat; the user asked for a summary in their language at each milestone.) A milestone is an advisor turn of its own
+  (`MILESTONES`: `handover`, `experiments_done`, `paper_done`, action `none`, a message required), recorded in
+  `state.told` (`handover:<ids>`, `phase 2`, `phase 3`); `tell` posts one message, the advisor's words and then agentduo's
+  facts and links (`handoverFacts`, `experimentsFacts`, `paperFacts`). What follows it waits for it: the outputs asked
+  for after a hand-over, the gate after phase 2, `DONE` after phase 3. A turn that fails is told in agentduo's words
+  (`experimentsAnswer`, `paperAnswer`, a warning first), so the run goes on. Phase 2's verdicts stay agentduo's: the
+  advisor is given them (`verdictsSection`) and explains them. A run saved before counts the phases it ended as told.
+  Phase 1's summary (the chat's last word on it) also says each frozen plan's idea, steps, data and source, baselines
+  and metrics (`frozenPlansSection` in its prompt).
 
 ## Roles
 
@@ -53,18 +65,38 @@ batch and reviews the paper.
 ### Run setup
 
 Right after gate 1→2, the advisor asks how and where to run (action `questions`), then writes a run setup (action
-`run_setup`), which the user approves or sends back (like the brief):
+`run_setup`), which the user approves or sends back (like the brief). A fact only the user can write (the CPU's cores,
+the memory, the GPU's model, hours) is an open question, with no options (revised 2026-11-27): the answer carries only
+the chosen option's label and the user's words, never an option's description, so a detail asked inside an option
+never arrived. Hours in all are asked only when runs are on this machine (`max_compute_hours` counts it alone).
+The questions come in order (revised 2026-11-30): where the runs go first, as a question of its own whose options ask
+for the hardware there (the user writes it with the choice); then only what that leaves open, about the places chosen.
+Questions asked together never depend on one another (`QUESTION_FORM`): a run of 2026-11-29 asked "where?" and "if
+here, how many cores?" at once, and the user, who chose a server, had to answer the second for the server. The advisor
+is told this machine's system, CPU and memory as agentduo reads them (`thisMachine`; never its GPU). With no
+experiment's run on this machine, `local.hardware` is null and nothing about it is asked (`setupProblems` wants it only
+when an idea runs here), and `max_run_minutes` may be null: no limit (before, "no limit" became 2147483647 minutes).
 
 | Field | Holds |
 |---|---|
-| `local` | this machine: hardware, environment (an existing conda env, or a venv the engineer makes), notes |
+| `local` | this machine: hardware (null with no run here), environment (an existing conda env, or a venv the engineer makes), notes |
 | `elsewhere` | `none`, `colab`, `server` or `cluster`, how one runs there, its hardware |
 | `ideas[]` | per idea: where the pilot and the full batch run by default, and the code's form (`scripts`, `notebook`, `slurm`) |
+| `handover` | batches run elsewhere: `each` on its own as soon as it is ready, or `together` (every experiment's pilots at once, then every full batch); an older setup has none: `each` |
 | `data` | where the data comes from and where it goes |
-| `max_run_minutes`, `max_compute_hours` | a run's time limit; the hours of runs on this machine in all |
+| `max_run_minutes`, `max_compute_hours` | a run's time limit on this machine (null: none); the hours of runs on this machine in all |
 
 The approval shows each plan's own compute next to it. A message to the advisor may lead to a new setup version, which
-is approved again and applies to the batches not yet run.
+is approved again and applies to the batches not yet run: approving it asks again about every batch it changes (where it
+runs, or how it is handed over) that has not run (queued here, or handed over with nothing brought back), and an open
+batch or outputs question is closed when the advisor writes it (`reopen`, revised 2026-11-30).
+
+**Your words on a decision** (revised 2026-11-30). Words alone on a batch, the evaluator check or a batch's outputs go
+to the advisor, which acts on them, not only answers: a question is answered and the decision asked again after its
+turn; a change of where or how the runs go, or of the hand-over, is a new run setup (action `run_setup`); a change of a
+waiting batch goes back to its author with what to change (action `send_back`, allowed while a batch waits, checked by
+`sendBackProblems`). The advisor never decides a batch: approving runs is the user's. Before, it could only answer, so
+a user who asked for everything at once (a setup note the flow could not express) was asked the same question again.
 
 ### One experiment
 
@@ -79,25 +111,54 @@ Each chosen idea gets `research/<slug>/experiments/<idea>/` (`eval/`, `code/`, `
 2. **Contract check** (critic on another CLI than the PI, `research_contract_check`): the rule says what the frozen
    plan's *supports* and *refutes* say, no looser; the evaluator computes the metrics as the plan defines them. `revise`
    goes back to 1, at most `max_contract_rounds`; then the contract is contested and the experiment ends inconclusive.
+   `until_agreed` goes on until a version passes both checks, and ends once two versions in a row leave no fewer
+   problems (a revise's blocking issues, or one for a failed evaluator check).
+   A contested contract (`Experiment.contested`; an older run's is read from its `ended`, `contractContested`) the
+   user was not asked about at its latest version (`roundsAsked`) is asked about (revised 2026-11-27, `waiting.kind`
+   `contracts`, the experiments as its subject): *One more version*, *Until agreed* or *Leave contested*, and with
+   several, which of them, as for contested plans. One sent back goes on at step `contract` with `allowed` (one more
+   version, or `until_agreed`) over the run's limit, the user's words reach the PI with it (`contractNote`), and words
+   alone ask for one more version. Phase 2 ends only once every contested contract was asked about.
 3. **Evaluator check:** a batch of agentduo's own (two runs of the evaluator, on `sample` and `wrong`), approved like
    any batch, on this machine. `sample` must yield every metric; `wrong`, standing for every run, must not satisfy `supports` (that rule alone:
    equal scores also make a relative `refutes` hold, which would hide it). A failure goes
-   back to the PI with the output (a contract round).
+   back to the PI with the output (a contract round). Its question (revised 2026-11-30) says that only the evaluator
+   runs, and offers *Run on this machine*, *Send it back to the PI* (a contract round; the user's words are its
+   `evalFailure`) and *Skip it*. Words alone are for the advisor: they become the user's message, the batch is held
+   (`Batch.heldUntil`) until the advisor has answered them, and then asked again. Before, words alone sent it back, so a
+   user asking how heavy the check was cost a contract version; the advisor's prompt now lists the batches waiting for a
+   decision, with their commands.
 4. **Freeze:** agentduo copies `eval/` into the run's folder with its digest. Every later score is computed by that
    copy (in its own folder), so an edit of `eval/` in the workspace changes nothing (agentduo warns). Changing the
    contract after a result exists is a deviation only the user can grant; the paper must mention it.
 5. **Code and pilot batch** (engineer, `research_engineer`): code in `code/` in the setup's form, and a batch: runs with
    a name from the contract, kind, purpose, command (run in `code/`, `{out}` is the run's output folder), seed, subset,
    minutes. A pilot runs on a subset: at least the idea and a baseline.
-6. **Batches.** agentduo shows the batch (a `batch` document: every command) and asks: *Run on this machine*, *I'll
-   run them elsewhere*, *Skip this batch*; the setup's choice comes first. Only the listed commands run; a changed one is
-   a new batch.
+6. **Batches.** agentduo shows the batch (a `batch` document: every run's purpose and command) and asks to approve it
+   where the approved setup runs it (*I'll run them on the server*, named by `elsewhere.kind`, or *Run on this
+   machine*), then the other place only when the setup uses it at all, *Send it back to <engineer>* (the user's words
+   are what to change) and *Skip this batch*. Words alone go to the advisor and hold the batch, as for the evaluator
+   check. (Revised 2026-11-30: before, every batch offered both places, and words alone sent it back to its engineer,
+   so a user asking what a batch runs got no answer and a new batch, asked again.) Only the listed commands run; a
+   changed one is a new batch.
+   - *Together* (`handover: together`): a pilot or full batch run elsewhere waits until every experiment that will still
+     hand over a batch of its kind elsewhere has one waiting (not held for the advisor), then they are asked at once
+     ("Pilot batches", "Full batches"; `handoverGroup`, pure), so the pilots go out together, are reviewed, and the full
+     batches go out together. Every hand-over elsewhere, one batch or several, writes `experiments/RUNBOOK.md` and
+     `run_all.sh` (through `writeDossierFile`): every command in order, each in its experiment's `code/`, what it prints
+     into `log.txt` beside its outputs; the batches handed over together (`Batch.handover`) are asked for their outputs
+     at once, after the advisor told the user what the runbook holds (`untold`, `handoverSection`: each run and its
+     purpose, what a pilot and a full batch serve). A batch asked again under a new setup is told again when handed over.
    - *This machine:* each run starts detached under a small Node wrapper (`runs/R12/`: `stdout.log`, `stderr.log`,
      `exit.json`), at most `max_parallel_runs` at once, killed after `max_run_minutes`. It survives Esc, a closed app or
      a stopped run; `/resume` reads `exit.json`, waits for a wrapper still alive, and marks one gone without it `lost`.
      `/research abort` kills them.
    - *Elsewhere:* agentduo asks to bring back each run's outputs into `runs/R12/outputs/` and its log into
-     `runs/R12/log.txt`, then *Done*; it then scores them here with the frozen evaluator (the question says so).
+     `runs/R12/log.txt`, then *Done*; it then scores them here with the frozen evaluator (the question says so, and
+     names the experiments folder to copy there and each run's folder here, absolute). Words alone go to the advisor
+     (whose prompt lists the outputs awaited and where they go) and hold the question; *Done* while every run's
+     folder is empty changes nothing and asks again, saying so (`Batch.nothingBack`). (Revised 2026-11-30: before,
+     words alone counted as *Done*, every run failed for want of outputs, and the pilot review started a fix round.)
    - Every finished run is scored by the frozen evaluator (approved with the batch). Hours on this machine count against
      `max_compute_hours`; reaching it stops the run, and `/resume` raises it.
 7. **Pilot review** (critic on another CLI than the engineer, `research_run_review`): reads the code, logs and metrics:
@@ -142,17 +203,21 @@ A critic on another CLI than the PI reviews each version in a fresh session (`re
 at hand (the dossier, the contracts, EXPERIMENTS.md, the runs' folders, the code): scores 1–10 for soundness, evidence,
 honesty and clarity, an overall score, and issues. The PI revises; agentduo keeps a revision only when the overall score
 rises, or stays equal with no axis lower (PaperOrchestra); otherwise it goes back to the best version and stops. It stops
-too at `max_paper_rounds` versions, or when no blocking issue is left. `REVIEW.md` records every round.
+too at `max_paper_rounds` versions (`until_agreed`: once two reviews in a row find no fewer blocking issues), or when no
+blocking issue is left. `REVIEW.md` records every round.
 
 `research/<slug>/paper/` holds `main.tex`, `refs.bib`, `results.tex`, `data/`, `REVIEW.md` and, compiled, `main.pdf`
-(compiled in the run's folder; only the PDF is copied). The advisor's last answer gives the abstract, the links, the
-scores round by round, and what the user should check themselves.
+(compiled in the run's folder; only the PDF is copied). The run's last answer is short: the advisor says everything is
+done and to read the paper, and agentduo adds the link (the PDF when compiled, else `main.tex`). The title, the abstract,
+the files and what the user should check themselves are in REPORT.md (`paperNumbers`), the scores round by round in
+`REVIEW.md`.
 
 ## Configuration
 
 - `research.members` takes role `engineer` (optional; default: one per CLI).
 - `research.limits`: `max_contract_rounds` (2), `max_fix_rounds` (2), `max_parallel_runs` (1), `max_paper_rounds` (3),
   `max_compute_hours` (24: the cap when a setup names none). Settings → Research shows them; next-run, as the others.
+  `max_contract_rounds` and `max_paper_rounds` also take `until_agreed` (the *Until agreed* box).
 - No new dependency; LaTeX is the user's `latexmk`, found on PATH.
 
 ## Surfaces

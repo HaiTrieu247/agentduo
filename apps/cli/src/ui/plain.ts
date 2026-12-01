@@ -1,4 +1,4 @@
-import { answerSummary, type ClarificationAnswer, type ClarificationQuestion, type ClarificationResponse } from "@agentduo/engine/clarification/clarification";
+import { answerSummary, isOpen, type ClarificationAnswer, type ClarificationQuestion, type ClarificationResponse } from "@agentduo/engine/clarification/clarification";
 import { decisionCommand } from "@agentduo/engine/workflow/decisions";
 import type { Activity, ClarificationDecider, Decider, DuoEvent, EventBus, PermissionAnswer, PermissionDecider } from "@agentduo/engine/events";
 import { cliTokensText, cliUsageText, usageSummaryText } from "@agentduo/engine/cli-usage";
@@ -54,27 +54,31 @@ export function plainPermissionDecider(ask: (question: string) => Promise<string
 export function plainQuestionText(q: ClarificationQuestion, index: number, total: number): string {
   const lines = [`  ${total > 1 ? `Question ${index + 1} of ${total}` : "Question"}${q.header ? ` [${q.header}]` : ""}: ${q.question}`];
   q.options.forEach((o, i) => lines.push(`    ${i + 1}) ${o.label}${o.description ? ` — ${o.description}` : ""}`));
-  lines.push(q.multiSelect
-    ? "  Reply with numbers separated by commas (e.g. 1,3); add your own words after a |  (e.g. 1,3 | also X), or write only your own words."
-    : "  Reply with a number, or write your own answer. (To answer with words that are only a number, start them with 'other:'.)");
+  lines.push(isOpen(q)
+    ? "  Reply with your answer."
+    : q.multiSelect
+      ? "  Reply with numbers separated by commas (e.g. 1,3); add your own words after a |  (e.g. 1,3 | also X), or write only your own words."
+      : "  Reply with a number; add details after a |  (e.g. 2 | 32 cores), or write your own answer. (To answer with words that are only a number, start them with 'other:'.)");
   lines.push("  Enter alone = answer later.");
   return lines.join("\n");
 }
 
 /**
- * What one reply in a terminal means for one question: option numbers, the user's own words, or nothing yet. Words that are
- * not all option numbers are the user's own; `other:` forces them to be. Nothing is guessed: a number outside the options,
- * or several for a single-choice question, is an error to correct.
+ * What one reply in a terminal means for one question: option numbers (with words after a `|`), the user's own words, or
+ * nothing yet. Words that are not all option numbers are the user's own; `other:` forces them to be, and an open question
+ * (no options) takes every reply as words. Nothing is guessed: a number outside the options, or several for a
+ * single-choice question, is an error to correct.
  */
 export function parsePlainReply(q: ClarificationQuestion, reply: string):
   { kind: "answer"; optionIds: string[]; otherText: string | null } | { kind: "later" } | { kind: "error"; message: string } {
   const text = reply.trim();
   if (!text) return { kind: "later" };
+  if (isOpen(q)) return { kind: "answer", optionIds: [], otherText: text };
   if (/^other:/i.test(text)) {
     const words = text.slice(text.indexOf(":") + 1).trim();
     return words ? { kind: "answer", optionIds: [], otherText: words } : { kind: "error", message: "write your own answer after 'other:'" };
   }
-  const [head = "", ...rest] = q.multiSelect ? text.split("|") : [text];
+  const [head = "", ...rest] = text.split("|");
   const tail = rest.join("|").trim();
   const tokens = head.split(",").map((t) => t.trim()).filter(Boolean);
   if (tokens.length && tokens.every((t) => /^\d+$/.test(t))) {
@@ -85,7 +89,7 @@ export function parsePlainReply(q: ClarificationQuestion, reply: string):
     if (!q.multiSelect && numbers.length > 1) return { kind: "error", message: "this question takes one answer" };
     return { kind: "answer", optionIds: numbers.map((n) => q.options[n - 1]!.id), otherText: tail || null };
   }
-  // Not numbers: the user's own words (a multiple-choice question has no options mixed in without the numbers).
+  // Not numbers: the user's own words, the whole reply (no options are mixed in without the numbers).
   return { kind: "answer", optionIds: [], otherText: text };
 }
 

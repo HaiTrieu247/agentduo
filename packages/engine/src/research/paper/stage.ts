@@ -7,15 +7,16 @@ import { basename, isAbsolute, join } from "node:path";
 import { runProcess } from "../../agents/process.js";
 import type { ClarificationAnswer, ClarificationQuestion } from "../../clarification/clarification.js";
 import { chooseCritic, researchJobKey, type ResearchJob } from "../board.js";
-import type { ResearchMember } from "../config.js";
+import { UNTIL_AGREED, type ResearchMember } from "../config.js";
 import { copyTree, filesUnder } from "../experiments/procs.js";
 import type { StageHost } from "../experiments/stage.js";
 import type { PaperSetup, ResearchState, ResearchWaiting } from "../model.js";
+import { outOfRounds } from "../rounds.js";
 import { approvedBrief, nowIso } from "../state.js";
 import { paperProblems, type PaperOut } from "./ground.js";
 import { dataCsv, mainTex, refsBib, resultsTex, resultValues } from "./latex.js";
 import { paperPrompt, paperReviewPrompt } from "./prompts.js";
-import { keepRevision, paperAnswer, paperReviewProblems, reviewDoc, type PaperReviewOut } from "./review.js";
+import { keepRevision, paperReviewProblems, reviewDoc, type PaperReviewOut } from "./review.js";
 
 const APPROVE = "approve";
 const CHANGE = "change";
@@ -110,7 +111,9 @@ export class PaperStage {
     const u = latestPaperSetup(s)!;
     if (a.optionIds[0] === APPROVE) {
       s.approvedPaperSetup = u.version;
-      s.decisions.push({ kind: "paper_setup", at: nowIso(), text: `approved paper setup v${u.version}` });
+      const words = a.otherText?.trim() || null;
+      s.decisions.push({ kind: "paper_setup", at: nowIso(), text: `approved paper setup v${u.version}${words ? `: ${words}` : ""}` });
+      if (words) this.h.userWords(`(approving paper setup v${u.version}) ${words}`);
       this.progress();
     } else {
       u.declined = true;
@@ -145,9 +148,9 @@ export class PaperStage {
     const review = reviewDoc(p);
     this.h.writeDossierFile("paper/REVIEW.md", review);
     this.h.bus.emit({ type: "research.document", runId: s.id, kind: "paper", title: p.best ? p.versions[p.best - 1]!.title : "The paper", text: review });
+    // The advisor tells you it is done (`phase 3`, its occasion paper_done); the run is done after it.
     s.answered.push(3);
     this.h.refreshReport();
-    this.h.say(paperAnswer(s));
     this.progress();
     return true;
   }
@@ -314,12 +317,15 @@ export class PaperStage {
     };
     p.reviews.push(review);
     const best = p.best ? p.reviews.find((r) => r.version === p.best) ?? null : null;
+    const limit = this.h.cfg.research.limits.max_paper_rounds;
     if (keepRevision(best, review)) {
       p.best = version;
       p.compiled = existsSync(join(draft, "main.pdf"));
       if (!review.issues.some((x) => blocking.includes(x.severity))) this.stop("no issue of a blocking severity is left");
-      else if (version >= this.h.cfg.research.limits.max_paper_rounds) this.stop(`it reached ${version} version(s), the most research.limits.max_paper_rounds allows`);
-      else p.status = "writing";
+      else if (outOfRounds(limit, version, p.reviews.map((r) => r.issues.filter((x) => blocking.includes(x.severity)).length))) {
+        this.stop(limit === UNTIL_AGREED ? `two reviews in a row, up to version ${version}, found no fewer blocking issues`
+          : `it reached ${version} version(s), the most research.limits.max_paper_rounds allows`);
+      } else p.status = "writing";
     } else {
       this.stop(`version ${version} scored ${review.overall}/10 against version ${best!.version}'s ${best!.overall}/10: kept version ${best!.version}`);
     }

@@ -129,7 +129,31 @@ export function finalAnswer(s: ResearchState): string {
   const where = dir
     ? `${none}The dossier is in [${dir}](${dir}/README.md), and the run's report in [REPORT.md](${dir}/REPORT.md). \`/research undo\` takes it back out.`
     : `${none}The dossier and the run's report are in the run's own folder.`;
-  return [s.summary?.trim(), where].filter(Boolean).join("\n\n");
+  return [s.summary?.trim(), where, noPhaseTwo(s)].filter(Boolean).join("\n\n");
+}
+
+/** Why the run does not go on to the experiments when it planned but froze no plan, and how to revise; null otherwise. */
+function noPhaseTwo(s: ResearchState): string | null {
+  if (s.outcome !== "planned" || s.stage !== 1 || s.plans.some((p) => p.status === "frozen") || !s.plans.some((p) => p.status === "contested")) return null;
+  return "No plan was frozen, so the run does not go on to the experiments (only a plan the critic passed can be tested). " +
+    "`/research continue` asks again whether the PI should revise the contested plans: one more version, or until the critic agrees.";
+}
+
+/**
+ * What the chat says once /research continue revised (or left) the contested plans of a signed run: where each plan
+ * stands, that the dossier in your folder shows it (when a file changed), and why there is no gate when none is frozen.
+ */
+export function revisionAnswer(s: ResearchState, changed: boolean): string {
+  const dir = s.written?.dir.replace(/\\/g, "/") ?? null;
+  const title = (id: string) => s.ideas.find((i) => i.id === id)?.title ?? "";
+  const lines = s.plans.map((p) => {
+    const last = p.critiques.at(-1);
+    const state = p.status === "frozen" ? `frozen at version ${p.frozen!.version}`
+      : `contested after ${p.versions.length} version(s)${last ? `; open: ${last.issues.map((x) => x.id).join(", ")}` : ""}`;
+    return `- ${p.idea} · ${title(p.idea)}: ${state}`;
+  });
+  const where = changed && dir ? `The dossier in [${dir}](${dir}/README.md) and its [REPORT.md](${dir}/REPORT.md) show the new versions.` : "";
+  return [`Where the plans stand:\n${lines.join("\n")}`, where, noPhaseTwo(s)].filter(Boolean).join("\n\n");
 }
 
 /** REPORT.md: the advisor's text (or why it is missing), then agentduo's numbers. */

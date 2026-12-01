@@ -2,7 +2,10 @@
  * Clarifying questions with annotated options: the model every screen shares (terminal, VS Code, desktop), with no Node
  * and no UI, because the webview bundles it. A question comes from Claude's own AskUserQuestion tool (asked inside a
  * turn) or from the planner (asked between turns); the answer is chosen options and/or the user's own words, per
- * question. Ids are agentduo's: a question or an option is never identified by its label or its text.
+ * question (one option at most for a single-choice question, with or without words: "Only CPU" and "32 cores, 128 GB").
+ * agentduo's own askers (the planner, a team's PM, a research advisor) may also ask an open question, with no options,
+ * which the user answers in words (a number, a name, a path). Ids are agentduo's: a question or an option is never
+ * identified by its label or its text.
  *
  * An answer is never a permission: it does not widen the task's scope, waive a gate or a review, or raise a budget.
  */
@@ -121,10 +124,27 @@ function given(v: unknown, what: string, max: number, required: boolean): { text
 }
 
 /**
+ * How agentduo's own askers (the planner, a team's PM, a research advisor) are told to shape a question, given what its
+ * answer carries: the chosen option's label and the user's words, never an option's description; and that questions asked
+ * together must not depend on one another's answers (one that does waits for the asker's next turn).
+ */
+export const QUESTION_FORM = "Give a question 2 to 6 options when its answer is a choice, and none (an open question) when it is a fact only " +
+  "the user can write: a number, a model, a name, a path. The answer you get is the label of the option chosen and the user's own words, if " +
+  "they wrote any (the details of their choice, or another answer); an option's description is not part of it, so when a choice needs details, " +
+  "let its description say which to write with it. Ask each other detail you need (how many cores, which GPU, how many hours) as an open " +
+  "question of its own. Ask together only questions that do not depend on one another: a question that matters only for some answer to another " +
+  "(\"if it runs here, …\") waits for that answer, in your next turn. A detail you asked for and did not get is still unknown: ask it again " +
+  "when the work depends on it, else say what you assume.";
+
+/** Whether a question is open: no options, answered in the user's own words only. */
+export const isOpen = (q: Pick<ClarificationQuestion, "options">): boolean => q.options.length === 0;
+
+/**
  * Questions as an agent gave them (Claude's `input.questions`, the planner's `questions`): ids are assigned here. Returns
  * what is wrong with them instead when they cannot be shown: the agent is told, or the call is denied, never guessed at.
+ * `open`: a question may have no options (agentduo's own askers); Claude's tool always gives 2 to 6.
  */
-export function parseQuestions(raw: unknown): { questions: ClarificationQuestion[] } | { error: string } {
+export function parseQuestions(raw: unknown, opts: { open?: boolean } = {}): { questions: ClarificationQuestion[] } | { error: string } {
   if (!Array.isArray(raw) || !raw.length) return { error: "questions must be a non-empty list" };
   if (raw.length > MAX_QUESTIONS) return { error: `at most ${MAX_QUESTIONS} questions at a time (got ${raw.length})` };
   const questions: ClarificationQuestion[] = [];
@@ -140,8 +160,13 @@ export function parseQuestions(raw: unknown): { questions: ClarificationQuestion
     const header = given(q.header, `${at}: 'header'`, MAX_HEADER, false);
     if ("error" in header) return header;
     const multiSelect = q.multiSelect === true || q.multi_select === true;
-    if (!Array.isArray(q.options) || q.options.length < MIN_OPTIONS || q.options.length > MAX_OPTIONS) {
-      return { error: `${at}: needs ${MIN_OPTIONS} to ${MAX_OPTIONS} options` };
+    const count = Array.isArray(q.options) ? q.options.length : -1;
+    if (!Array.isArray(q.options) || (!(opts.open && count === 0) && (count < MIN_OPTIONS || count > MAX_OPTIONS))) {
+      return {
+        error: opts.open
+          ? `${at}: needs ${MIN_OPTIONS} to ${MAX_OPTIONS} options, or none for a question the user answers in their own words`
+          : `${at}: needs ${MIN_OPTIONS} to ${MAX_OPTIONS} options`,
+      };
     }
     const labels = new Set<string>();
     const options: ClarificationOption[] = [];
@@ -162,7 +187,8 @@ export function parseQuestions(raw: unknown): { questions: ClarificationQuestion
 
 /**
  * What is wrong with `answers` for `questions`; empty when they are a complete, valid answer: every question answered once,
- * options that belong to it, one option at most for a single-choice question, the user's own words non-empty and bounded.
+ * options that belong to it, one option at most for a single-choice question (words may come with it), the user's own
+ * words non-empty and bounded.
  * Nothing is filled in for a question left unanswered.
  */
 export function answerErrors(questions: ClarificationQuestion[], answers: unknown): string[] {
@@ -197,7 +223,8 @@ export function answerErrors(questions: ClarificationQuestion[], answers: unknow
     if (typeof other === "string" && !words) errors.push(`question ${q.id}: otherText is empty (use null for none)`);
     if (words.length > MAX_OTHER_CHARS) errors.push(`question ${q.id}: otherText is longer than ${MAX_OTHER_CHARS} characters`);
     if (!ids.length && !words) errors.push(`question ${q.id} ("${q.question}") has no choice and no text`);
-    if (!q.multiSelect && ids.length + (words ? 1 : 0) > 1) errors.push(`question ${q.id} takes one answer: an option or your own words, not both`);
+    // One option at most; words may come with it (its details) or stand alone (another answer).
+    if (!q.multiSelect && ids.length > 1) errors.push(`question ${q.id} takes one option (your own words may come with it)`);
   }
   return errors;
 }

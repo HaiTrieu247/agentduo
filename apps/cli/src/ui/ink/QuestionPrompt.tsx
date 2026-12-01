@@ -1,7 +1,7 @@
 import { Box, Text, useInput } from "ink";
 import { useState } from "react";
 import { emptyForm, formProblems, formSubmission, isAnswered, setWords, toggleOption } from "@agentduo/engine/clarification/form";
-import { dismissable, keptByRun, type ClarificationAnswer, type ClarificationRequest } from "@agentduo/engine/clarification/clarification";
+import { dismissable, isOpen, keptByRun, type ClarificationAnswer, type ClarificationRequest } from "@agentduo/engine/clarification/clarification";
 import { whoLabel } from "@agentduo/engine/format";
 
 interface Props {
@@ -16,10 +16,18 @@ interface Props {
 
 /**
  * An agent's question with annotated options: all of the question (its header, the question, each option with its
- * description), a way to choose one or several, and a way to write something else. Nothing is chosen until the user
+ * description), a way to choose one or several, and a way to write words of your own (the details of the choice, or
+ * another answer; an open question has only them). Nothing is chosen until the user
  * does it: the focus is not a selection, Enter on an option toggles it, and only Submit sends, once every question has
  * an answer.
  */
+/** The row of your own words: an open question's answer, the details of the option chosen, or another answer. */
+function wordsLine(open: boolean, picked: boolean, words: string): string {
+  if (open) return words ? `Your answer: ${words}` : "Your answer…";
+  if (!words) return "Details, or another answer…";
+  return picked ? `Details: ${words}` : `Your own answer: ${words}`;
+}
+
 export function QuestionPrompt({ request, onSubmit, onLater, onDismiss }: Props) {
   const questions = request.questions;
   const [form, setForm] = useState(emptyForm);
@@ -30,7 +38,7 @@ export function QuestionPrompt({ request, onSubmit, onLater, onDismiss }: Props)
   const [notice, setNotice] = useState("");
   const canDismiss = dismissable(request);
   const q = questions[qi]!;
-  // Rows of the question shown: its options, "something else", then the actions.
+  // Rows of the question shown: its options, your own words, then the actions.
   const other = q.options.length;
   const submit = other + 1;
   const later = other + 2;
@@ -94,7 +102,9 @@ export function QuestionPrompt({ request, onSubmit, onLater, onDismiss }: Props)
       ) : null}
       <Box marginTop={1} flexDirection="column">
         <Text bold wrap="wrap">{q.header ? `[${q.header}] ${q.question}` : q.question}</Text>
-        <Text dimColor>{q.multiSelect ? "Several may apply: choose any number, or write your own." : "Choose one, or write your own."}</Text>
+        <Text dimColor>{isOpen(q)
+          ? "Write your answer."
+          : q.multiSelect ? "Several may apply: choose any number; add details, or write your own answer." : "Choose one; add details, or write your own answer."}</Text>
         {q.options.map((o, i) => (
           <Box key={o.id} flexDirection="column">
             <Text wrap="wrap">
@@ -114,7 +124,7 @@ export function QuestionPrompt({ request, onSubmit, onLater, onDismiss }: Props)
           ) : (
             <Text wrap="wrap">
               <Text color={row === other ? "cyan" : undefined}>{`${row === other ? "❯ " : "  "}${words ? "[x]" : q.multiSelect ? "[ ]" : "( )"} `}</Text>
-              <Text bold={!!words}>{words ? `Something else: ${words}` : "Something else…"}</Text>
+              <Text bold={!!words}>{wordsLine(isOpen(q), picked.length > 0, words)}</Text>
             </Text>
           )}
         </Box>

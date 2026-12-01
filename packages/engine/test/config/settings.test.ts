@@ -209,6 +209,17 @@ describe("settings", () => {
     settings.value("research.sources.openalex_key_env", null).apply(cfg);
     expect(cfg.research.sources).toEqual({ resolvers: [], openalex_key_env: null });
     expect(researchConfigErrors(cfg.research, cfg.team.levels)).toEqual([]);
+    // The loops a critic ends take a number of versions, or until_agreed; no other limit does.
+    for (const name of ["max_plan_rounds", "max_contract_rounds", "max_paper_rounds"]) {
+      expect(settingKey(`research.limits.${name}`)!.kind).toBe("rounds");
+      expect(checkSettingValue(settingKey(`research.limits.${name}`)!, "until_agreed")).toBeNull();
+      expect(checkSettingValue(settingKey(`research.limits.${name}`)!, 4)).toBeNull();
+      expect(checkSettingValue(settingKey(`research.limits.${name}`)!, 0)).toBe(`research.limits.${name} must be a positive integer or until_agreed`);
+    }
+    expect(() => settings.value("research.limits.max_idea_rounds", "until_agreed"), "max_idea_rounds").toThrow(ConfigError);
+    settings.value("research.limits.max_plan_rounds", "until_agreed").apply(cfg);
+    expect(cfg.research.limits.max_plan_rounds).toBe("until_agreed");
+    expect(researchConfigErrors(cfg.research, cfg.team.levels)).toEqual([]);
     expect(checkSettingValue(settingKey("research.limits.shortlist")!, 5)).toBeNull();
     expect(checkSettingValue(settingKey("research.limits.shortlist")!, 6)).toBe("research.limits.shortlist must be an integer between 1 and 5");
     expect(checkSettingValue(settingKey("research.sources.resolvers")!, ["scholar"])).toBe("research.sources.resolvers must be a list of arxiv, crossref, openalex");

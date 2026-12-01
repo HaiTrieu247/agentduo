@@ -2,6 +2,7 @@
 // brief, the ledgers' parts the turn needs), what to do now, and the output contract. A fresh session gets every part and
 // the member's identity; one that goes on gets only what changed (`render`, `MemberSession.seen`). Text that comes from
 // a source (a title, an abstract, a quote) is quoted material: the prompts say so.
+import { QUESTION_FORM } from "../clarification/clarification.js";
 import { goesOn, render, type Part, type SessionPrompt } from "../crew/parts.js";
 import type { ResearchMember } from "./config.js";
 import type { Claim, Gap, Idea, IdeaPlan, PlanBody, PlanIssue, ResearchBrief, ResearchMessage, ResearchState, Source, Topic } from "./model.js";
@@ -111,27 +112,40 @@ export interface JobFailure {
 }
 
 export type AdvisorOccasion = { kind: "conversation" } | { kind: "ideas" } | { kind: "summary" } | { kind: "search" } | { kind: "failure"; failure: JobFailure }
-  | { kind: "report" } | { kind: "run_setup" } | { kind: "paper_setup" };
+  | { kind: "report" } | { kind: "run_setup" } | { kind: "paper_setup" }
+  /** A milestone to tell you about: batches handed over (`batches`: their ids, as `Batch.handover` holds them), a phase's end. */
+  | { kind: "handover"; batches: string } | { kind: "experiments_done" } | { kind: "paper_done" };
+
+/** The occasions on which the advisor tells you of a milestone: its message is required, and agentduo adds the facts and links below it. */
+export const MILESTONES = ["handover", "experiments_done", "paper_done"] as const;
+export const isMilestone = (o: AdvisorOccasion): o is Extract<AdvisorOccasion, { kind: (typeof MILESTONES)[number] }> =>
+  (MILESTONES as readonly string[]).includes(o.kind);
 
 /** The actions the advisor may take now. */
 export function advisorActions(s: ResearchState, occasion: AdvisorOccasion): string[] {
   if (occasion.kind === "summary") return ["summary"];
   if (occasion.kind === "report") return ["report"];
-  if (occasion.kind === "ideas" || occasion.kind === "search" || occasion.kind === "failure") return ["none"];
+  if (occasion.kind === "ideas" || occasion.kind === "search" || occasion.kind === "failure" || isMilestone(occasion)) return ["none"];
   if (occasion.kind === "run_setup") return ["questions", "run_setup"];
   if (occasion.kind === "paper_setup") return ["questions", "paper_setup"];
-  if (s.stage === 2) return ["none", "questions", "run_setup"];
+  if (s.stage === 2) return ["none", "questions", "run_setup", ...(s.batches.some((b) => b.decision === null) ? ["send_back"] : [])];
   if (s.stage === 3) return ["none", "questions", "paper_setup"];
   return s.approvedBrief === null ? ["none", "questions", "brief"] : ["none", "questions", "change_brief"];
 }
 
 const minutes = (sec: number): string => (sec < 90 ? `${Math.round(sec)} s` : `${Math.round(sec / 60)} min`);
 
-const SETUP_HOW = "Ask (action questions) what you need to know first, unless the user's words already say it: where to run (this machine, " +
-  "Colab, a server or a cluster of theirs), with what hardware and environment (an existing conda env, or a venv the engineer makes), where the " +
-  "data comes from, the code's form (scripts, a notebook, Slurm jobs), how long one run may take, and how many hours of runs on this machine in all. " +
-  "Then write the run setup (action run_setup), one entry per experiment's idea; agentduo asks the user to approve it, and shows every batch of " +
-  "runs, command by command, before anything runs.";
+const SETUP_HOW = "Find out what the conversation does not say yet, in this order (action questions). First, where the runs go, as a " +
+  "question of its own: this machine, Colab, a server or a cluster of theirs (several may apply: a pilot here, the full runs on a server); let " +
+  "each option's description ask for the hardware there (the CPU and its cores, the memory, the GPU's model and memory), which the user can " +
+  "write with their choice. Once you have that answer, ask only what it leaves open, about the places chosen: their hardware, as far as the runs " +
+  "need it (this machine's CPU and memory are below, as agentduo reads them); the environment (an existing conda env, or a venv the engineer " +
+  "makes); where the data comes from; the code's form (scripts, a notebook, Slurm jobs); when runs go elsewhere, how they reach the user " +
+  "(handover: each batch as soon as it is ready, or together: every experiment's pilots at once, then every full batch, with one runbook of " +
+  "every command; together when they want all the commands at once); and, only when a run is on this machine, how long one " +
+  "run here may take (max_run_minutes; null when the user sets no limit) and how many hours of runs here in all (max_compute_hours counts this " +
+  "machine only). With no run on this machine, local.hardware is null: ask nothing about it. Then write the run setup (action run_setup), one " +
+  "entry per experiment's idea; agentduo asks the user to approve it, and shows every batch of runs, command by command, before anything runs.";
 
 const PAPER_HOW = "Ask (action questions) what you need to know first, unless the user's words already say it: a venue's template (a folder " +
   "or a .cls file of theirs), else LaTeX's article; the language; the page limit; anonymous authors or none written (agentduo never writes a name); " +
@@ -143,8 +157,15 @@ const OCCASION_TASK: { [K in AdvisorOccasion["kind"]]: (s: ResearchState, o: Ext
   conversation: (s) => (s.stage === 2
     ? s.approvedRunSetup === null
       ? `The user wrote about the experiments' run setup (their words are above). ${SETUP_HOW}`
-      : "The user wrote while the experiments go on. Answer them (message). A change of how or where to run is a new run setup (action run_setup), " +
-        "which the user approves again and which applies to the batches not run yet; anything else is information for you to answer."
+      : "The user wrote while the experiments go on (their words are above; words about a waiting decision say which). Do what they ask, and say " +
+        "what you did (message). A question: answer it, and the decision is asked again after your turn. A change of how or where the runs go, or of " +
+        "how batches are handed over (each as soon as it is ready, or together: every experiment's pilots at once, then every full batch, with one " +
+        "runbook of every command), is a new run setup (action run_setup): the user approves it, and the batches not run yet follow it." +
+        (s.batches.some((b) => b.decision === null)
+          ? " A change of a batch waiting for the user's decision (its commands, seeds or settings) goes back to its author with what to change " +
+            "(action send_back)."
+          : "") +
+        " Never decide a batch for the user: approving runs is theirs."
     : s.stage === 3
       ? s.approvedPaperSetup === null
         ? `The user wrote about the paper's setup (their words are above). ${PAPER_HOW}`
@@ -153,15 +174,19 @@ const OCCASION_TASK: { [K in AdvisorOccasion["kind"]]: (s: ResearchState, o: Ext
       : s.approvedBrief === null
     ? s.briefs.length && s.briefs.at(-1)!.declined
       ? "The user asked for changes to your brief (their words are above). Revise it (action brief), or ask what you need to know first (action questions)."
-      : "Find out what the user wants to know. Ask (action questions, at most 4 at a time, each with 2 to 6 options) until the research question, the " +
+      : "Find out what the user wants to know. Ask (action questions, at most 4 at a time) until the research question, the " +
         "scope, what counts as evidence and how to choose between ideas are clear; then write the brief (action brief). agentduo asks the user to approve it."
     : "The user wrote while the team works. Answer them (message). Only a new research question changes the brief (action change_brief: the user " +
       "approves it, and the survey starts again); anything else is information for you to pass on or to answer."),
   ideas: () => "The ideas are ranked (above). Write the message that introduces them to the user: what the ranking rests on, where the two critics " +
     "disagree, and what the flags mean. Do not choose for the user: agentduo asks them to choose next, with each idea's pitch.",
-  summary: () => "The dossier is ready (above). Write its summary for the user (action summary): what the team found, what it thinks is worth doing, " +
-    "and how far each part can be trusted (count what was checked against full texts, against abstracts only, or not at all). Mark each sentence " +
-    "with the ids of the statements it rests on, as the ledger writes them (for example [C12], or [C3, C7] for two); add no new claim of your own.",
+  summary: () => "The dossier is ready (above). Write its summary for the user (action summary), in the user's language. First what the team found, " +
+    "what it thinks is worth doing, and how far each part can be trusted (count what was checked against full texts, against abstracts only, or not " +
+    "at all): mark each of these sentences with the ids of the statements it rests on, as the ledger writes them (for example [C12], or [C3, C7] for " +
+    "two), and add no new claim of your own. Then a short paragraph for each frozen plan (above): the idea in a sentence or two; what the plan does " +
+    "(its main steps); the data it uses and where that comes from; the baselines it compares with and the metrics it reports. These sentences say " +
+    "what the plan is, so they need no ids. A plan the critic did not pass: one sentence on why it is not frozen. The chat ends phase 1 with this " +
+    "summary, so it is what the user reads first.",
   search: () => "The scouts could not search the web, so the survey cannot go on. Tell the user what was seen (above) and what they can do: allow " +
     "web search (and page fetching) in the CLI's own configuration, or answer with the sources to survey (the brief can name them as seeds).",
   report: () => "The user signed the dossier. Write the final report of the run (action report), from the run's record above: what was done, " +
@@ -171,6 +196,19 @@ const OCCASION_TASK: { [K in AdvisorOccasion["kind"]]: (s: ResearchState, o: Ext
     "statement about the research with the ledger ids it rests on, as the ledger writes them ([C12]). agentduo appends its own table of numbers below " +
     "your text, so do not copy the tables; write in the user's language. message: null (the report is a file: agentduo ends the chat with your " +
     "summary of the dossier and where the dossier and the report are).",
+  handover: () => "agentduo handed the batches above over to run elsewhere and wrote their runbook. Tell the user (message), in their language " +
+    "and briefly, that you wrote RUNBOOK.md for them and what it holds: each run in a line (by its id) and what it is for, grouped by experiment; " +
+    "then what the results will be used for in the end (above). agentduo adds the links to RUNBOOK.md and run_all.sh below your words and then " +
+    "asks for the outputs, so do not repeat the commands or the runbook's steps.",
+  experiments_done: () => "Every experiment ended and EXPERIMENTS.md is written (agentduo's verdicts above). Tell the user (message), in their language, " +
+    "what came of each experiment: its verdict as agentduo computed it, the numbers it rests on, and what that means for the research question and " +
+    "for a paper. The verdicts are agentduo's: never change one or give another. agentduo adds its verdict lines and the links below your words, " +
+    "then asks whether to go on to the paper.",
+  paper_done: (s) => (s.paper?.best
+    ? "The paper is written (above), and the run is done. Tell the user (message), in their language and in a sentence or two, that everything is " +
+      "done and that they should read the paper. agentduo adds the link below your words: do not repeat the abstract or the review rounds."
+    : "The paper was not finished (above), and the run is done. Tell the user (message), in their language and in a sentence or two, why, and " +
+      "where what the PI wrote is (the run's own folder)."),
   failure: (_s, { failure: f }) => `${f.member ?? "agentduo"}'s ${f.job} job${f.unit ? ` (${f.unit})` : ""} failed twice, after ${minutes(f.spentSec)} ` +
     `of attempts, so the run stops starting work now. The last error: ${f.error}\nTell the user plainly (message) what failed, how far the run got ` +
     "(above), and what they can do: /resume tries the job again (once a CLI, network or account problem is fixed, say), and /research abort ends " +
@@ -182,13 +220,14 @@ export function advisorPrompt(p: ResearchParts & { occasion: AdvisorOccasion; se
   const brief = s.briefs.at(-1) ?? null;
   const parts = frame(`advisor_${p.occasion.kind}`, p, brief?.declined && s.approvedBrief === null ? null : brief);
   const fresh = s.messages.slice(p.seenMessages);
+  const actions = advisorActions(s, p.occasion);
   return render([
     ...parts,
     fresh.length ? `## ${p.seenMessages ? "New in the conversation" : "The conversation"}\n${fresh.map(messageLine).join("\n")}` : "",
     `## Where the run stands\n${p.status}`,
     p.extra,
-    `## What to do now\n${(OCCASION_TASK[p.occasion.kind] as (s: ResearchState, o: AdvisorOccasion) => string)(s, p.occasion)}\nActions you may take now: ${advisorActions(s, p.occasion).join(", ")}. ` +
-      "message is what the user reads (null: nothing); write it in the user's language, plainly.",
+    `## What to do now\n${(OCCASION_TASK[p.occasion.kind] as (s: ResearchState, o: AdvisorOccasion) => string)(s, p.occasion)}\nActions you may take now: ${actions.join(", ")}. ` +
+      "message is what the user reads (null: nothing); write it in the user's language, plainly." + (actions.includes("questions") ? ` ${QUESTION_FORM}` : ""),
     json,
   ], p);
 }
@@ -385,6 +424,16 @@ export function rankedSection(rows: Array<{ idea: Idea; meanRank: number; contes
 
 const list = (title: string, xs: readonly string[]) => `${title}:\n${xs.length ? xs.map((x) => `- ${x}`).join("\n") : "- (none)"}`;
 
+/** The frozen plans whole, for the summary of the dossier: the idea, what its plan does, its data. */
+export function frozenPlansSection(s: ResearchState): string {
+  const frozen = s.plans.filter((p) => p.frozen);
+  if (!frozen.length) return "";
+  return ["## The frozen plans", ...frozen.map((p) => {
+    const i = s.ideas.find((x) => x.id === p.idea);
+    return `### ${p.idea} · ${i?.title ?? ""}\n${i ? `The idea: ${i.hypothesis}${i.approach ? ` Approach: ${i.approach}` : ""}\n` : ""}${planBodyText(p.versions[p.frozen!.version - 1]!)}`;
+  })].join("\n\n");
+}
+
 export function planBodyText(b: PlanBody): string {
   return [
     `Hypothesis: ${b.hypothesis}`, list("Predictions", b.predictions), `Supports it: ${b.supports}`, `Refutes it: ${b.refutes}`,
@@ -402,6 +451,7 @@ export function planPrompt(p: ResearchParts & { brief: ResearchBrief; idea: Idea
     { key: `idea:${p.idea.id}`, text: `## The idea to plan\n${ideaLine(p.idea, false)}${p.gap ? `\n\nIts gap:\n${gapLine(p.gap)}` : ""}` },
     p.plan.versions.length ? `## Your plan v${p.plan.versions.length}\n${planBodyText(p.plan.versions.at(-1)!)}` : "",
     last ? `## The critique of v${last.version} (${last.verdict})\n${last.issues.map(issueLine).join("\n")}\nAnswer every issue in \`answers\`: what you changed, or why not.` : "",
+    p.plan.note ? `## What the user asked for this version\n${p.plan.note}` : "",
     "## What to do now\n" + (p.plan.versions.length ? "Revise the plan." : "Write the plan to test this idea.") +
       " Fix its success and failure criteria now, before any result exists: what result would support the hypothesis, what would refute it, " +
       "against which baselines, with which data and metrics, which ablations. Name the threats to validity and how the plan meets them, and estimate the compute. " +

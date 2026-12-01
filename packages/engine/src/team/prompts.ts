@@ -2,6 +2,7 @@
 // what to do now, and the output contract. The member's identity (packages/engine/src/team/identity.ts) comes after
 // the first lines of a fresh session; a continued session already has it, and is given only the parts of the prompt
 // that changed since its last turn (`render`, `MemberSession.seen`).
+import { QUESTION_FORM } from "../clarification/clarification.js";
 import { digest, goesOn, render, type Part, type SessionPrompt, type SessionView } from "../crew/parts.js";
 import type { Attachment } from "../inputs/attachment-types.js";
 import { attachmentLines, inlineCode, type Locate } from "../workflow/prompts.js";
@@ -371,8 +372,8 @@ export function pmPrompt(p: PromptParts & {
   if (governed) parts.push(governed);
   parts.push({ key: "pm-governance", text: pmGovernanceGuidance(!!groups) });
   parts.push(`## What to do now\n${pmTask(s, p.occasion)}\n\nAllowed actions now: ${actions.join(", ")}. ` +
-    "`message` is what the user reads (in the user's language), or null. Use `questions` to ask the user up to 4 questions with 2 to 6 options each; " +
-    "they can always answer in their own words too." + json);
+    "`message` is what the user reads (in the user's language), or null. Use `questions` to ask the user up to 4 questions at a time. " +
+    QUESTION_FORM + json);
   return render(parts, p);
 }
 

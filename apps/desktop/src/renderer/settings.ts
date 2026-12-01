@@ -10,7 +10,7 @@ import { busy, button, call, el, errorText, icon, meter } from "./bridge.js";
 import { FONT_RANGE } from "./theme.js";
 import { commitOnChange, optionsEditor } from "./argumentOptions.js";
 import { checkbox } from "./form-controls.js";
-import { RESOLVERS } from "@agentduo/engine/research/config";
+import { RESOLVERS, UNTIL_AGREED } from "@agentduo/engine/research/config";
 import type { Resolver } from "@agentduo/engine/research/model";
 import { limitRows, updatedText, type AccountRow } from "@agentduo/webview/account";
 import { providerMark } from "@agentduo/webview/dom";
@@ -149,7 +149,7 @@ export function formatValue(v: unknown): string {
   return String(v);
 }
 
-export type EditorKind = "number" | "list" | "text" | "choice" | "checks";
+export type EditorKind = "number" | "list" | "text" | "choice" | "checks" | "rounds";
 
 /** The values a choice setting takes, as config validation allows them. */
 export const CHOICES: Partial<Record<ConfigEntry["kind"], readonly string[]>> = {
@@ -190,7 +190,15 @@ export function editorKind(e: Pick<ConfigEntry, "kind">): EditorKind {
       return "text";
     case "resolvers":
       return "checks";
+    case "rounds":
+      return "rounds";
   }
+}
+
+/** What a round limit's control shows: the number of versions (the default's while it goes until agreed), and whether it does. */
+export function roundsShown(e: Pick<ConfigEntry, "defaultValue">, current: unknown): { versions: number; untilAgreed: boolean } {
+  const fallback = typeof e.defaultValue === "number" ? e.defaultValue : 3;
+  return { versions: typeof current === "number" ? current : fallback, untilAgreed: current === UNTIL_AGREED };
 }
 
 /** The services research mode looks sources up in, by name. */
@@ -290,15 +298,17 @@ export function settingHelp(key: string): string {
     "research.limits.max_ideas": "Ideas asked for in one round, split evenly among the scouts (rounded up).",
     "research.limits.shortlist": "Ranked ideas you choose from, 1 to 5.",
     "research.limits.max_idea_rounds": "Rounds of ideas, the first included: another one runs while fewer than three ideas survive the checks.",
-    "research.limits.max_plan_rounds": "Versions of a plan, the first included. A plan still blocked at the last one goes into the dossier as contested.",
+    "research.limits.max_plan_rounds": "Versions of a plan, the first included. A plan still blocked at the last one is contested: you choose " +
+      "whether the PI revises it again. Until agreed: versions go on until the critic passes one, and stop once two in a row leave no fewer blocking issues.",
     "research.limits.max_duels": "Pairs near the shortlist's cut that the critics judge once more. 0: none.",
     "research.limits.max_contract_rounds": "Versions of an experiment's contract, the first included. One a critic still blocks at the last, or whose evaluator " +
-      "check fails, ends that experiment without runs.",
+      "check fails, ends that experiment without runs. Until agreed: versions go on until one passes, and stop once two in a row leave no fewer problems.",
     "research.limits.max_fix_rounds": "Times the engineer fixes an experiment a review of its runs sent back. 0: none.",
     "research.limits.max_parallel_runs": "Approved runs that run at once on this machine.",
     "research.limits.max_compute_hours": "Hours of runs on this machine in all, when the run setup you approve names none. Reaching it stops the run; " +
       "/resume goes on, with as many hours more.",
-    "research.limits.max_paper_rounds": "Versions of the paper, the first included: each is reviewed, and AgentDuo keeps the best.",
+    "research.limits.max_paper_rounds": "Versions of the paper, the first included: each is reviewed, and AgentDuo keeps the best. Until agreed: versions " +
+      "go on until no blocking issue is left, and stop once two in a row leave no fewer, or a version scores lower than the best.",
     "research.sources.resolvers": "Where AgentDuo checks each source the agents cite; it sends only an identifier or a title. None: every source " +
       "stays unchecked. OpenAlex is asked only with a key.",
     "research.sources.openalex_key_env": "The name of the environment variable that holds your OpenAlex key; the key itself is never saved here. " +
@@ -841,6 +851,7 @@ export class SettingsPanel {
     };
     if (e.kind === "model") return this.modelControl(e, id, typeof current === "string" ? current : null, save);
     if (e.kind === "effort") return this.effortControl(e, id, typeof current === "string" ? current : null, save);
+    if (kind === "rounds") return this.roundsControl(e, id, current, save, fail);
     if (e.kind === "toggle") {
       const select = el("select", { attrs: { id } }, el("option", { text: "On", attrs: { value: "on" } }), el("option", { text: "Off", attrs: { value: "off" } }));
       select.value = current === false ? "off" : "on";
@@ -878,6 +889,35 @@ export class SettingsPanel {
     });
     const unit = settingUnit(e.key);
     return unit ? el("span", { class: "inline" }, input, el("span", { class: "muted small", text: unit })) : input;
+  }
+
+  /**
+   * A loop a critic ends: a number of versions, or Until agreed. While it goes until agreed the number waits, greyed,
+   * for when you untick it.
+   */
+  private roundsControl(e: ConfigEntry, id: string, current: unknown, save: (value: unknown) => void, fail: (x: unknown) => void): HTMLElement {
+    const shown = roundsShown(e, current);
+    const input = el("input", { class: "num", attrs: { id, type: "number", step: "1", min: "1", spellcheck: "false" } });
+    input.value = String(shown.versions);
+    input.disabled = shown.untilAgreed;
+    const number = () => parseEditorValue("number", input.value, false);
+    commitOnChange(input, () => {
+      try {
+        save(number());
+      } catch (x) {
+        fail(x);
+      }
+    });
+    const agreed = checkbox(shown.untilAgreed, (on) => {
+      input.disabled = on;
+      try {
+        save(on ? UNTIL_AGREED : number());
+      } catch (x) {
+        fail(x);
+      }
+    }, `${settingLabel(e.key)}: until the critic agrees`, "Until agreed");
+    agreed.querySelector("input")!.id = `${id}-until`;
+    return el("span", { class: "inline" }, input, el("span", { class: "muted small", text: "versions" }), agreed);
   }
 
   private modelControl(e: ConfigEntry, id: string, current: string | null, save: (value: unknown) => void): HTMLElement {

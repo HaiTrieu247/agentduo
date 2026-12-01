@@ -2418,7 +2418,7 @@ describe("Workflow: questions for the user", () => {
     expect(() => wf.applyAnswers({ requestId: "clq-other", answers: { q1: { options: ["q1o1"] } } })).toThrow(DecisionError);
     expect(() => wf.applyAnswers({ requestId: pending.id, answers: {} })).toThrow("question q1 (\"Which database?\") is not answered");
     expect(() => wf.applyAnswers({ requestId: pending.id, answers: { q1: { options: ["q9o9"] } } })).toThrow("q9o9 is not one of its options");
-    expect(() => wf.applyAnswers({ requestId: pending.id, answers: { q1: { options: ["q1o1", "q1o2"] } } })).toThrow("takes one answer");
+    expect(() => wf.applyAnswers({ requestId: pending.id, answers: { q1: { options: ["q1o1", "q1o2"] } } })).toThrow("takes one option");
     expect(stateOf(h).clarifications![0]!.status).toBe("pending");
     expect(answersTemplate(pending)).toEqual({ requestId: pending.id, answers: { q1: { options: [], other: null } } });
 

@@ -8,11 +8,21 @@ const posix = (p: string): string => p.replace(/\\/g, "/");
 const cell = (text: string | number | null | undefined): string => String(text ?? "—").replace(/\s*\n\s*/g, " ").replace(/\|/g, "\\|");
 const num = (v: number): string => (Number.isInteger(v) ? String(v) : v.toPrecision(4));
 
+/** Whether an experiment's batch runs on this machine by the setup (its evaluator checks and the scoring always do). */
+export const runsHere = (u: RunSetup): boolean => u.ideas.some((x) => x.pilot === "local" || x.full === "local");
+
+/** What a run on this machine is held to: stopped after the setup's minutes, or never. */
+export const stopsText = (u: RunSetup | null): string => (u?.max_run_minutes == null ? (u ? "is not stopped (no limit)" : "stops after its limit") : `stops after ${u.max_run_minutes} min`);
+
+/** This machine's line of a setup: its hardware, or that no experiment's run is on it; the environment. */
+export const localLine = (u: RunSetup): string =>
+  `This machine: ${u.local.hardware?.trim() || "no experiment's run (only the evaluator checks and the scoring run here)"}; environment: ${u.local.environment}${u.local.notes ? ` (${u.local.notes})` : ""}.`;
+
 export function setupText(u: RunSetup, s: ResearchState): string {
   const plan = (idea: string) => s.plans.find((p) => p.idea === idea);
   return [
     `## Run setup v${u.version}`,
-    `This machine: ${u.local.hardware}; environment: ${u.local.environment}${u.local.notes ? ` (${u.local.notes})` : ""}.`,
+    localLine(u),
     u.elsewhere.kind === "none" ? "Elsewhere: nowhere (every batch runs on this machine)." : `Elsewhere: ${u.elsewhere.kind}${u.elsewhere.hardware ? `, ${u.elsewhere.hardware}` : ""}${u.elsewhere.how ? `: ${u.elsewhere.how}` : ""}.`,
     "Per idea:",
     ...u.ideas.map((x) => {
@@ -20,8 +30,11 @@ export function setupText(u: RunSetup, s: ResearchState): string {
       const compute = p?.frozen ? p.versions[p.frozen.version - 1]?.compute : null;
       return `- ${x.idea}: the pilot on ${PLACE[x.pilot]}, the full batch on ${PLACE[x.full]}; code as ${x.form}${compute ? `; the plan's compute: ${compute}` : ""}`;
     }),
+    u.ideas.some((x) => x.pilot === "elsewhere" || x.full === "elsewhere")
+      ? `Hand-over of batches run ${awayText(u)}: ${u.handover === "together" ? "together (every experiment's pilots at once, then every full batch, with one runbook of every command)" : "each on its own, as soon as it is ready"}.`
+      : "",
     `Data: ${u.data}`,
-    `Each run on this machine stops after ${u.max_run_minutes} min; at most ${u.max_compute_hours ?? "the configured"} hour(s) of runs here in all.`,
+    runsHere(u) ? `Each run on this machine ${stopsText(u)}; at most ${u.max_compute_hours ?? "the configured"} hour(s) of runs here in all.` : `An evaluator check here ${stopsText(u)}.`,
     u.notes ? `Notes: ${u.notes}` : "",
   ].filter(Boolean).join("\n");
 }
@@ -40,10 +53,13 @@ export function contractText(c: ContractBody): string {
 
 const runLabel = (r: ExpRun): string => `${r.id} ${r.name}${r.seed !== null ? ` seed ${r.seed}` : ""}${r.subset ? " (subset)" : ""}`;
 
-/** A batch's runs as the approval lists them: every command, exactly as it would run. */
+/** A batch's runs as the approval lists them: what each is for, and its command exactly as it would run. */
 export function batchLines(runs: readonly ExpRun[]): string {
-  return runs.map((r) => `- ${runLabel(r)}${r.minutes ? `, about ${r.minutes} min` : ""}: \`${r.command}\``).join("\n");
+  return runs.map((r) => `- ${runLabel(r)}${r.minutes ? `, about ${r.minutes} min` : ""}: ${r.purpose.replace(/\s*\n\s*/g, " ").trim()}\n  \`${r.command}\``).join("\n");
 }
+
+/** Where a setup's elsewhere is, as a place: "on the server". */
+export const awayText = (u: RunSetup | null): string => (u && u.elsewhere.kind !== "none" ? `on the ${u.elsewhere.kind}` : "elsewhere");
 
 export function batchText(b: Batch, runs: readonly ExpRun[], cwd: string): string {
   const what = b.kind === "eval" ? "the evaluator check" : `the ${b.kind} batch`;
@@ -92,17 +108,44 @@ export function experimentsDoc(s: ResearchState): string {
   return `${out.join("\n").trimEnd()}\n`;
 }
 
-/** The phase's last answer, posted as the advisor's: each experiment's verdict and where the record is. */
-export function experimentsAnswer(s: ResearchState): string {
+/**
+ * What agentduo adds below the advisor's words at the phase's end: each experiment's verdict as agentduo computed it, and
+ * where the record is.
+ */
+export function experimentsFacts(s: ResearchState): string {
   const dir = posix(s.written?.dir ?? "");
   const lines = s.experiments.map((e) => `- ${e.idea}: ${resultWord(e)}${e.verdict?.reasons.length ? ` — ${e.verdict.reasons[0]}` : ""}`);
   const local = s.runs.filter((r) => r.where === "local").length;
   return [
-    "The experiments are done. agentduo computed each verdict from its contract's rule, on the runs' own metrics:",
-    lines.join("\n"),
+    `agentduo's verdicts, from each contract's rule on the runs' own metrics:\n${lines.join("\n")}`,
     `${s.runs.length} run(s) in all, ${local} on this machine (${(s.compute.sec / 3600).toFixed(1)} h). Every batch, command and number is in ` +
       `[EXPERIMENTS.md](${dir}/EXPERIMENTS.md); the code and the runs' logs are in [${dir}/experiments](${dir}/experiments).`,
-  ].join("\n\n");
+    s.experiments.some((e) => e.contested && !e.frozen)
+      ? "A contract the checks did not pass ended its experiment without a verdict: `/research continue` asks again whether the PI should revise it " +
+        "(one more version, or until the checks agree)."
+      : "",
+  ].filter(Boolean).join("\n\n");
+}
+
+/** The phase's last answer when the advisor's turn failed: agentduo's words alone. */
+export const experimentsAnswer = (s: ResearchState): string => `The experiments are done.\n\n${experimentsFacts(s)}`;
+
+/** What the advisor is told at the phase's end: each experiment's hypothesis, verdict with every reason, and its aggregated numbers. */
+export function verdictsSection(s: ResearchState): string {
+  return ["## The experiments' verdicts (agentduo's)", ...s.experiments.map((e) => {
+    const idea = s.ideas.find((i) => i.id === e.idea);
+    const c = e.frozen ? e.contracts[e.frozen.version - 1] : null;
+    const values = c && e.verdict?.batch ? aggregated(c, s.runs.filter((r) => r.batch === e.verdict!.batch)) : {};
+    const rows = Object.entries(values).flatMap(([run, ms]) => Object.entries(ms).map(([m, v]) => `- ${run}, ${m}: ${num(v.value)} (SD ${num(v.sd)}, n ${v.n})`));
+    return [
+      `### ${e.idea}${idea ? ` · ${idea.title}` : ""}`,
+      idea ? `Hypothesis: ${idea.hypothesis}` : "",
+      `Verdict: ${resultWord(e)}`,
+      ...(e.verdict?.reasons ?? []).map((r) => `- ${r}`),
+      c ? `Metrics: ${c.metrics.map((m) => `${m.key} (${m.better} is better)`).join(", ")}` : "",
+      rows.length ? `Aggregated (${c!.aggregate} over seeds, ${e.verdict!.batch}):\n${rows.join("\n")}` : "",
+    ].filter(Boolean).join("\n");
+  })].join("\n\n");
 }
 
 /** agentduo's numbers of phase 2, for REPORT.md. */

@@ -14,7 +14,7 @@ import { CLAUDE_MODELS } from "@agentduo/engine/chat/commands";
 import { addableOptions, argumentRows, argumentTokens } from "../src/renderer/argumentOptions.js";
 import {
   ABOUT_LINKS, aboutFacts, CHOICES, cliAccount, cliStateWord, CONFIG_GROUPS, editorKind, effortChoices, formatValue, groupOf, modelChoices, parseEditorValue, RESOLVER_NAMES,
-  globalSwitch, resolversAfter, settingHelp, settingLabel, settingUnit, sourceText, stepRows,
+  globalSwitch, resolversAfter, roundsShown, settingHelp, settingLabel, settingUnit, sourceText, stepRows,
 } from "../src/renderer/settings.js";
 import { accountRefreshTitle, projectBusy } from "../src/renderer/sidebar.js";
 import { turnEnded, UsageStore } from "../src/renderer/usage.js";
@@ -146,6 +146,13 @@ describe("settings editors", () => {
       "research.limits.max_parallel_runs", "research.limits.max_compute_hours"]);
     expect(group.cards.find((c) => c.title === "Paper")?.keys).toEqual(["research.limits.max_paper_rounds"]);
     expect(editorKind(research.find((e) => e.key === "research.limits.max_fix_rounds")!)).toBe("number");
+    // The loops a critic ends take a number of versions or Until agreed; the number shown while it goes until agreed is the default's.
+    for (const key of ["research.limits.max_plan_rounds", "research.limits.max_contract_rounds", "research.limits.max_paper_rounds"]) {
+      expect(editorKind(research.find((e) => e.key === key)!), key).toBe("rounds");
+      expect(settingHelp(key), key).toMatch(/Until agreed: versions go on until/);
+    }
+    expect(roundsShown({ defaultValue: 3 }, "until_agreed")).toEqual({ versions: 3, untilAgreed: true });
+    expect(roundsShown({ defaultValue: 3 }, 5)).toEqual({ versions: 5, untilAgreed: false });
     expect(RESOLVER_NAMES).toEqual({ arxiv: "arXiv", crossref: "Crossref", openalex: "OpenAlex" });
     // The key itself is never in the file, and an app opened from a launcher gets only PATH from the shell.
     expect(settingHelp("research.sources.openalex_key_env")).toMatch(/never saved/);

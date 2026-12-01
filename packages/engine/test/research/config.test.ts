@@ -70,9 +70,15 @@ describe("researchConfigErrors", () => {
     cfg.max_parallel = 0;
     cfg.sources.resolvers = ["arxiv", "scholar" as never];
     cfg.sources.openalex_key_env = "";
+    // A loop a critic ends may go on until the critic agrees; a count of ideas or runs may not.
+    cfg.limits.max_plan_rounds = "until_agreed";
+    cfg.limits.max_paper_rounds = "until agreed" as never;
+    cfg.limits.max_idea_rounds = "until_agreed" as never;
     expect(researchConfigErrors(cfg, levels)).toEqual([
       "research.max_parallel must be a positive integer",
       "research.limits.max_topics must be a positive integer",
+      "research.limits.max_idea_rounds must be a positive integer",
+      "research.limits.max_paper_rounds must be a positive integer or until_agreed",
       "research.limits.shortlist must be between 1 and 5 (a question shows at most 6 options, one of them 'none')",
       "research.sources.resolvers: unknown resolver 'scholar' (resolvers: arxiv, crossref, openalex)",
       "research.sources.openalex_key_env must be the name of an environment variable, or null",

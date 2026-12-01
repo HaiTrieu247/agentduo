@@ -153,16 +153,19 @@ describe("plain questions", () => {
   ]);
   const questions = "questions" in parsed ? parsed.questions : [];
   const [single, multi] = questions;
+  const opened = parseQuestions([{ question: "How many CPU cores?", header: "Cores", options: [] }], { open: true });
+  const open = "questions" in opened ? opened.questions[0] : undefined;
   const request = (): ClarificationRequest => ({ id: "clq-1", source: "planner", callId: "c", agent: "codex", role: "planner", questions, at: "t" });
 
   it("shows a question whole: header, every option with its description, and how to reply", () => {
     const text = plainQuestionText(single!, 0, 2);
     expect(text).toContain("Question 1 of 2 [Database]: Which database?");
     expect(text).toContain("    1) SQLite — one file\n    2) Postgres — a server");
-    expect(text).toContain("Reply with a number, or write your own answer");
+    expect(text).toContain("Reply with a number; add details after a |  (e.g. 2 | 32 cores), or write your own answer");
     expect(text).toContain("Enter alone = answer later");
     expect(plainQuestionText(multi!, 1, 2)).toContain("Reply with numbers separated by commas");
     expect(plainQuestionText(single!, 0, 1)).toMatch(/^ {2}Question \[Database\]/);
+    expect(plainQuestionText(open!, 0, 1)).toContain("Reply with your answer.");
   });
 
   it("reads a reply as option numbers or the user's own words, and guesses nothing", () => {
@@ -180,6 +183,11 @@ describe("plain questions", () => {
     expect(parsePlainReply(multi!, "1,3 | and the docs")).toEqual({ kind: "answer", optionIds: ["q2o1", "q2o3"], otherText: "and the docs" });
     expect(parsePlainReply(multi!, "1,1")).toEqual({ kind: "error", message: "an option is given twice" });
     expect(parsePlainReply(multi!, "only the docs")).toEqual({ kind: "answer", optionIds: [], otherText: "only the docs" });
+    // An option of a single choice and its details.
+    expect(parsePlainReply(single!, "2 | 64 GB of memory")).toEqual({ kind: "answer", optionIds: ["q1o2"], otherText: "64 GB of memory" });
+    // An open question takes every reply as words, a number too.
+    expect(parsePlainReply(open!, "32")).toEqual({ kind: "answer", optionIds: [], otherText: "32" });
+    expect(parsePlainReply(open!, "")).toEqual({ kind: "later" });
   });
 
   it("asks each question in turn, asks again for a reply that is wrong, and puts everything off on an empty one", async () => {

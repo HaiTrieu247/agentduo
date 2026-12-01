@@ -159,12 +159,15 @@ describe("the review rounds", () => {
     expect(doc).toContain("The PI's answers in version 2:\n- p1: Added a table");
     expect(doc).toContain("**The rounds ended:** version 2 scored 5/10");
     const s = state({ paper: p, written: { dir: "research/x", files: [], at: AT } as unknown as ResearchState["written"] });
-    const answer = paperAnswer(s);
-    expect(answer).toMatch(/^The paper is written: \*\*V1\*\* \(version 1, 7 pages\)\.\n\n> We swap\. Twice\./);
-    expect(answer).toContain("[main.pdf](research/x/paper/main.pdf)");
-    expect(answer).toContain("- v1: 6/10 (soundness 6, evidence 6, honesty 6, clarity 6) (kept)");
-    expect(paperNumbers(s)).toContain("| 1 | 6 | 6 | 6 | 6 | 6 | 1 |");
+    // The last answer is short: it is done, read the paper. The abstract, the files and what to check are REPORT.md's.
+    expect(paperAnswer(s)).toBe("Everything is done: the paper is written. Read it.\n\nThe paper: [main.pdf](research/x/paper/main.pdf). The review rounds " +
+      "are in [REVIEW.md](research/x/paper/REVIEW.md), and what to check yourself in [REPORT.md](research/x/REPORT.md).");
+    const numbers = paperNumbers(s);
+    expect(numbers).toContain("**V1** (version 1, 7 pages)\n\n> We swap. Twice.");
+    expect(numbers).toContain("[main.pdf](paper/main.pdf)");
+    expect(numbers).toContain("What to check yourself:");
+    expect(numbers).toContain("| 1 | 6 | 6 | 6 | 6 | 6 | 1 |");
     expect(paperAnswer(state({ paper: { ...p, best: null, stopped: "no version compiled" } }))).toBe(
-      "The paper was not finished: no version compiled. What the PI wrote is in the run's own folder.");
+      "The paper was not finished: no version compiled. What the PI wrote is in the run's own folder; the review rounds are in [REVIEW.md](/paper/REVIEW.md).");
   });
 });

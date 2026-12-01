@@ -829,7 +829,7 @@ export class Workflow {
           ? "asking the user is turned off in this run (clarification.enabled: false): return `result.kind` `plan`, with each assumption in `open_questions`"
           : `you have already asked ${MAX_PLANNER_ASKS} times in this run: return \`result.kind\` \`plan\`, with each assumption you made in \`open_questions\``];
       }
-      const parsed = parseQuestions(askedQuestions(out.result.questions));
+      const parsed = parseQuestions(askedQuestions(out.result.questions), { open: true });
       return "error" in parsed ? [`questions: ${parsed.error}`] : [];
     };
     const res = await this.callReviewer<PlannerOutput>({
@@ -884,7 +884,7 @@ export class Workflow {
   private planAsks(res: AgentResult, asked: PlannerQuestion[], round: number): void {
     const st = this.state;
     const { store } = this.o;
-    const parsed = parseQuestions(askedQuestions(asked));
+    const parsed = parseQuestions(askedQuestions(asked), { open: true });
     if ("error" in parsed) throw new Error(`the planner's questions passed their check but do not parse: ${parsed.error}`);
     const request: ClarificationRequest = {
       id: `clq-${randomUUID().replaceAll("-", "").slice(0, 12)}`, source: "planner", callId: this.logPrefix("plan", round), agent: res.backend, role: "planner",

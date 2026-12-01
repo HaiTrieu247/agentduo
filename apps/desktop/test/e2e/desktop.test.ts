@@ -352,7 +352,7 @@ describe("agentduo desktop", () => {
     await card.waitFor({ timeout: 30_000 });
     await card.locator(".q-option", { hasText: "Session" }).click();
     await card.locator(".q-option", { hasText: "Admin" }).click();
-    await card.getByRole("textbox", { name: "Your own answer to question 2" }).fill("Billing");
+    await card.getByRole("textbox", { name: "Details or your own answer to question 2" }).fill("Billing");
     const pendingHeight = () => page.locator(`${SHOWN} .pending`).evaluate((p) => p.getBoundingClientRect().height);
     const open = await pendingHeight();
 
@@ -397,7 +397,7 @@ describe("agentduo desktop", () => {
     expect(await card.locator(".q-option", { hasText: "Session" }).locator("input").isChecked()).toBe(true);
     expect(await card.locator(".q-option", { hasText: "Admin" }).locator("input").isChecked()).toBe(true);
     expect(await card.locator(".q-option", { hasText: "Profile" }).locator("input").isChecked()).toBe(false);
-    expect(await card.getByRole("textbox", { name: "Your own answer to question 2" }).inputValue()).toBe("Billing");
+    expect(await card.getByRole("textbox", { name: "Details or your own answer to question 2" }).inputValue()).toBe("Billing");
     await card.getByRole("button", { name: "Submit answers" }).click();
     await seeInChat("Claude protected the pages it was told");
     expect(fake.questionReplies().slice(replies)).toMatchObject([{
@@ -1014,10 +1014,21 @@ describe("agentduo desktop", () => {
     const { projectId } = await activeConversation();
     const view = await invoke<{ files: Array<{ scope: string; path: string }> }>({ method: "settings.read", projectId });
     const file = view.files.find((f) => f.scope === "project")!.path;
-    const research = () => (YAML.parse(readFileSync(file, "utf8")) as { research?: { limits?: Record<string, number>; sources?: Record<string, unknown> } }).research;
+    const research = () => (YAML.parse(readFileSync(file, "utf8")) as { research?: { limits?: Record<string, number | string>; sources?: Record<string, unknown> } }).research;
     await openSettings("Configuration");
     await setEntry("This project", "research.limits.max_topics", "2");
     expect(research()?.limits).toEqual({ max_topics: 2 });
+    // Plan versions: Until agreed saves until_agreed and greys the number out; unticked, the number shown is saved.
+    const plans = await settingRow("This project", "research.limits.max_plan_rounds");
+    const versions = plans.locator("#cfg-research-limits-max-plan-rounds");
+    expect(await versions.inputValue()).toBe("3");
+    await plans.getByRole("checkbox", { name: "Plan versions: until the critic agrees" }).check();
+    await expect.poll(() => research()?.limits?.max_plan_rounds, { timeout: 10_000 }).toBe("until_agreed");
+    expect(await versions.isDisabled()).toBe(true);
+    await plans.getByRole("checkbox", { name: "Plan versions: until the critic agrees" }).uncheck();
+    await expect.poll(() => research()?.limits?.max_plan_rounds, { timeout: 10_000 }).toBe(3);
+    await resetEntry("This project", "research.limits.max_plan_rounds");
+    await expect.poll(() => research()?.limits?.max_plan_rounds, { timeout: 10_000 }).toBeUndefined();
     // The shortlist's field stops at 5; a 6 typed anyway is refused with the reason, and nothing is written.
     const shortlist = (await settingRow("This project", "research.limits.shortlist")).locator("#cfg-research-limits-shortlist");
     expect(await shortlist.getAttribute("max")).toBe("5");

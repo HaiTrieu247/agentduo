@@ -1266,8 +1266,9 @@ export class Chat {
   }
 
   /**
-   * /research continue [run]: this conversation's latest research run (or the one named) goes on; one that ended at a gate
-   * between two phases, or ended phase 1 before phases 2 and 3 existed, asks the gate again.
+   * /research continue [run]: this conversation's latest research run (or the one named) goes on; one that ended with
+   * contested plans asks whether the PI revises them, and one that ended at a gate between two phases, or ended phase 1
+   * before phases 2 and 3 existed, asks the gate again.
    */
   private continueResearch(runId: string | null): void {
     if (this.active) return this.busy();

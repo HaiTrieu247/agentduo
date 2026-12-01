@@ -3,8 +3,10 @@
 import { render } from "../../crew/parts.js";
 import type { Batch, ContractBody, Experiment, ExpRun, IdeaPlan, PlanBody, ResearchBrief, RunReview, RunSetup, Verdict } from "../model.js";
 import { frame, json, planBodyText, type ResearchParts } from "../prompts.js";
+import type { RoundLimit } from "../config.js";
+import { versionOf } from "../rounds.js";
 import { clauseText } from "./contract.js";
-import { contractText } from "./render.js";
+import { contractText, localLine, stopsText } from "./render.js";
 
 const posix = (p: string): string => p.replace(/\\/g, "/");
 
@@ -21,11 +23,11 @@ function setupSection(u: RunSetup | null, idea: string): string {
   const x = u.ideas.find((i) => i.idea === idea);
   return [
     "## How the runs run (the run setup the user approved)",
-    `This machine: ${u.local.hardware}; environment: ${u.local.environment}${u.local.notes ? ` (${u.local.notes})` : ""}.`,
+    localLine(u),
     u.elsewhere.kind !== "none" ? `Elsewhere: ${u.elsewhere.kind}${u.elsewhere.hardware ? `, ${u.elsewhere.hardware}` : ""}${u.elsewhere.how ? `: ${u.elsewhere.how}` : ""}.` : "",
     x ? `This idea: the pilot runs on ${x.pilot === "local" ? "this machine" : "elsewhere"}, the full batch on ${x.full === "local" ? "this machine" : "elsewhere"}; the code is ${x.form}.` : "",
     `Data: ${u.data}`,
-    `A run on this machine is stopped after ${u.max_run_minutes} min.`,
+    `A run on this machine ${stopsText(u)}.`,
     u.notes ? `Notes: ${u.notes}` : "",
   ].filter(Boolean).join("\n");
 }
@@ -33,7 +35,7 @@ function setupSection(u: RunSetup | null, idea: string): string {
 const runLine = (r: ExpRun): string => `- ${r.id} ${r.name}${r.seed !== null ? ` seed ${r.seed}` : ""}${r.subset ? " (subset)" : ""}: \`${r.command}\` — ${r.state}` +
   `${r.exit !== null ? `, exit ${r.exit}` : ""}${r.error ? ` (${r.error})` : ""}; ${r.metrics ? `metrics ${JSON.stringify(r.metrics)}` : r.scoreError ? `not scored: ${r.scoreError}` : "no metrics"}; folder ${posix(r.dir)}`;
 
-export function contractPrompt(p: ResearchParts & { brief: ResearchBrief; plan: IdeaPlan; exp: Experiment; dossier: string; setup: RunSetup | null; maxRounds: number }): string {
+export function contractPrompt(p: ResearchParts & { brief: ResearchBrief; plan: IdeaPlan; exp: Experiment; dossier: string; setup: RunSetup | null; maxRounds: RoundLimit }): string {
   const e = p.exp;
   const last = e.contracts.at(-1);
   const check = e.checks.at(-1);
@@ -48,7 +50,8 @@ export function contractPrompt(p: ResearchParts & { brief: ResearchBrief; plan: 
       ? `## The critic's check of v${check.version} (revise)\n${check.issues.map((x) => `- ${x.id} [${x.severity}, ${x.kind}] ${x.issue}`).join("\n")}\nAnswer every issue in \`answers\`: what you changed, or why not.`
       : "",
     e.evalFailure ? `## The evaluator check failed\nagentduo ran your evaluator on eval/${last?.eval.sample} and eval/${last?.eval.wrong}:\n${e.evalFailure}` : "",
-    "## What to do now\n" + (revising ? `Revise the contract and the evaluator (version ${e.contracts.length + 1} of at most ${p.maxRounds}). ` : "") +
+    e.contractNote ? `## What the user asked for this version\n${e.contractNote}` : "",
+    "## What to do now\n" + (revising ? `Revise the contract and the evaluator (${versionOf(e.contracts.length + 1, p.maxRounds)}). ` : "") +
       "Turn the frozen plan into a contract and an evaluator, before any result exists, saying exactly what the plan says and no looser. The contract " +
       "names the metrics (each one's key in metrics.json, what it measures, which way is better), the required runs (a baseline, the idea's own run, the " +
       "ablations the plan names), the seeds per run, how seeds aggregate, and the verdict rule: `supports` and `refutes`, each a list of clauses that must " +

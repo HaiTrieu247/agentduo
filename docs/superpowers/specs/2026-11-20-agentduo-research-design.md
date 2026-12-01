@@ -104,9 +104,12 @@ BRIEF ──(you approve)──▶ SURVEY ──▶ GAPS ──▶ IDEAS ──(
   duplicates. Two critics rank what is left. If fewer than 3 ideas remain after the novelty check, another round runs,
   given why the others were dropped (`limits.max_idea_rounds` rounds in all). The user then chooses.
 - **PLAN.** The `pi` writes a plan for each chosen idea; a critic criticises it; the `pi` revises, at most
-  `limits.max_plan_rounds` times. A plan the critic passes is frozen.
-- **DOSSIER.** agentduo renders the dossier and checks its references. The advisor writes the summary. The user signs,
-  and the dossier is written into the workspace.
+  `limits.max_plan_rounds` times (or `until_agreed`, below). A plan the critic passes is frozen. Once no plan is being
+  drafted and one is contested, agentduo asks the user about it before the dossier ("Contested plans", below).
+- **DOSSIER.** agentduo renders the dossier and checks its references. The advisor writes the summary, in the user's
+  language: what was found and how far it can be trusted (marked with the ledger's ids), then each frozen plan (the idea,
+  its main steps, its data and where that comes from, its baselines and metrics; its prompt has the plans whole,
+  `frozenPlansSection`), since the chat ends phase 1 with it. The user signs, and the dossier is written into the workspace.
 
 The plan needs no approval of its own: the user asked for three, and phase 1 spends no compute on it. A new question
 is a new brief, approved again; the run goes back to SURVEY and keeps its source ledger, since a verified source
@@ -231,8 +234,31 @@ A critic's answer changes what happens next; an author cannot pass its own work.
 | idea named a duplicate | Merged into the one it duplicates. |
 | plan issue of a blocking severity (`quality_gates.blocking_severities`) | The `pi` revises. |
 
-A plan that reaches `max_plan_rounds`, or whose blocking issues are the same two rounds in a row, is not frozen: it
-enters the dossier as `contested`, with its open issues.
+A plan that reaches `max_plan_rounds`, or whose blocking issues are the same two rounds in a row, is not frozen: it is
+`contested`, with its open issues.
+
+### Contested plans (revised 2026-11-26)
+
+`max_plan_rounds` (like `max_contract_rounds` and `max_paper_rounds`) takes a number of versions or `until_agreed`:
+versions go on until the critic passes one, and the loop ends contested only once two versions in a row leave no fewer
+blocking issues (`research/rounds.ts`, `outOfRounds`; counts, not ids, since a critic in a fresh session numbers anew).
+A run's budget is unlimited unless the user sets one, so this is what ends a critic that always finds something new.
+
+A contested plan the user was not asked about at its latest version (`plan.asked`) holds the run in PLAN: agentduo asks
+(`waiting.kind` `plans`, source `research`, the plans asked about as the request's subject) *One more version*, *Until
+agreed* or *Leave contested* and, with several, which of them. A plan sent back is `drafting` again with
+`plan.allowed` (the versions it may reach: one more, or `until_agreed`), over the run's own limit; the user's words
+reach the PI with that version (`plan.note`), and alone they ask for one more version. The answer is a decision
+(`kind: plans`). Only a frozen plan passes the gate to the experiments; a run that froze none ends with the dossier, and
+its last answer says why and how to revise.
+
+Contested contracts in phase 2 are asked about the same way (`contracts`; the experiments design, step 2 of an
+experiment).
+
+`/research continue` on a finished run with contested plans whose dossier is still in the folder (and no gate passed)
+asks again: the run goes back to PLAN, and once the plans are settled agentduo writes the dossier's files that changed
+into the folder (`writeDossierFile`, so undo stays right; a file the user changed since is left, the run's copy updated,
+with a warning), REPORT.md's numbers, and a line of where each plan stands, then asks the gate when a plan is frozen.
 
 The user's own idea (the free text of the choice) goes through the same novelty check, but its verdict is shown and
 never drops it: the user decided.

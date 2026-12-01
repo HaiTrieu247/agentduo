@@ -6,7 +6,7 @@ import {
 } from "@agentduo/engine/chat/commands";
 import { ATTACHMENT_LIMITS, attachmentDetail, formatBytes, type Attachment } from "@agentduo/engine/inputs/attachment-types";
 import { emptyForm, formComplete, formProblems, formSubmission, setWords, toggleOption, type FormState } from "@agentduo/engine/clarification/form";
-import { answerText, answerSummary, dismissable, keptByRun, type ClarificationRequest } from "@agentduo/engine/clarification/clarification";
+import { answerText, answerSummary, dismissable, isOpen, keptByRun, type ClarificationRequest } from "@agentduo/engine/clarification/clarification";
 import { needsInput } from "@agentduo/engine/workflow/decisions";
 import { insertMention, mentionAt, type MentionRange, type PathEntry } from "@agentduo/engine/inputs/mention-text";
 import type { UsageReport } from "@agentduo/engine/system/usage";
@@ -678,7 +678,7 @@ let optionSeq = 0;
 
 /**
  * An agent's question, whole: each question with its header, each option with its description, a way to choose one or several and
- * to write something else. Nothing is chosen until the user does it; Submit is enabled once every question has an answer. There
+ * to write words of your own (the details of the choice, or another answer; an open question has only them). Nothing is chosen until the user does it; Submit is enabled once every question has an answer. There
  * is no "always allow": an answer is information, not a permission. Hide folds the form into a bar, so what the question is
  * about can be read; it changes nothing of the request, and Show brings the form back as it was.
  */
@@ -689,7 +689,10 @@ function questionCard(request: ClarificationRequest, actions: Actions): HTMLElem
   const groups = questions.map((q, qi) => {
     const group = `agentduo-q${++optionSeq}`;
     const legend = h("legend", { class: "q-text" }, q.header ? h("span", { class: "q-header" }, q.header) : null, q.question);
-    const hint = h("p", { class: "muted small" }, q.multiSelect ? "Choose any number that apply, or write your own." : "Choose one, or write your own.");
+    const open = isOpen(q);
+    const hint = h("p", { class: "muted small" }, open
+      ? "Answer in your own words."
+      : q.multiSelect ? "Choose any number that apply; add details, or write your own answer." : "Choose one; add details, or write your own answer.");
     const options = q.options.map((o) => {
       const box = h("input", { attrs: { type: q.multiSelect ? "checkbox" : "radio", name: group, value: o.id } });
       inputs.push({ q, option: o.id, el: box });
@@ -701,7 +704,10 @@ function questionCard(request: ClarificationRequest, actions: Actions): HTMLElem
       });
       return h("label", { class: "q-option" }, box, h("span", { class: "q-option-text" }, h("span", { class: "q-label" }, o.label), o.description ? h("span", { class: "q-desc" }, o.description) : null));
     });
-    const words = h("input", { class: "input", label: `Your own answer to question ${qi + 1}`, attrs: { type: "text", placeholder: "Something else…", maxlength: "4000" } });
+    const words = h("input", {
+      class: "input", label: open ? `Your answer to question ${qi + 1}` : `Details or your own answer to question ${qi + 1}`,
+      attrs: { type: "text", placeholder: open ? "Your answer…" : "Details, or another answer…", maxlength: "4000" },
+    });
     inputs.push({ q, option: null, el: words });
     words.addEventListener("input", () => {
       form = setWords(questions, form, q.id, words.value);

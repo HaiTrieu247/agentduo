@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import YAML from "yaml";
 import { CLAUDE_EFFORTS, CODEX_EFFORTS, type CodexPermission, type PermissionMode, type SettingCommand } from "../chat/commands.js";
 import { AGENT_ROLES, ConfigError, configFromFiles, EFFORTS, isModelName, PROFILES, type AgentRole, type Backend, type ConfigData } from "./config.js";
-import { ENV_NAME, RESEARCH_DEFAULTS, RESOLVERS } from "../research/config.js";
+import { ENV_NAME, RESEARCH_DEFAULTS, RESOLVERS, UNTIL_AGREED } from "../research/config.js";
 import { atomicWrite } from "../workflow/state.js";
 
 export { CLAUDE_EFFORTS, CODEX_EFFORTS, type CodexPermission, type PermissionMode };
@@ -227,6 +227,8 @@ export function withChange(changes: SettingChange[], change: SettingChange): Set
 // ------------------------------------------------------------------ the keys the desktop's Settings change
 export type SettingKind =
   | "bin" | "model" | "effort" | "args" | "budget" | "prompts" | "toggle" | "backend" | "profile" | "positive" | "count" | "limit"
+  // A research loop a critic ends: a number of versions, or until_agreed.
+  | "rounds"
   // research.sources: the services agentduo looks sources up in, and the name of the variable holding OpenAlex's key.
   | "resolvers" | "env";
 
@@ -250,10 +252,10 @@ const LIMIT_KEYS: Array<[keyof ConfigData["limits"], "positive" | "count" | "lim
 ];
 
 // A question shows at most 6 options, one of them "none": the shortlist is 5 at most, as research: says.
-const RESEARCH_LIMIT_KEYS: Array<[keyof typeof RESEARCH_DEFAULTS.limits, "positive" | "count", number | null]> = [
+const RESEARCH_LIMIT_KEYS: Array<[keyof typeof RESEARCH_DEFAULTS.limits, "positive" | "count" | "rounds", number | null]> = [
   ["max_topics", "positive", null], ["max_ideas", "positive", null], ["shortlist", "positive", 5], ["max_idea_rounds", "positive", null],
-  ["max_plan_rounds", "positive", null], ["max_duels", "count", null],
-  ["max_contract_rounds", "positive", null], ["max_fix_rounds", "count", null], ["max_parallel_runs", "positive", null], ["max_paper_rounds", "positive", null],
+  ["max_plan_rounds", "rounds", null], ["max_duels", "count", null],
+  ["max_contract_rounds", "rounds", null], ["max_fix_rounds", "count", null], ["max_parallel_runs", "positive", null], ["max_paper_rounds", "rounds", null],
   ["max_compute_hours", "positive", null],
 ];
 
@@ -330,6 +332,8 @@ export function checkSettingValue(k: SettingKey, value: unknown): string | null 
       return Number.isInteger(value) && (value as number) >= 0 && (value as number) <= 1e9 ? null : `${k.key} must be an integer >= 0`;
     case "limit":
       return value === null || (Number.isInteger(value) && (value as number) >= 1 && (value as number) <= 1e12) ? null : `${k.key} must be a positive integer or null`;
+    case "rounds":
+      return value === UNTIL_AGREED || (Number.isInteger(value) && (value as number) >= 1 && (value as number) <= 1e9) ? null : `${k.key} must be a positive integer or ${UNTIL_AGREED}`;
     case "resolvers":
       return Array.isArray(value) && value.length <= RESOLVERS.length * 2 && value.every((r) => (RESOLVERS as readonly unknown[]).includes(r))
         ? null : `${k.key} must be a list of ${RESOLVERS.join(", ")}`;

@@ -30,10 +30,11 @@ export type AdvisorOut = {
     | { kind: "summary"; summary: string }
     | { kind: "report"; report: string }
     | { kind: "run_setup"; run_setup: Omit<RunSetup, "version" | "declined"> }
+    | { kind: "send_back"; send_back: { batch: string; change: string } }
     | { kind: "paper_setup"; paper_setup: Omit<PaperSetup, "version" | "declined"> };
 };
 
-export const toQuestions = (raw: RawQuestion[]) => parseQuestions(raw.map((q) => ({ header: q.header, question: q.question, multiSelect: q.multi_select, options: q.options })));
+export const toQuestions = (raw: RawQuestion[]) => parseQuestions(raw.map((q) => ({ header: q.header, question: q.question, multiSelect: q.multi_select, options: q.options })), { open: true });
 
 export function briefProblems(b: BriefOut): string[] {
   const problems: string[] = [];

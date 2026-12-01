@@ -684,8 +684,8 @@ describe("questions from the agents", () => {
   it("shows the whole question: header, each option with its description, multiple choice and the way to write your own — and no 'always allow'", () => {
     const ui = render(<QuestionPrompt request={asking()} onSubmit={noop} onLater={noop} onDismiss={noop} />);
     const frame = ui.lastFrame()!;
-    for (const text of ["Claude (implementer) asks you 2 questions", "1 of 2", "[Database] Which database?", "Choose one, or write your own.", "( ) SQLite", "one file, no server",
-      "( ) Postgres", "a server for concurrent writers", "Something else…", "Submit answers", "Answer later", "Don't answer"]) expect(frame).toContain(text);
+    for (const text of ["Claude (implementer) asks you 2 questions", "1 of 2", "[Database] Which database?", "Choose one; add details, or write your own answer.", "( ) SQLite",
+      "one file, no server", "( ) Postgres", "a server for concurrent writers", "Details, or another answer…", "Submit answers", "Answer later", "Don't answer"]) expect(frame).toContain(text);
     expect(frame).not.toMatch(/always allow/i);
     expect(frame).not.toContain("(•)");
     expect(render(<QuestionPrompt request={asking("planner")} onSubmit={noop} onLater={noop} onDismiss={noop} />).lastFrame()).not.toContain("Don't answer");
@@ -733,22 +733,48 @@ describe("questions from the agents", () => {
     expect(given[0]).toEqual([{ questionId: "q1", optionIds: ["q1o2"], otherText: null }, { questionId: "q2", optionIds: ["q2o1"], otherText: null }]);
   });
 
-  it("takes the user's own words, and lets them replace an option of a single choice", async () => {
+  it("takes the user's own words: the details of the option chosen, or another answer once it is taken back", async () => {
     const given: ClarificationAnswer[][] = [];
     const ui = render(<QuestionPrompt request={asking()} onSubmit={(a) => given.push(a)} onLater={noop} onDismiss={noop} />);
     await wait();
     await key(ui, "\r"); // SQLite
-    await key(ui, DOWN, DOWN, "\r"); // "Something else…": typing
-    ui.stdin.write("Mongo, please");
+    await key(ui, DOWN, DOWN, "\r"); // "Details, or another answer…": typing
+    ui.stdin.write("in WAL mode");
     await wait();
     expect(ui.lastFrame()).toContain("Type your answer");
     await key(ui, "\r");
-    expect(ui.lastFrame()).toContain("Something else: Mongo, please");
-    expect(ui.lastFrame()).toMatch(/\( \) SQLite/);
+    expect(ui.lastFrame()).toContain("Details: in WAL mode");
+    expect(ui.lastFrame()).toMatch(/\(•\) SQLite/);
     await key(ui, RIGHT, "\r"); // web
     await key(ui, DOWN, DOWN, DOWN);
     await pressUntil(() => ui.stdin.write("\r"), () => expect(given).toHaveLength(1));
-    expect(given[0]![0]).toEqual({ questionId: "q1", optionIds: [], otherText: "Mongo, please" });
+    expect(given[0]![0]).toEqual({ questionId: "q1", optionIds: ["q1o1"], otherText: "in WAL mode" });
+
+    const other = render(<QuestionPrompt request={asking()} onSubmit={noop} onLater={noop} onDismiss={noop} />);
+    await wait();
+    await key(other, DOWN, DOWN, "\r");
+    other.stdin.write("Mongo, please");
+    await wait();
+    await key(other, "\r");
+    expect(other.lastFrame()).toContain("Your own answer: Mongo, please");
+  });
+
+  it("asks an open question in words only", async () => {
+    const parsed = parseQuestions([{ header: "Cores", question: "How many CPU cores has the server?", options: [] }], { open: true });
+    if (!("questions" in parsed)) throw new Error(parsed.error);
+    const given: ClarificationAnswer[][] = [];
+    const ui = render(<QuestionPrompt request={{ ...asking("planner"), questions: parsed.questions }} onSubmit={(a) => given.push(a)} onLater={noop} onDismiss={noop} />);
+    await wait();
+    expect(ui.lastFrame()).toContain("Write your answer.");
+    expect(ui.lastFrame()).toContain("Your answer…");
+    await key(ui, "\r");
+    ui.stdin.write("32");
+    await wait();
+    await key(ui, "\r");
+    expect(ui.lastFrame()).toContain("Your answer: 32");
+    await key(ui, DOWN);
+    await pressUntil(() => ui.stdin.write("\r"), () => expect(given).toHaveLength(1));
+    expect(given[0]).toEqual([{ questionId: "q1", optionIds: [], otherText: "32" }]);
   });
 
   it("puts a question off with Esc or its row, and tells Claude no answer is given with the last one; Esc while typing only goes back", async () => {
@@ -760,7 +786,7 @@ describe("questions from the agents", () => {
     await wait();
     await key(ui, "\u001B");
     expect(calls).toEqual([]);
-    expect(ui.lastFrame()).toContain("Something else…");
+    expect(ui.lastFrame()).toContain("Details, or another answer…");
     await pressUntil(() => ui.stdin.write("\u001B"), () => expect(calls).toEqual(["later"]));
     const rows = render(<QuestionPrompt request={asking()} onSubmit={noop} onLater={() => calls.push("later2")} onDismiss={() => calls.push("dismiss")} />);
     await wait();

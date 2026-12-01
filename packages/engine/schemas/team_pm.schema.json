@@ -67,6 +67,7 @@
                     "type": "boolean"
                   },
                   "options": {
+                    "description": "2 to 6 options, or none for an open question (a number, a name, a path) the user answers in their own words; with an option chosen, the user may add details in their own words",
                     "type": "array",
                     "items": {
                       "type": "object",
@@ -690,6 +691,7 @@
                     "type": "boolean"
                   },
                   "options": {
+                    "description": "2 to 6 options, or none for an open question (a number, a name, a path) the user answers in their own words; with an option chosen, the user may add details in their own words",
                     "type": "array",
                     "items": {
                       "type": "object",

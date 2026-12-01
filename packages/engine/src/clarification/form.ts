@@ -1,8 +1,9 @@
 /**
  * What a screen holds while the user fills in a question: the options picked and the words written, per question. Pure and
  * Node-free (the webview bundles it), so the terminal, VS Code and the desktop share one set of rules: a single-choice
- * question takes an option or the user's own words (the latest wins), a multiple-choice one takes both; nothing is
- * picked for the user, and nothing can be submitted until every question has an answer.
+ * question takes one option, the user's own words, or both (the option with its details), a multiple-choice one any
+ * options and words, an open one (no options) words; nothing is picked for the user, and nothing can be submitted until
+ * every question has an answer.
  */
 import { answerErrors, cleanAnswers, type ClarificationAnswer, type ClarificationQuestion } from "./clarification.js";
 
@@ -15,7 +16,7 @@ export interface FormState {
 
 export const emptyForm = (): FormState => ({ picked: {}, words: {} });
 
-/** Picks or unpicks an option. A single-choice question holds only that option (and drops words written before). */
+/** Picks or unpicks an option. A single-choice question holds only that option; words written stay (its details). */
 export function toggleOption(questions: readonly ClarificationQuestion[], form: FormState, questionId: string, optionId: string): FormState {
   const q = questions.find((x) => x.id === questionId);
   if (!q || !q.options.some((o) => o.id === optionId)) return form;
@@ -26,15 +27,13 @@ export function toggleOption(questions: readonly ClarificationQuestion[], form: 
   }
   // Choosing the option already chosen takes it back.
   const next = now.includes(optionId) ? [] : [optionId];
-  return { picked: { ...form.picked, [questionId]: next }, words: next.length ? { ...form.words, [questionId]: "" } : form.words };
+  return { ...form, picked: { ...form.picked, [questionId]: next } };
 }
 
-/** Sets the user's own words. In a single-choice question, words replace the option picked. */
+/** Sets the user's own words: with an option picked, its details; alone, another answer. */
 export function setWords(questions: readonly ClarificationQuestion[], form: FormState, questionId: string, text: string): FormState {
-  const q = questions.find((x) => x.id === questionId);
-  if (!q) return form;
-  const words = { ...form.words, [questionId]: text };
-  return !q.multiSelect && text.trim() ? { picked: { ...form.picked, [questionId]: [] }, words } : { ...form, words };
+  if (!questions.some((x) => x.id === questionId)) return form;
+  return { ...form, words: { ...form.words, [questionId]: text } };
 }
 
 /** The answers as they would be sent now (questions with nothing picked or written have empty ones, which do not validate). */

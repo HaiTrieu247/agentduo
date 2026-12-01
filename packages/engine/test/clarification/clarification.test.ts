@@ -38,12 +38,25 @@ describe("parseQuestions", () => {
     expect(error([5])).toBe("question 1 must be an object");
     expect(error([{ question: " ", options: [] }])).toBe("question 1: 'question' must be a non-empty string");
     expect(error([{ question: "q", options: [{ label: "a" }] }])).toBe("question 1: needs 2 to 6 options");
+    // Claude's tool always gives options: a question with none is not one of its.
+    expect(error([{ question: "q", options: [] }])).toBe("question 1: needs 2 to 6 options");
     expect(error([{ question: "q", options: Array.from({ length: 7 }, (_, i) => ({ label: `o${i}` })) }])).toBe("question 1: needs 2 to 6 options");
     expect(error([{ question: "q", options: [{ label: "" }, { label: "b" }] }])).toBe("question 1, option 1: 'label' must be a non-empty string");
     expect(error([{ question: "q", options: [{ label: "a" }, { label: "a" }] }])).toBe("question 1: option label 'a' repeats (each must be distinct)");
     expect(error([...raw, ...raw, raw[0]])).toBe("at most 4 questions at a time (got 5)");
     // Claude answers by the question's text, so two equal texts could not be told apart.
     expect(error([raw[0], raw[0]])).toBe("question 2: the question text repeats an earlier question's (each must be distinct)");
+  });
+});
+
+describe("parseQuestions for agentduo's own askers", () => {
+  const error = (v: unknown) => (parseQuestions(v, { open: true }) as { error: string }).error;
+
+  it("takes an open question, with no options, and still refuses a single option", () => {
+    const parsed = parseQuestions([{ header: "RAM", question: "How much memory has the server?", options: [] }], { open: true });
+    expect(parsed).toEqual({ questions: [{ id: "q1", header: "RAM", question: "How much memory has the server?", multiSelect: false, options: [] }] });
+    expect(error([{ question: "q", options: [{ label: "a" }] }])).toBe("question 1: needs 2 to 6 options, or none for a question the user answers in their own words");
+    expect(error([{ question: "q" }])).toBe("question 1: needs 2 to 6 options, or none for a question the user answers in their own words");
   });
 });
 
@@ -90,8 +103,9 @@ describe("answerErrors", () => {
 
   it("holds an answer to its own question: options that belong to it, once, one for a single choice", () => {
     expect(answerErrors(questions(), [answer("q1", ["q2o1"]), answer("q2", ["q2o1"])])).toEqual(["question q1: q2o1 is not one of its options"]);
-    expect(answerErrors(questions(), [answer("q1", ["q1o1", "q1o2"]), answer("q2", ["q2o1"])])).toEqual(["question q1 takes one answer: an option or your own words, not both"]);
-    expect(answerErrors(questions(), [answer("q1", ["q1o1"], "and words"), answer("q2", ["q2o1"])])).toEqual(["question q1 takes one answer: an option or your own words, not both"]);
+    expect(answerErrors(questions(), [answer("q1", ["q1o1", "q1o2"]), answer("q2", ["q2o1"])])).toEqual(["question q1 takes one option (your own words may come with it)"]);
+    // An option and its details: "Only CPU" and "32 cores, 128 GB".
+    expect(answerErrors(questions(), [answer("q1", ["q1o1"], "and words"), answer("q2", ["q2o1"])])).toEqual([]);
     expect(answerErrors(questions(), [answer("q1", ["q1o1"]), answer("q2", ["q2o1", "q2o1"])])).toEqual(["question q2: an option is chosen twice"]);
     expect(answerErrors(questions(), [...both, answer("q1", ["q1o1"])])).toContain("question q1 is answered twice");
     expect(answerErrors(questions(), [...both, answer("q9", ["q9o1"])])).toEqual(["there is no question q9"]);
@@ -238,14 +252,30 @@ describe("the form every screen shares", () => {
     expect(toggleOption(qs, form, "q2", "q2o1").picked.q2).toEqual(["q2o3"]);
   });
 
-  it("makes your own words and an option exclusive for a single choice: the latest wins", () => {
+  it("keeps one option of a single choice, and your own words with it (its details) or alone (another answer)", () => {
     let form = toggleOption(qs, emptyForm(), "q1", "q1o1");
-    form = setWords(qs, form, "q1", "neither");
-    expect(formAnswers(qs, form)[0]).toEqual(answer("q1", [], "neither"));
+    form = setWords(qs, form, "q1", "32 cores");
+    expect(formAnswers(qs, form)[0]).toEqual(answer("q1", ["q1o1"], "32 cores"));
+    // Another option replaces the first; the words stay.
     form = toggleOption(qs, form, "q1", "q1o2");
-    expect(formAnswers(qs, form)[0]).toEqual(answer("q1", ["q1o2"], null));
+    expect(formAnswers(qs, form)[0]).toEqual(answer("q1", ["q1o2"], "32 cores"));
+    // Taking the option back leaves the words alone: another answer.
+    form = toggleOption(qs, form, "q1", "q1o2");
+    expect(formAnswers(qs, form)[0]).toEqual(answer("q1", [], "32 cores"));
     // Blanking the words leaves the option alone.
-    expect(formAnswers(qs, setWords(qs, form, "q1", "   "))[0]).toEqual(answer("q1", ["q1o2"], null));
+    form = setWords(qs, toggleOption(qs, form, "q1", "q1o1"), "q1", "   ");
+    expect(formAnswers(qs, form)[0]).toEqual(answer("q1", ["q1o1"], null));
+  });
+
+  it("takes an open question's answer in words only", () => {
+    const open = parseQuestions([{ header: "Cores", question: "How many CPU cores has the server?", options: [] }], { open: true });
+    if (!("questions" in open)) throw new Error(open.error);
+    const q = open.questions;
+    expect(q[0]!.options).toEqual([]);
+    expect(formComplete(q, emptyForm())).toBe(false);
+    expect(formProblems(q, emptyForm())).toEqual(["question 1 (Cores) has no answer yet"]);
+    expect(formSubmission(q, setWords(q, emptyForm(), "q1", " 32 "))).toEqual([answer("q1", [], "32")]);
+    expect(answerText(q[0]!, answer("q1", [], "32"))).toBe("32");
   });
 
   it("submits only when every question has an answer, as the cleaned answers", () => {

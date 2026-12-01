@@ -85,7 +85,7 @@
                         }
                       }
                     },
-                    "description": "2 to 6 options; the user can always answer in their own words"
+                    "description": "2 to 6 options, or none for an open question (a number, a name, a path) the user answers in their own words; with an option chosen, the user may add details in their own words"
                   }
                 }
               },
@@ -360,6 +360,7 @@
                 "local",
                 "elsewhere",
                 "ideas",
+                "handover",
                 "data",
                 "max_run_minutes",
                 "max_compute_hours",
@@ -376,12 +377,15 @@
                   ],
                   "properties": {
                     "hardware": {
-                      "type": "string",
-                      "description": "This machine's hardware, as the user said"
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "description": "This machine's hardware, as the user said or agentduo read it; null when no experiment's run is on this machine"
                     },
                     "environment": {
                       "type": "string",
-                      "description": "The environment to run in: an existing conda env, or a venv the engineer makes"
+                      "description": "The environment to run in (on this machine, or where the runs go): an existing conda env, or a venv the engineer makes"
                     },
                     "notes": {
                       "type": [
@@ -465,13 +469,24 @@
                     }
                   }
                 },
+                "handover": {
+                  "type": "string",
+                  "enum": [
+                    "each",
+                    "together"
+                  ],
+                  "description": "How batches that run elsewhere reach the user: each (every batch on its own, as soon as it is ready) or together (every experiment's pilots at once, then every full batch at once, with one runbook of every command and one request for all their outputs). together when the user wants all the commands at once"
+                },
                 "data": {
                   "type": "string",
                   "description": "Where the data comes from and where it goes"
                 },
                 "max_run_minutes": {
-                  "type": "integer",
-                  "description": "A run on this machine is stopped after this long"
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "description": "A run on this machine is stopped after this long; null: never (the user set no limit)"
                 },
                 "max_compute_hours": {
                   "type": [
@@ -485,6 +500,40 @@
                     "string",
                     "null"
                   ]
+                }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "send_back"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "send_back"
+              ]
+            },
+            "send_back": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "batch",
+                "change"
+              ],
+              "properties": {
+                "batch": {
+                  "type": "string",
+                  "description": "The id of a batch waiting for the user's decision (B8)"
+                },
+                "change": {
+                  "type": "string",
+                  "description": "What the user asked to change in it, in their words or close to them; its author gets it"
                 }
               }
             }

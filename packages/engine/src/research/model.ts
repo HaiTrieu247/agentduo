@@ -6,6 +6,7 @@ import type { ClarificationEntry } from "../clarification/clarification.js";
 import type { Attachment } from "../inputs/attachment-types.js";
 import type { MemberSession } from "../team/state.js";
 import type { RunBudget } from "../workflow/state.js";
+import type { RoundLimit } from "./config.js";
 
 export type ResearchPhase = "BRIEF" | "SURVEY" | "GAPS" | "IDEAS" | "PLAN" | "DOSSIER" | "EXPERIMENTS" | "PAPER" | "DONE" | "ABORTED";
 export type ResearchRole = "advisor" | "pi" | "scout" | "critic" | "engineer";
@@ -235,11 +236,17 @@ export interface IdeaPlan {
   critiques: Critique[];
   status: "drafting" | "frozen" | "contested";
   frozen: { version: number; at: string; digest: string } | null;
+  /** The versions it may reach, as you answered for it when it was contested (absent: research.limits.max_plan_rounds). */
+  allowed?: RoundLimit;
+  /** The version you were last asked about while it was contested (absent: not asked; a new version asks again). */
+  asked?: number;
+  /** Your words for its next version, given with the answer that sent it back to the PI (null once that version is written). */
+  note?: string | null;
 }
 
 /** A decision of the user's, for the dossier and the report. */
 export interface Decision {
-  kind: "brief" | "ideas" | "dossier" | "gate" | "run_setup" | "batch" | "paper_setup" | "deviation";
+  kind: "brief" | "ideas" | "dossier" | "plans" | "contracts" | "gate" | "run_setup" | "batch" | "paper_setup" | "deviation";
   at: string;
   text: string;
 }
@@ -263,9 +270,9 @@ export interface ResearchMessage {
   attachments?: Attachment[];
 }
 
-/** What the run waits for from the user: an approval, a gate, a batch, a batch's outputs, or the advisor's questions. */
+/** What the run waits for from the user: an approval, the contested plans, a gate, a batch, a batch's outputs, or the advisor's questions. */
 export interface ResearchWaiting {
-  kind: "brief" | "ideas" | "dossier" | "questions" | "gate" | "run_setup" | "batch" | "upload" | "paper_setup";
+  kind: "brief" | "ideas" | "dossier" | "plans" | "contracts" | "questions" | "gate" | "run_setup" | "batch" | "upload" | "paper_setup";
   requestId: string;
   /** What it is about: a batch (B3) for `batch` and `upload`, the stage a gate leads to ("2", "3"). */
   subject?: string;
@@ -329,22 +336,28 @@ export interface ResearchReport {
 // ------------------------------------------------------------------ phase 2: experiments (2026-11-25-agentduo-research-experiments-paper-design.md)
 
 export type RunPlace = "local" | "elsewhere";
+export type Handover = "each" | "together";
 
 /** How and where the experiments run, as the advisor wrote it and the user approved it (by version). */
 export interface RunSetup {
   version: number;
   /** The user asked for changes instead of approving it. */
   declined?: boolean;
-  /** This machine: its hardware, the environment to run in, notes. */
-  local: { hardware: string; environment: string; notes: string | null };
+  /** This machine: its hardware (null when no experiment's run is on it), the environment to run in, notes. */
+  local: { hardware: string | null; environment: string; notes: string | null };
   /** Somewhere the user runs things themselves; kind "none": nowhere. */
   elsewhere: { kind: "none" | "colab" | "server" | "cluster"; how: string | null; hardware: string | null };
   /** Per idea: where its pilot and full batches run by default, and the form of its code. */
   ideas: Array<{ idea: string; pilot: RunPlace; full: RunPlace; form: "scripts" | "notebook" | "slurm" }>;
+  /**
+   * How batches run elsewhere reach the user: each on its own, or together (every experiment's pilots at once, then
+   * every full batch, with one runbook and one request for their outputs). An older setup has none: each.
+   */
+  handover?: Handover;
   /** Where the data comes from and where it goes. */
   data: string;
-  /** A run on this machine is stopped after this long. */
-  max_run_minutes: number;
+  /** A run on this machine is stopped after this long (null: never, the user set no limit). */
+  max_run_minutes: number | null;
   /** Hours of runs on this machine in all (null: research.limits.max_compute_hours). */
   max_compute_hours: number | null;
   notes: string | null;
@@ -460,6 +473,14 @@ export interface Experiment {
   notes: string | null;
   /** What you asked to change instead of approving its last batch, for the next turn of its author. */
   asked?: string | null;
+  /** Its contract stayed contested (the critic did not pass it, or its evaluator check failed, at its last allowed version). */
+  contested?: boolean;
+  /** The contract versions you allowed when you sent it back to the PI (absent: the run's `max_contract_rounds`). */
+  allowed?: RoundLimit;
+  /** How many contract versions it had when you were last asked about it. */
+  roundsAsked?: number;
+  /** Your words for the contract's next version, for the PI (null once that version is written). */
+  contractNote?: string | null;
 }
 
 export type ExpRunState = "proposed" | "queued" | "running" | "waiting" | "done" | "failed" | "lost" | "timed_out" | "skipped";
@@ -512,6 +533,12 @@ export interface Batch {
   /** The user's decision (null: not yet). */
   decision: RunPlace | "skip" | null;
   decidedAt: string | null;
+  /** The user wrote about it (or its outputs) instead of deciding: it is asked again once the advisor has seen this many messages. */
+  heldUntil?: number;
+  /** Run elsewhere, the user answered Done while no run's outputs folder held anything: the next ask says so. */
+  nothingBack?: boolean;
+  /** Run elsewhere: the batches handed over with it, by id ("B8,B9"; absent: itself alone), asked for their outputs at once. */
+  handover?: string;
 }
 
 /** A change of a frozen contract the user granted: the paper must mention it. */
@@ -662,6 +689,12 @@ export interface ResearchState {
   paperSetups: PaperSetup[];
   approvedPaperSetup: number | null;
   paper: Paper | null;
-  /** The phases whose last answer the advisor gave (2, 3). */
+  /** The phases whose end agentduo reached (2, 3): EXPERIMENTS.md or the paper written. */
   answered: number[];
+  /**
+   * What the advisor told you at the run's milestones: `handover:<ids>` (batches handed over, with their runbook), `phase 2`,
+   * `phase 3` (the phase's end). An untold one is the advisor's next turn, and what follows it (the outputs asked for, the
+   * gate, the run done) waits for it.
+   */
+  told: string[];
 }

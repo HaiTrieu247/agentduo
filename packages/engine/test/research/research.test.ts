@@ -5,7 +5,9 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { ClarificationRequest, ClarificationResponse } from "../../src/clarification/clarification.js";
 import { EventBus, type ClarificationDecider, type DuoEvent } from "../../src/events.js";
+import type { ResearchLimits } from "../../src/research/config.js";
 import type { ResearchPhase } from "../../src/research/model.js";
+import { contractContested } from "../../src/research/experiments/stage.js";
 import { ResearchRun, undoResearch } from "../../src/research/research.js";
 import { testConfig, userDataEnv } from "../helpers/config.js";
 import { FakeClis } from "../helpers/fake-clis.js";
@@ -33,9 +35,9 @@ afterEach(() => {
 });
 
 /**
- * Answers every request with its first option (approve), or with `script`'s answer for its header: an option, or your own
- * words alone (a question of one answer takes an option or words, not both, as the screens send it). A gate between two
- * phases is answered "Stop here" (its last option) unless the script says otherwise.
+ * Answers every request with its first option (approve), or with `script`'s answer for its header: options (`[]`: none),
+ * with your own words or not (an option and its details, or words alone, as the screens send them). A gate between two
+ * phases is answered "Stop here" (its last option) unless the script says otherwise; an open question, "an answer".
  */
 function decider(script: Record<string, Array<{ option: number | number[]; text?: string; first?: () => void }>> = {}): ClarificationDecider & { asked: ClarificationRequest[] } {
   const asked: ClarificationRequest[] = [];
@@ -44,10 +46,14 @@ function decider(script: Record<string, Array<{ option: number | number[]; text?
     askClarification: async ({ request }): Promise<ClarificationResponse> => {
       asked.push(request);
       const q = request.questions[0]!;
-      const next = script[q.header]?.shift() ?? { option: q.header === "Next phase" ? q.options.length - 1 : 0 };
+      const next = script[q.header]?.shift() ?? (q.options.length ? { option: q.header === "Next phase" ? q.options.length - 1 : 0 } : { option: [], text: "an answer" });
       next.first?.();
-      const picked = next.text && !q.multiSelect ? [] : (Array.isArray(next.option) ? next.option : [next.option]).map((i) => q.options[i]!.id);
-      return { kind: "answered", answers: request.questions.map((qq) => ({ questionId: qq.id, optionIds: qq === q ? picked : [qq.options[0]!.id], otherText: qq === q ? next.text ?? null : null })) };
+      const picked = (Array.isArray(next.option) ? next.option : [next.option]).map((i) => q.options[i]!.id);
+      return {
+        kind: "answered", answers: request.questions.map((qq) => qq === q
+          ? { questionId: qq.id, optionIds: picked, otherText: next.text ?? null }
+          : { questionId: qq.id, optionIds: qq.options.length ? [qq.options[0]!.id] : [], otherText: qq.options.length ? null : "an answer" }),
+      };
     },
   };
 }
@@ -61,9 +67,10 @@ const recorded = (async (input: string | URL | Request) => {
   return new Response("not recorded", { status: 503 });
 }) as typeof fetch;
 
-function researchRun(o: { decider?: ClarificationDecider; request?: string; parallel?: number; latexmk?: boolean; summary?: boolean } = {}) {
+function researchRun(o: { decider?: ClarificationDecider; request?: string; parallel?: number; latexmk?: boolean; summary?: boolean; limits?: Partial<ResearchLimits> } = {}) {
   const cfg = testConfig(fake, { gates: [] });
   cfg.research.max_parallel = o.parallel ?? 1;
+  if (o.limits) Object.assign(cfg.research.limits, o.limits);
   if (o.summary) cfg.display.usage_summary = true;
   return ResearchRun.create({
     runsDir: join(workspace, ".agentduo", "runs"), request: o.request ?? "What is known about position bias in LLM judges?", cfg, workspace, bus,
@@ -448,6 +455,9 @@ const plansStart = (over: Record<string, unknown[]> = {}) => ideasStart({
   ...over,
 });
 
+/** A revised plan that answers the critique's issues `keys`. */
+const answering = (...keys: string[]) => researchOut.plan({ answers: keys.map((issue) => ({ issue, answer: "Revised" })) });
+
 describe("a research run: plans and the dossier", () => {
   it("plans the chosen idea, has a critic criticise each version, freezes the one it passes, and writes the signed dossier into your folder", async () => {
     fake.setScenario(plansStart());
@@ -463,6 +473,11 @@ describe("a research run: plans and the dossier", () => {
     expect(fake.calls("research_plan")[1]!.prompt).toContain("p1 [high, baseline] No strong baseline");
     expect(fake.calls("research_critique")[1]!.prompt).toContain("Added MT-Bench's judge as a baseline");
     expect(s).toMatchObject({ outcome: "planned", phase: "DONE", summary: "One idea is worth testing: debates remove position bias [C1]." });
+    // The summary, the chat's last word on phase 1, says what each frozen plan does and with which data: its prompt has the plan whole.
+    const summary = fake.calls("research_advisor_summary")[0]!.prompt;
+    expect(summary).toContain("## The frozen plans\n\n### I1 · ");
+    expect(summary).toMatch(/Data:\n- /);
+    expect(summary).toContain("the data it uses and where that comes from");
     expect(s.decisions.map((x) => x.kind)).toEqual(["brief", "ideas", "dossier", "gate"]);
     const dir = join(workspace, s.written!.dir);
     expect(s.written!.dir).toBe(join("research", "position-bias-in-llm-judges"));
@@ -522,15 +537,117 @@ describe("a research run: plans and the dossier", () => {
     expect(run.state.report!.text).toBe("It found one idea [C1].");
   });
 
-  it("a plan whose blocking issues come back unchanged is contested, not frozen", async () => {
+  it("a plan whose blocking issues come back unchanged is contested, not frozen; left so, the chat says why there is no phase 2", async () => {
     const same = researchOut.critique("revise");
     fake.setScenario(plansStart({ research_critique: [{ output: same }, { output: same }] }));
-    const run = researchRun({ decider: decider({ Ideas: [{ option: [0] }] }) });
-    await run.run();
+    const d = decider({ Ideas: [{ option: [0] }], Plans: [{ option: 2 }] });
+    const run = researchRun({ decider: d });
+    expect(await run.run()).toBe("done");
+    const [plan] = run.state.plans;
+    expect(plan).toMatchObject({ status: "contested", frozen: null, asked: 2 });
+    expect(plan!.versions).toHaveLength(2);
+    // You are asked about it before the dossier, with what is still open.
+    expect(d.asked.map(header)).toEqual(["Brief", "Ideas", "Plans", "Dossier"]);
+    const asked = d.asked.find((r) => header(r) === "Plans")!;
+    expect(asked.questions).toHaveLength(1);
+    expect(asked.questions[0]!.question).toContain("The critic did not pass the plan of I1");
+    expect(asked.questions[0]!.question).toContain("version 2, 1 blocking issue(s) open: p1 No strong baseline");
+    expect(asked.questions[0]!.options.map((o) => o.label)).toEqual(["One more version", "Until agreed", "Leave contested"]);
+    expect(run.state.decisions.find((x) => x.kind === "plans")!.text).toBe("left I1 contested");
+    expect(readFileSync(join(workspace, run.state.written!.dir, "plans", "I1.md"), "utf8")).toContain("## Open issues");
+    // No gate: nothing was frozen. The last answer says so, and how to revise.
+    expect(run.state.gates).toEqual([]);
+    expect(run.state.messages.at(-1)!.text).toContain("No plan was frozen, so the run does not go on to the experiments");
+    expect(run.state.messages.at(-1)!.text).toContain("`/research continue` asks again whether the PI should revise the contested plans");
+  });
+
+  it("a contested plan you send back gets one more version, with your words for the PI; passed, it is frozen and the gate is asked", async () => {
+    const same = researchOut.critique("revise");
+    fake.setScenario(plansStart({
+      research_plan: [
+        { output: researchOut.plan() }, { output: researchOut.plan({ answers: [{ issue: "p1", answer: "Not yet" }] }) },
+        { output: researchOut.plan({ answers: [{ issue: "p1", answer: "Added a baseline" }] }) },
+      ],
+      research_critique: [{ output: same }, { output: same }, { output: researchOut.critique("pass") }],
+    }));
+    const d = decider({ Ideas: [{ option: [0] }], Plans: [{ option: 0, text: "Use MT-Bench as the baseline" }] });
+    const run = researchRun({ decider: d });
+    expect(await run.run()).toBe("done");
+    const [plan] = run.state.plans;
+    expect(plan).toMatchObject({ status: "frozen", frozen: { version: 3 }, allowed: 3, note: null });
+    expect(fake.calls("research_plan")[2]!.prompt).toContain("## What the user asked for this version\nUse MT-Bench as the baseline");
+    expect(run.state.decisions.find((x) => x.kind === "plans")!.text).toBe("sent I1 back to the PI for one more version: Use MT-Bench as the baseline");
+    expect(d.asked.map(header)).toEqual(["Brief", "Ideas", "Plans", "Dossier", "Next phase"]);
+    expect(run.state.messages.at(-1)!.text).not.toContain("No plan was frozen");
+  });
+
+  it("until agreed, versions go on while each leaves fewer blocking issues, and a plan that stops improving is contested", async () => {
+    const issue = (key: string) => ({ key, severity: "high", kind: "validity", issue: `Issue ${key}` });
+    fake.setScenario(plansStart({
+      research_plan: [{ output: researchOut.plan() }, { output: answering("p1", "p2") }, { output: answering("p3") }, { output: answering("p4") }],
+      // 2, 1, 1, 1 blocking issues, each time new ones: the fourth version is the second in a row with no fewer.
+      research_critique: [
+        { output: researchOut.critique("revise", [issue("p1"), issue("p2")]) }, { output: researchOut.critique("revise", [issue("p3")]) },
+        { output: researchOut.critique("revise", [issue("p4")]) }, { output: researchOut.critique("revise", [issue("p5")]) },
+      ],
+    }));
+    const d = decider({ Ideas: [{ option: [0] }], Plans: [{ option: 2 }] });
+    const run = researchRun({ decider: d, limits: { max_plan_rounds: "until_agreed" } });
+    expect(await run.run()).toBe("done");
     const [plan] = run.state.plans;
     expect(plan).toMatchObject({ status: "contested", frozen: null });
-    expect(plan!.versions).toHaveLength(2);
-    expect(readFileSync(join(workspace, run.state.written!.dir, "plans", "I1.md"), "utf8")).toContain("## Open issues");
+    expect(plan!.versions).toHaveLength(4);
+    expect(d.asked.filter((r) => header(r) === "Plans")).toHaveLength(1);
+  });
+
+  it("until agreed, a plan the critic passes at its third version is frozen without asking you", async () => {
+    const issue = (key: string) => ({ key, severity: "high", kind: "validity", issue: `Issue ${key}` });
+    fake.setScenario(plansStart({
+      research_plan: [{ output: researchOut.plan() }, { output: answering("p1", "p2") }, { output: answering("p3") }],
+      research_critique: [
+        { output: researchOut.critique("revise", [issue("p1"), issue("p2")]) }, { output: researchOut.critique("revise", [issue("p3")]) },
+        { output: researchOut.critique("pass") },
+      ],
+    }));
+    const d = decider({ Ideas: [{ option: [0] }] });
+    const run = researchRun({ decider: d, limits: { max_plan_rounds: "until_agreed" } });
+    expect(await run.run()).toBe("done");
+    expect(run.state.plans[0]).toMatchObject({ status: "frozen", frozen: { version: 3 } });
+    expect(d.asked.map(header)).not.toContain("Plans");
+  });
+
+  it("/research continue revises the contested plans of a signed run, writes them into the dossier in your folder, then asks the gate", async () => {
+    const same = researchOut.critique("revise");
+    fake.setScenario(plansStart({
+      research_critique: [{ output: same }, { output: same }, { output: researchOut.critique("pass") }],
+    }));
+    const run = researchRun({ decider: decider({ Ideas: [{ option: [0] }], Plans: [{ option: 2 }] }) });
+    expect(await run.run()).toBe("done");
+    const dir = join(workspace, run.state.written!.dir);
+    expect(readFileSync(join(dir, "plans", "I1.md"), "utf8")).toContain("## Open issues");
+    // A file of the dossier you changed is left as you made it.
+    writeFileSync(join(dir, "README.md"), "my notes\n");
+    const d = decider({ Plans: [{ option: 0 }] });
+    const again = resumed(run, d);
+    expect(again.continueStage()).toBeNull();
+    expect(again.state.phase).toBe("PLAN");
+    expect(await again.run()).toBe("done");
+    expect(d.asked.map(header)).toEqual(["Plans", "Next phase"]);
+    expect(d.asked[0]!.questions[0]!.question).toContain("before the gate to the experiments");
+    const s = again.state;
+    expect(s.plans[0]).toMatchObject({ status: "frozen", frozen: { version: 3 } });
+    const written = readFileSync(join(dir, "plans", "I1.md"), "utf8");
+    expect(written).toContain(`frozen (version 3, digest ${s.plans[0]!.frozen!.digest})`);
+    expect(readFileSync(join(dir, "README.md"), "utf8")).toBe("my notes\n");
+    expect(s.warnings.at(-1)).toMatch(/^README\.md changed in .* left as you made it/);
+    expect(readFileSync(join(dir, "REPORT.md"), "utf8")).toContain("Plan I1: frozen (version 3");
+    // undo still knows each file it wrote as it wrote it (README.md is yours now, so undo refuses it).
+    expect(s.written!.files.find((f) => f.path === "plans/I1.md")!.digest).toMatch(/^[0-9a-f]{16}$/);
+    const said = s.messages.filter((m) => m.from === "advisor").at(-1)!.text;
+    expect(said).toContain("- I1 · ");
+    expect(said).toContain(": frozen at version 3");
+    expect(said).not.toContain("No plan was frozen");
+    expect(s.phases.map((p) => p.phase).slice(-3)).toEqual(["PLAN", "DOSSIER", "DONE"]);
   });
 
   it("asking for changes to the dossier has the advisor write its summary again, with your words", async () => {
@@ -649,6 +766,8 @@ describe("a research run: experiments and the paper", () => {
       ],
       research_run_review: [{ output: researchOut.runReview("good") }, { output: researchOut.runReview("fix") }, { output: researchOut.runReview("good") }],
       research_advisor_paper_setup: [{ output: researchOut.advisor.paperSetup({ compile: true }) }],
+      research_advisor_experiments_done: [{ output: researchOut.advisor.none("I1 đứng vững: acc 0.91 so với 0.70 của baseline.") }],
+      research_advisor_paper_done: [{ output: researchOut.advisor.none("Đã xong toàn bộ. Hãy đọc bài báo.") }],
       research_paper: [{ output: researchOut.paper() }, { output: researchOut.paper({ title: "Swapping twice", answers: [{ issue: "p1", answer: "Added a table of the runs" }] }) }],
       research_paper_review: [
         { output: researchOut.paperReview(6, { issues: [{ key: "p1", severity: "high", issue: "No table of the runs", where: "Results", evidence: "R5" }] }) },
@@ -656,6 +775,13 @@ describe("a research run: experiments and the paper", () => {
       ],
     }));
     const d = decider({ Ideas: [{ option: [0] }], "Next phase": [{ option: [0] }, { option: [0] }] });
+    // What the chat said when each gate was asked.
+    const saidAtGate: string[] = [];
+    const ask = d.askClarification.bind(d);
+    d.askClarification = (o) => {
+      if (header(o.request) === "Next phase") saidAtGate.push(run.state.messages.at(-1)!.text);
+      return ask(o);
+    };
     const run = researchRun({ decider: d });
     expect(await run.run()).toBe("done");
     const s = run.state;
@@ -712,8 +838,16 @@ describe("a research run: experiments and the paper", () => {
     const report = readFileSync(join(dir, "REPORT.md"), "utf8");
     expect(report).toContain("### Experiments");
     expect(report).toContain("### The paper");
-    expect(s.messages.at(-1)!.text).toMatch(/^The paper is written: \*\*Swapping twice halves position bias\*\*/);
-    expect(s.messages.some((m) => m.from === "advisor" && m.text.startsWith("The experiments are done."))).toBe(true);
+    expect(report).toContain("**Swapping twice halves position bias** (version 1)");
+    expect(report).toContain("What to check yourself:");
+    // Each phase ends with the advisor's words, in the user's language, then agentduo's facts: phase 2 before its gate.
+    expect(fake.calls("research_advisor_experiments_done")[0]!.prompt).toContain("## The experiments' verdicts (agentduo's)");
+    expect(fake.calls("research_advisor_experiments_done")[0]!.prompt).toContain("- idea, acc: 0.9100 (SD 0, n 1)");
+    expect(saidAtGate[1]).toMatch(/^I1 đứng vững: acc 0\.91 so với 0\.70 của baseline\.\n\nagentduo's verdicts, from each contract's rule on the runs' own metrics:\n- I1: supported/);
+    expect(saidAtGate[1]).toContain(`[EXPERIMENTS.md](${s.written!.dir}/EXPERIMENTS.md)`);
+    expect(s.told).toEqual(["phase 2", "phase 3"]);
+    expect(s.messages.at(-1)!.text).toBe(`Đã xong toàn bộ. Hãy đọc bài báo.\n\nThe paper: [main.tex](${s.written!.dir}/paper/main.tex). The review rounds are in ` +
+      `[REVIEW.md](${s.written!.dir}/paper/REVIEW.md), and what to check yourself in [REPORT.md](${s.written!.dir}/REPORT.md).`);
   }, 120_000);
 
   it("with display.usage_summary on, ends a stretch with what each CLI used, and keeps its mark for the next", async () => {
@@ -750,11 +884,21 @@ describe("a research run: experiments and the paper", () => {
       research_contract: [{ output: loose, write: evalFiles(0.9) }, { output: { ...loose, answers: [{ issue: "k1", answer: "Tightened" }] }, write: evalFiles(0.9) }],
       research_contract_check: [{ output: researchOut.contractCheck("revise") }, { output: researchOut.contractCheck("pass") }],
     }));
-    const d = decider({ Ideas: [{ option: [0] }], "Next phase": [{ option: [0] }] });
+    const d = decider({ Ideas: [{ option: [0] }], "Next phase": [{ option: [0] }], Contracts: [{ option: 2 }] });
     const run = researchRun({ decider: d });
     expect(await run.run()).toBe("done");
     const [e] = run.state.experiments;
     expect(fake.calls("research_contract")[1]!.prompt).toContain("k1 [high, rule] The rule is looser than the plan");
+    // You were asked whether the PI revises it, and left it contested.
+    const asked = d.asked.find((r) => header(r) === "Contracts")!;
+    expect(asked.questions).toHaveLength(1);
+    expect(asked.questions[0]!.question).toContain("The checks did not pass the contract of I1");
+    expect(asked.questions[0]!.question).toContain("version 2, its evaluator check failed:");
+    expect(asked.questions[0]!.options.map((o) => o.label)).toEqual(["One more version", "Until agreed", "Leave contested"]);
+    expect(run.state.decisions.find((x) => x.kind === "contracts")!.text).toBe("left the contract of I1 contested");
+    expect(e).toMatchObject({ contested: true, roundsAsked: 2 });
+    expect(run.state.messages.find((m) => m.text.startsWith("The experiments are done."))!.text)
+      .toContain("`/research continue` asks again whether the PI should revise it");
     expect(e!.contracts).toHaveLength(2);
     expect(e).toMatchObject({ step: "done", frozen: null, verdict: null });
     expect(e!.ended).toMatch(/^the contract stayed contested after 2 version\(s\) \(the evaluator check failed\)/);
@@ -762,6 +906,337 @@ describe("a research run: experiments and the paper", () => {
     // No experiment has a verdict: there is no gate to the paper, and the run is done.
     expect(d.asked.filter((r) => header(r) === "Next phase")).toHaveLength(1);
     expect(fake.calls("research_code")).toHaveLength(0);
+  }, 60_000);
+
+  it("until agreed, a contract goes on past the limit and ends once its versions stop improving", async () => {
+    const loose = researchOut.contract({ seeds: 1, supports: [{ of: "idea", metric: "acc", op: ">", value: 0.5, vs: null, margin: null }] });
+    fake.setScenario(stagesStart({
+      research_contract: [
+        { output: loose, write: evalFiles(0.9) }, { output: { ...loose, answers: [{ issue: "k1", answer: "Tightened" }] }, write: evalFiles(0.9) },
+        { output: loose, write: evalFiles(0.9) },
+      ],
+      research_contract_check: [{ output: researchOut.contractCheck("revise") }, { output: researchOut.contractCheck("pass") }],
+    }));
+    const run = researchRun({ decider: decider({ Ideas: [{ option: [0] }], "Next phase": [{ option: [0] }], Contracts: [{ option: 2 }] }), limits: { max_contract_rounds: "until_agreed" } });
+    expect(await run.run()).toBe("done");
+    const [e] = run.state.experiments;
+    // One blocking issue, then two evaluator checks that failed: the third version is the second in a row with no fewer problems.
+    expect(e!.contracts).toHaveLength(3);
+    expect(e!.ended).toBe("the contract stayed contested after 3 version(s) (the evaluator check failed: two versions in a row left no fewer problems)");
+    expect(fake.calls("research_contract")[1]!.prompt).toContain("(version 2; versions go on until the critic passes one, or stop once two in a row leave no fewer blocking issues)");
+  }, 60_000);
+
+  it("a contested contract you send back gets one more version, with your words for the PI; passed, it is frozen and the experiment runs", async () => {
+    const revise = researchOut.contractCheck("revise");
+    const answered = { ...researchOut.contract({ seeds: 1 }), answers: [{ issue: "k1", answer: "Tightened" }] };
+    fake.setScenario(stagesStart({
+      research_contract: [{ output: researchOut.contract({ seeds: 1 }), write: evalFiles() }, { output: answered, write: evalFiles() }, { output: answered, write: evalFiles() }],
+      research_contract_check: [{ output: revise }, { output: revise }, { output: researchOut.contractCheck("pass") }],
+    }));
+    const d = decider({ Ideas: [{ option: [0] }], "Next phase": [{ option: [0] }], Contracts: [{ option: 0, text: "Use the plan's own threshold" }] });
+    const run = researchRun({ decider: d });
+    expect(await run.run()).toBe("done");
+    const [e] = run.state.experiments;
+    expect(e).toMatchObject({ step: "done", contested: false, allowed: 3, contractNote: null, frozen: { version: 3 }, verdict: { result: "supported" } });
+    expect(d.asked.find((r) => header(r) === "Contracts")!.questions[0]!.question).toContain("version 2, 1 blocking issue(s) open: k1 The rule is looser than the plan");
+    const third = fake.calls("research_contract")[2]!.prompt;
+    expect(third).toContain("## What the user asked for this version\nUse the plan's own threshold");
+    expect(third).toContain("(version 3 of at most 3)");
+    expect(fake.calls("research_contract")[3]).toBeUndefined();
+    expect(run.state.decisions.find((x) => x.kind === "contracts")!.text).toBe("sent the contract of I1 back to the PI for one more version: Use the plan's own threshold");
+    expect(d.asked.map(header).slice(3)).toEqual(["Next phase", "Run setup", "Contracts", "Evaluator check", "Batch B2", "Batch B3", "Next phase"]);
+  }, 60_000);
+
+  it("/research continue asks again about a contract left contested, and the experiments end again with its verdict", async () => {
+    const revise = researchOut.contractCheck("revise");
+    const answered = { ...researchOut.contract({ seeds: 1 }), answers: [{ issue: "k1", answer: "Tightened" }] };
+    fake.setScenario(stagesStart({
+      research_contract: [{ output: researchOut.contract({ seeds: 1 }), write: evalFiles() }, { output: answered, write: evalFiles() }],
+      research_contract_check: [{ output: revise }, { output: revise }, { output: researchOut.contractCheck("pass") }],
+    }));
+    const run = researchRun({ decider: decider({ Ideas: [{ option: [0] }], "Next phase": [{ option: [0] }], Contracts: [{ option: 2 }] }) });
+    expect(await run.run()).toBe("done");
+    expect(run.state).toMatchObject({ stage: 2, phase: "DONE", answered: [2] });
+    // An older run's experiment has no `contested`: the reason it ended says it.
+    const file = join(workspace, ".agentduo", "runs", "research", run.id, "state.json");
+    const saved = JSON.parse(readFileSync(file, "utf8"));
+    delete saved.experiments[0].contested;
+    expect(contractContested(saved.experiments[0])).toBe(true);
+    writeFileSync(file, JSON.stringify(saved));
+    const d = decider({ Contracts: [{ option: 1 }] });
+    const again = resumed(run, d);
+    expect(again.continueStage()).toBeNull();
+    expect(again.state.phase).toBe("EXPERIMENTS");
+    expect(await again.run()).toBe("done");
+    expect(d.asked.map(header)).toEqual(["Contracts", "Evaluator check", "Batch B2", "Batch B3", "Next phase"]);
+    const [e] = again.state.experiments;
+    expect(e).toMatchObject({ allowed: "until_agreed", frozen: { version: 3 }, verdict: { result: "supported" } });
+    expect(again.state.decisions.filter((x) => x.kind === "contracts").at(-1)!.text).toBe("sent the contract of I1 back to the PI until the checks agree");
+    const dir = join(workspace, again.state.written!.dir);
+    expect(readFileSync(join(dir, "EXPERIMENTS.md"), "utf8")).toContain("**Verdict:** supported");
+    expect(again.state.messages.filter((m) => m.text.startsWith("The experiments are done.")).at(-1)!.text).not.toContain("/research continue");
+  }, 60_000);
+
+  it("a run setup with no run on this machine needs none of its hardware and may set no time limit; with a run here, it needs the hardware", async () => {
+    const away = { local: { hardware: null, environment: "a venv the engineer makes", notes: null }, max_run_minutes: null };
+    fake.setScenario(stagesStart({
+      research_advisor_run_setup: [
+        { output: researchOut.advisor.runSetup(["I1"], away) },
+        { output: researchOut.advisor.runSetup(["I1"], {
+          ...away, elsewhere: { kind: "server", how: "Over ssh", hardware: "64 cores, 128 GB" }, ideas: [{ idea: "I1", pilot: "elsewhere", full: "elsewhere", form: "scripts" }],
+        }) },
+      ],
+    }));
+    const d = decider({ Ideas: [{ option: [0] }], "Next phase": [{ option: [0] }], "Batch B2": [{ option: 2 }] });
+    const run = researchRun({ decider: d });
+    expect(await run.run()).toBe("done");
+    const calls = fake.calls("research_advisor_run_setup");
+    expect(calls[0]!.prompt).toContain("First, where the runs go, as a question of its own");
+    expect(calls[0]!.prompt).toMatch(/This machine, as agentduo reads it: .+ GB of memory \(agentduo does not read its GPU\)\./);
+    expect(calls[0]!.prompt).toContain("Ask together only questions that do not depend on one another");
+    // The first setup runs I1 here without this machine's hardware: sent back with what to correct.
+    expect(calls[1]!.prompt).toContain("action.run_setup.local.hardware is empty, but I1 runs on this machine");
+    expect(run.state.runSetups).toHaveLength(1);
+    const setup = d.asked.find((r) => header(r) === "Run setup")!.questions[0]!.question;
+    expect(setup).toContain("I1: pilot elsewhere, full elsewhere. No experiment runs here: only the evaluator checks and the scoring.");
+    expect(setup).not.toContain("min");
+    const check = d.asked.find((r) => header(r) === "Evaluator check")!.questions[0]!;
+    expect(check.options[0]!.description).toBe("At most 1 at once; each is not stopped (no limit)");
+    expect(run.state.runs.slice(0, 2).map((r) => r.state)).toEqual(["done", "done"]);
+  }, 60_000);
+
+  it("your words alone on the evaluator check go to the advisor and it is asked again; sent back, the PI writes a new contract", async () => {
+    const pass = researchOut.contractCheck("pass");
+    fake.setScenario(stagesStart({
+      research_contract: [{ output: researchOut.contract({ seeds: 1 }), write: evalFiles() }, { output: researchOut.contract({ seeds: 1 }), write: evalFiles() }],
+      research_contract_check: [{ output: pass }, { output: pass }],
+      research_advisor_conversation: [{ output: researchOut.advisor.brief() }, { output: researchOut.advisor.none("It runs a short script on two sample files: seconds.") }],
+    }));
+    let answeredFirst = false;
+    const d = decider({
+      Ideas: [{ option: [0] }], "Next phase": [{ option: [0] }],
+      "Evaluator check": [
+        { option: [], text: "Is it heavy?" },
+        { option: 1, text: "Name the labels as the plan does", first: () => { answeredFirst = run.state.messages.some((m) => m.from === "advisor" && m.text.startsWith("It runs a short script")); } },
+        { option: 0 },
+      ],
+    });
+    const run = researchRun({ decider: d });
+    expect(await run.run()).toBe("done");
+    const s = run.state;
+    const checks = d.asked.filter((r) => header(r) === "Evaluator check");
+    expect(checks).toHaveLength(3);
+    expect(checks[0]!.questions[0]!.options.map((o) => o.label)).toEqual(["Run on this machine", "Send it back to the PI", "Skip it"]);
+    expect(checks[0]!.questions[0]!.question).toContain("Only the PI's evaluator runs, on the PI's own sample output and on its wrong one; no experiment runs");
+    // The words went to the advisor, which saw the check waiting, and answered before the check came back.
+    const asked = fake.calls("research_advisor_conversation")[1]!.prompt;
+    expect(asked).toContain("(about B1, the check of I1's evaluator) Is it heavy?");
+    expect(asked).toContain("Waiting for the user's decision: B1, the check of I1's evaluator");
+    expect(answeredFirst).toBe(true);
+    expect(s.batches[0]).toMatchObject({ id: "B1", decision: "skip" });
+    // Sent back with words: the PI's next version answers them; the next check runs and the contract is frozen.
+    expect(fake.calls("research_contract")[1]!.prompt).toContain("The user sent the check back: Name the labels as the plan does");
+    expect(s.decisions.filter((x) => x.kind === "batch").map((x) => x.text).slice(0, 2)).toEqual(["B1 (I1, eval): sent back: Name the labels as the plan does", "B2 (I1, eval): run on this machine"]);
+    expect(s.experiments[0]).toMatchObject({ frozen: { version: 2 }, verdict: { result: "supported" } });
+  }, 60_000);
+
+  it("a batch is asked where the approved setup runs it, with what each run is for; your words alone go to the advisor, sent back to the engineer", async () => {
+    const server = {
+      local: { hardware: null, environment: "a venv the engineer makes", notes: null }, max_run_minutes: null,
+      elsewhere: { kind: "server", how: "Over ssh", hardware: "64 cores, 128 GB" }, ideas: [{ idea: "I1", pilot: "elsewhere", full: "elsewhere", form: "scripts" }],
+    };
+    fake.setScenario(stagesStart({
+      research_advisor_run_setup: [{ output: researchOut.advisor.runSetup(["I1"], server) }],
+      research_advisor_conversation: [{ output: researchOut.advisor.brief() }, { output: researchOut.advisor.none("The pilot runs the baseline and the idea on a subset, a minute each.") }],
+      research_code: [{ output: researchOut.engineer(pilotRuns()), write: { "code/run.mjs": RUN } }, { output: researchOut.engineer(pilotRuns()) }],
+    }));
+    let answeredFirst = false;
+    const d = decider({
+      Ideas: [{ option: [0] }], "Next phase": [{ option: [0] }],
+      "Batch B2": [
+        { option: [], text: "What does this run?" },
+        { option: 1, text: "Use two seeds", first: () => { answeredFirst = run.state.messages.some((m) => m.from === "advisor" && m.text.startsWith("The pilot runs")); } },
+      ],
+      "Batch B3": [{ option: 2 }],
+    });
+    const run = researchRun({ decider: d });
+    expect(await run.run()).toBe("done");
+    const s = run.state;
+    const asked = d.asked.filter((r) => header(r) === "Batch B2").map((r) => r.questions[0]!);
+    expect(asked).toHaveLength(2);
+    // Where the approved setup runs it comes first; this machine, where the setup runs nothing, is not offered.
+    expect(asked[0]!.options.map((o) => o.label)).toEqual(["I'll run them on the server", "Send it back to engineer-1", "Skip this batch"]);
+    expect(asked[0]!.question).toContain("The approved run setup runs I1's pilot on the server");
+    expect(asked[0]!.question).toContain("Single order");
+    expect(asked[0]!.question).toContain("Swap and average");
+    // The words went to the advisor, which saw the batch waiting, and answered before the batch came back.
+    const prompt = fake.calls("research_advisor_conversation")[1]!.prompt;
+    expect(prompt).toContain("(about B2, I1's pilot batch) What does this run?");
+    expect(prompt).toContain("Waiting for the user's decision: B2, I1's pilot batch");
+    expect(answeredFirst).toBe(true);
+    // Sent back with words: the engineer's next batch answers them.
+    expect(fake.calls("research_code")[1]!.prompt).toContain("## You asked for changes to the last batch\nUse two seeds");
+    expect(s.decisions.filter((x) => x.kind === "batch").map((x) => x.text).slice(1, 3)).toEqual(["B2 (I1, pilot): sent back: Use two seeds", "B3 (I1, pilot): skipped"]);
+  }, 60_000);
+
+  it("the advisor may ask an open question about the run setup, and gets your words", async () => {
+    fake.setScenario(stagesStart({
+      research_advisor_run_setup: [{ output: { message: "A few facts about the server.", action: { kind: "questions", questions: [
+        { header: "Hardware", question: "Which kind of machine runs them?", multi_select: false, options: [{ label: "Only CPU", description: "" }, { label: "A GPU", description: "" }] },
+        { header: "Cores", question: "How many CPU cores has it?", multi_select: false, options: [] },
+      ] } } }],
+      research_advisor_conversation: [{ output: researchOut.advisor.brief() }, { output: researchOut.advisor.runSetup(["I1"]) }],
+    }));
+    const d = decider({ Ideas: [{ option: [0] }], "Next phase": [{ option: [0] }, { option: 1 }], Hardware: [{ option: 0, text: "a Xeon, 128 GB" }] });
+    const run = researchRun({ decider: d });
+    expect(await run.run()).toBe("done");
+    expect(fake.calls("research_advisor_run_setup")[0]!.prompt).toContain("Give a question 2 to 6 options when its answer is a choice, and none (an open question)");
+    const asked = d.asked.find((r) => header(r) === "Hardware")!;
+    expect(asked.questions[1]).toMatchObject({ header: "Cores", options: [] });
+    const said = run.state.messages.find((m) => m.from === "user" && m.text.startsWith("My answers to your questions:"))!.text;
+    expect(said).toContain("Which kind of machine runs them? → Only CPU, a Xeon, 128 GB");
+    expect(said).toContain("How many CPU cores has it? → an answer");
+  }, 60_000);
+
+  it("your words alone on a batch's outputs go to the advisor; Done with nothing brought back is asked again, nothing failed", async () => {
+    fake.setScenario(stagesStart({
+      research_advisor_run_setup: [{ output: researchOut.advisor.runSetup(["I1"], {
+        elsewhere: { kind: "server", how: "Over ssh", hardware: "64 cores" }, ideas: [{ idea: "I1", pilot: "elsewhere", full: "local", form: "scripts" }],
+      }) }],
+      research_advisor_conversation: [{ output: researchOut.advisor.brief() }, { output: researchOut.advisor.none("Copy the experiment's folder to the server and copy runs/ back.") }],
+    }));
+    const exp = join(workspace, "research", "position-bias-in-llm-judges", "experiments", "I1");
+    const outputs = (id: string, acc: number) => {
+      mkdirSync(join(exp, "runs", id, "outputs"), { recursive: true });
+      writeFileSync(join(exp, "runs", id, "outputs", "result.json"), JSON.stringify({ acc }));
+    };
+    let answeredFirst = false;
+    const d = decider({
+      Ideas: [{ option: [0] }], "Next phase": [{ option: [0] }],
+      "Outputs of B2": [
+        { option: [], text: "How do I bring them back?" },
+        { option: 0, first: () => { answeredFirst = run.state.messages.some((m) => m.from === "advisor" && m.text.startsWith("Copy the experiment's folder")); } },
+        { option: 0, first: () => { outputs("R3", 0.7); outputs("R4", 0.9); } },
+      ],
+    });
+    const run = researchRun({ decider: d });
+    expect(await run.run()).toBe("done");
+    const s = run.state;
+    const asked = d.asked.filter((r) => header(r) === "Outputs of B2").map((r) => r.questions[0]!.question);
+    expect(asked).toHaveLength(3);
+    // Where to copy from and back to, on this machine, absolute; the runbook has every command, in its experiment's code/.
+    const root = join(workspace, "research", "position-bias-in-llm-judges", "experiments");
+    expect(asked[0]).toContain(`RUNBOOK.md in ${root.replace(/\\/g, "/")} says how: copy that folder there`);
+    expect(asked[0]).toContain(`${exp.replace(/\\/g, "/")}/runs/R3/outputs/`);
+    expect(readFileSync(join(root, "RUNBOOK.md"), "utf8")).toContain("in I1/code: `node run.mjs baseline ../runs/R3/outputs 1`");
+    expect(readFileSync(join(root, "run_all.sh"), "utf8")).toContain('(cd "$here/I1/code" && node run.mjs baseline ../runs/R3/outputs 1) > "$here/I1/runs/R3/log.txt" 2>&1');
+    // The words went to the advisor, which saw the outputs awaited, and answered before the question came back.
+    const prompt = fake.calls("research_advisor_conversation")[1]!.prompt;
+    expect(prompt).toContain("(about the outputs of B2, I1's pilot batch) How do I bring them back?");
+    expect(prompt).toContain("Waiting for the outputs of B2, I1's pilot batch");
+    expect(answeredFirst).toBe(true);
+    // Done with every folder empty changes nothing: it is asked again, saying so.
+    expect(asked[1]).not.toContain("Nothing came back yet");
+    expect(asked[2]).toContain("Nothing came back yet");
+    expect(s.runs.filter((r) => r.batch === "B2").map((r) => [r.state, r.metrics])).toEqual([["done", { acc: 0.7 }], ["done", { acc: 0.9 }]]);
+    expect(fake.calls("research_code")).toHaveLength(2);
+    expect(s.experiments[0]).toMatchObject({ fixRounds: 0, verdict: { result: "supported" } });
+  }, 60_000);
+
+  it("handed over together, every experiment's pilots are asked at once, with one runbook and one request for all their outputs", async () => {
+    const pilotThere = (idea: string) => ({ idea, pilot: "elsewhere", full: "local", form: "scripts" });
+    fake.setScenario(stagesStart({
+      research_plan: [{ output: researchOut.plan() }],
+      research_critique: [{ output: researchOut.critique("pass") }],
+      research_advisor_run_setup: [{ output: researchOut.advisor.runSetup(["I1", "I3"], {
+        elsewhere: { kind: "server", how: "Over ssh", hardware: "64 cores" }, ideas: [pilotThere("I1"), pilotThere("I3")], handover: "together",
+      }) }],
+      "research_code:engineer-1": [{ output: researchOut.engineer(pilotRuns()), write: { "code/run.mjs": RUN } }, { output: researchOut.engineer(fullRuns()) }],
+      "research_code:engineer-2": [{ output: researchOut.engineer(pilotRuns()), write: { "code/run.mjs": RUN } }, { output: researchOut.engineer(fullRuns()) }],
+      research_advisor_handover: [{ output: researchOut.advisor.none("Tôi đã ghi RUNBOOK.md cho bạn: hai pilot, mỗi pilot một baseline và một idea.") }],
+    }));
+    // You run every handed-over command and bring back what it wrote.
+    const bringBack = () => {
+      for (const r of run.state.runs.filter((x) => x.state === "waiting")) {
+        mkdirSync(join(workspace, r.dir, "outputs"), { recursive: true });
+        writeFileSync(join(workspace, r.dir, "outputs", "result.json"), JSON.stringify({ acc: r.name === "idea" ? 0.9 : 0.7 }));
+      }
+    };
+    const d = decider({ Ideas: [{ option: [0, 1] }], "Next phase": [{ option: [0, 1] }] });
+    const outputs = (r: ClarificationRequest) => header(r).startsWith("Outputs of");
+    const ask = d.askClarification.bind(d);
+    // What the chat said when the outputs were asked for.
+    let said = "";
+    d.askClarification = (o) => {
+      if (outputs(o.request)) {
+        said = run.state.messages.at(-1)!.text;
+        bringBack();
+      }
+      return ask(o);
+    };
+    const run = researchRun({ decider: d });
+    expect(await run.run()).toBe("done");
+    const s = run.state;
+    expect(s.experiments.map((e) => e.idea)).toEqual(["I1", "I3"]);
+    // One approval for both pilots, one request for their outputs; the full batches run here, each on its own.
+    const pilots = d.asked.filter((r) => header(r) === "Pilot batches");
+    expect(pilots).toHaveLength(1);
+    expect(pilots[0]!.questions[0]!.question).toMatch(/^Approve B\d+ and B\d+, the pilot batches of I1 and I3, together \(4 runs\)\?/);
+    expect(d.asked.filter((r) => header(r).startsWith("Batch") && /pilot batch/.test(r.questions[0]!.question))).toEqual([]);
+    expect(d.asked.filter(outputs).map(header)).toEqual([expect.stringMatching(/^Outputs of B\d+ and B\d+$/)]);
+    const book = readFileSync(join(workspace, s.written!.dir, "experiments", "RUNBOOK.md"), "utf8");
+    expect(book).toContain("in I1/code: `node run.mjs baseline");
+    expect(book).toContain("in I3/code: `node run.mjs baseline");
+    // Before the outputs are asked for, the advisor tells you what the runbook holds; agentduo adds the links.
+    const told = fake.calls("research_advisor_handover");
+    expect(told).toHaveLength(1);
+    expect(told[0]!.prompt).toMatch(/## The hand-over\n\nagentduo handed over B\d+ and B\d+, the pilot batches of I1 and I3, to run on the server, and wrote RUNBOOK\.md/);
+    expect(told[0]!.prompt).toContain("What the results are for: A pilot batch is a small first batch");
+    expect(said).toBe("Tôi đã ghi RUNBOOK.md cho bạn: hai pilot, mỗi pilot một baseline và một idea.\n\nThe runbook: " +
+      `[RUNBOOK.md](${s.written!.dir}/experiments/RUNBOOK.md), and the script that runs every command: [run_all.sh](${s.written!.dir}/experiments/run_all.sh).`);
+    expect(s.told).toEqual([expect.stringMatching(/^handover:B\d+,B\d+$/), "phase 2"]);
+    expect(s.experiments.map((e) => e.verdict?.result)).toEqual(["supported", "supported"]);
+  }, 60_000);
+
+  it("your words on a batch the advisor can act on: it sends the batch back to its engineer with them, and that batch is not asked again", async () => {
+    fake.setScenario(stagesStart({
+      research_advisor_conversation: [{ output: researchOut.advisor.brief() }, {
+        output: { message: "I sent B2 back to engineer-1 with your change.", action: { kind: "send_back", send_back: { batch: "B2", change: "Use two seeds" } } },
+      }],
+      research_code: [
+        { output: researchOut.engineer(pilotRuns()), write: { "code/run.mjs": RUN } }, { output: researchOut.engineer(pilotRuns()) }, { output: researchOut.engineer(fullRuns()) },
+      ],
+    }));
+    const d = decider({ Ideas: [{ option: [0] }], "Next phase": [{ option: [0] }], "Batch B2": [{ option: [], text: "Use two seeds instead" }] });
+    const run = researchRun({ decider: d });
+    expect(await run.run()).toBe("done");
+    const s = run.state;
+    expect(d.asked.filter((r) => header(r) === "Batch B2")).toHaveLength(1);
+    expect(fake.calls("research_advisor_conversation")[1]!.prompt).toContain("goes back to its author with what to change (action send_back)");
+    expect(fake.calls("research_code")[1]!.prompt).toContain("## You asked for changes to the last batch\nUse two seeds");
+    expect(s.decisions.map((x) => x.text)).toContain("B2 (I1, pilot): sent back by the advisor, at your words: Use two seeds");
+    expect(s.experiments[0]).toMatchObject({ verdict: { result: "supported" } });
+    // The advisor's turn at the phase's end failed (nothing scripted for it): agentduo says it in its own words, and the run goes on.
+    expect(s.messages.some((m) => m.text.startsWith("The experiments are done.\n\nagentduo's verdicts"))).toBe(true);
+    expect(events.some((e) => e.type === "warning" && e.text.startsWith("The advisor could not tell you this"))).toBe(true);
+    expect(s.told).toEqual(["phase 2"]);
+  }, 60_000);
+
+  it("a run setup the advisor revises at your words asks again about a hand-over nothing came back from", async () => {
+    const setup = (pilot: string) => ({ elsewhere: { kind: "server", how: "Over ssh", hardware: "64 cores" }, ideas: [{ idea: "I1", pilot, full: "local", form: "scripts" }] });
+    fake.setScenario(stagesStart({
+      research_advisor_run_setup: [{ output: researchOut.advisor.runSetup(["I1"], setup("elsewhere")) }],
+      research_advisor_conversation: [{ output: researchOut.advisor.brief() }, { output: researchOut.advisor.runSetup(["I1"], setup("local")) }],
+    }));
+    const d = decider({ Ideas: [{ option: [0] }], "Next phase": [{ option: [0] }], "Outputs of B2": [{ option: [], text: "Run the pilot here instead" }] });
+    const run = researchRun({ decider: d });
+    expect(await run.run()).toBe("done");
+    const s = run.state;
+    const asked = d.asked.filter((r) => header(r) === "Batch B2").map((r) => r.questions[0]!);
+    expect(asked.map((q) => q.options[0]!.id)).toEqual(["elsewhere", "local"]);
+    expect(d.asked.filter((r) => header(r) === "Outputs of B2")).toHaveLength(1);
+    expect(s.decisions.map((x) => x.text)).toContain("B2 (I1, pilot): asked again under run setup v2");
+    expect(s.runs.filter((r) => r.batch === "B2").map((r) => [r.where, r.state])).toEqual([["local", "done"], ["local", "done"]]);
   }, 60_000);
 
   it("a batch run elsewhere is scored once you bring its outputs back; a pilot the review finds bad ends with the pilot's verdict", async () => {
@@ -784,7 +1259,7 @@ describe("a research run: experiments and the paper", () => {
     expect(await run.run()).toBe("done");
     const s = run.state;
     const b2 = d.asked.find((r) => header(r) === "Batch B2")!.questions[0]!;
-    expect(b2.options.map((o) => o.id)).toEqual(["elsewhere", "local", "skip"]);
+    expect(b2.options.map((o) => o.id)).toEqual(["elsewhere", "local", "back", "skip"]);
     expect(d.asked.find((r) => header(r) === "Outputs of B2")!.questions[0]!.question).toContain("runs/R3/outputs/");
     expect(s.batches[1]).toMatchObject({ id: "B2", decision: "elsewhere" });
     expect(s.runs.find((r) => r.id === "R3")).toMatchObject({ where: "elsewhere", state: "done", exit: null, metrics: { acc: 0.7 } });

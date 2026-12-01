@@ -3,7 +3,9 @@
 import { render } from "../../crew/parts.js";
 import { contractText } from "../experiments/render.js";
 import type { PaperBody, PaperReview, PaperSetup, ResearchBrief } from "../model.js";
+import type { RoundLimit } from "../config.js";
 import { claimLine, frame, json, sourcesPart, type ResearchParts } from "../prompts.js";
+import { versionOf } from "../rounds.js";
 
 const posix = (p: string): string => p.replace(/\\/g, "/");
 
@@ -41,7 +43,7 @@ const issueLine = (x: PaperReview["issues"][number]) => `- ${x.id} [${x.severity
 
 export function paperPrompt(p: ResearchParts & {
   brief: ResearchBrief; ideas: readonly string[]; values: Record<string, string>; setup: PaperSetup; documentclass: string; dossier: string;
-  last: PaperBody | null; review: PaperReview | null; compileErrors: string | null; maxRounds: number; version: number;
+  last: PaperBody | null; review: PaperReview | null; compileErrors: string | null; maxRounds: RoundLimit; version: number;
 }): string {
   const s = p.state;
   const supported = s.claims.filter((c) => !c.withdrawn && (c.check.status === "supported" || c.check.status === "partly"));
@@ -59,7 +61,7 @@ export function paperPrompt(p: ResearchParts & {
     p.review ? `## The review of version ${p.review.version} (${p.review.overall}/10), by ${p.review.by}\n${p.review.summary}\n${p.review.issues.map(issueLine).join("\n")}\n` +
       "Answer every issue in `answers` (issue: its id): what you changed, or why not." : "",
     p.compileErrors ? `## Your last draft did not compile\n${p.compileErrors}` : "",
-    "## What to do now\n" + (p.last ? `Revise the paper (version ${p.version} of at most ${p.maxRounds}). agentduo keeps the revision only if the review scores it higher. ` :
+    "## What to do now\n" + (p.last ? `Revise the paper (${versionOf(p.version, p.maxRounds)}). agentduo keeps the revision only if the review scores it higher. ` :
       "Write the paper on the experiments above. ") +
       "Give a title, an abstract and the sections (each with its kind and its LaTeX body; agentduo writes \\documentclass, the preamble, \\author, \\maketitle and " +
       "the bibliography around them). The rules agentduo checks before any agent reads it:\n" +
