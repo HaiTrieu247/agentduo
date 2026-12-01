@@ -579,8 +579,8 @@ var require_Node = __commonJS({
     var identity = require_identity();
     var toJS = require_toJS();
     var NodeBase = class {
-      constructor(type) {
-        Object.defineProperty(this, identity.NODE_TYPE, { value: type });
+      constructor(type2) {
+        Object.defineProperty(this, identity.NODE_TYPE, { value: type2 });
       }
       /** Create a copy of this node.  */
       clone() {
@@ -866,8 +866,8 @@ var require_Collection = __commonJS({
     }
     var isEmptyPath = (path) => path == null || typeof path === "object" && !!path[Symbol.iterator]().next().done;
     var Collection = class extends Node.NodeBase {
-      constructor(type, schema) {
-        super(type);
+      constructor(type2, schema) {
+        super(type2);
         Object.defineProperty(this, "schema", {
           value: schema,
           configurable: true,
@@ -1272,13 +1272,13 @@ ${indent}`) + "'";
     } catch {
       blockEndNewlines = /\n+(?!\n|$)/g;
     }
-    function blockString({ comment, type, value }, ctx, onComment, onChompKeep) {
+    function blockString({ comment, type: type2, value }, ctx, onComment, onChompKeep) {
       const { blockQuote, commentString, lineWidth } = ctx.options;
       if (!blockQuote || /\n[\t ]+$/.test(value)) {
         return quotedString(value, ctx);
       }
       const indent = ctx.indent || (ctx.forceBlockIndent || containsDocumentMarker(value) ? "  " : "");
-      const literal = blockQuote === "literal" ? true : blockQuote === "folded" || type === Scalar.Scalar.BLOCK_FOLDED ? false : type === Scalar.Scalar.BLOCK_LITERAL ? true : !lineLengthOverLimit(value, lineWidth, indent.length);
+      const literal = blockQuote === "literal" ? true : blockQuote === "folded" || type2 === Scalar.Scalar.BLOCK_FOLDED ? false : type2 === Scalar.Scalar.BLOCK_LITERAL ? true : !lineLengthOverLimit(value, lineWidth, indent.length);
       if (!value)
         return literal ? "|\n" : ">\n";
       let chomp;
@@ -1333,7 +1333,7 @@ ${indent}`) + "'";
         const foldedValue = value.replace(/\n+/g, "\n$&").replace(/(?:^|\n)([\t ].*)(?:([\n\t ]*)\n(?![\n\t ]))?/g, "$1$2").replace(/\n+/g, `$&${indent}`);
         let literalFallback = false;
         const foldOptions = getFoldOptions(ctx, true);
-        if (blockQuote !== "folded" && type !== Scalar.Scalar.BLOCK_FOLDED) {
+        if (blockQuote !== "folded" && type2 !== Scalar.Scalar.BLOCK_FOLDED) {
           foldOptions.onOverflow = () => {
             literalFallback = true;
           };
@@ -1348,7 +1348,7 @@ ${indent}${body}`;
 ${indent}${start}${value}${end}`;
     }
     function plainString(item, ctx, onComment, onChompKeep) {
-      const { type, value } = item;
+      const { type: type2, value } = item;
       const { actualString, implicitKey, indent, indentStep, inFlow } = ctx;
       if (implicitKey && value.includes("\n") || inFlow && /[[\]{},]/.test(value)) {
         return quotedString(value, ctx);
@@ -1356,7 +1356,7 @@ ${indent}${start}${value}${end}`;
       if (/^[\n\t ,[\]{}#&*!|>'"%@`]|^[?-]$|^[?-][ \t]|[\n:][ \t]|[ \t]\n|[\n\t ]#|[\n\t :]$/.test(value)) {
         return implicitKey || inFlow || !value.includes("\n") ? quotedString(value, ctx) : blockString(item, ctx, onComment, onChompKeep);
       }
-      if (!implicitKey && !inFlow && type !== Scalar.Scalar.PLAIN && value.includes("\n")) {
+      if (!implicitKey && !inFlow && type2 !== Scalar.Scalar.PLAIN && value.includes("\n")) {
         return blockString(item, ctx, onComment, onChompKeep);
       }
       if (containsDocumentMarker(value)) {
@@ -1380,10 +1380,10 @@ ${indent}`);
     function stringifyString(item, ctx, onComment, onChompKeep) {
       const { implicitKey, inFlow } = ctx;
       const ss = typeof item.value === "string" ? item : Object.assign({}, item, { value: String(item.value) });
-      let { type } = item;
-      if (type !== Scalar.Scalar.QUOTE_DOUBLE) {
+      let { type: type2 } = item;
+      if (type2 !== Scalar.Scalar.QUOTE_DOUBLE) {
         if (/[\x00-\x08\x0b-\x1f\x7f-\x9f\u{D800}-\u{DFFF}]/u.test(ss.value))
-          type = Scalar.Scalar.QUOTE_DOUBLE;
+          type2 = Scalar.Scalar.QUOTE_DOUBLE;
       }
       const _stringify = (_type) => {
         switch (_type) {
@@ -1400,7 +1400,7 @@ ${indent}`);
             return null;
         }
       };
-      let res = _stringify(type);
+      let res = _stringify(type2);
       if (res === null) {
         const { defaultKeyType, defaultStringType } = ctx.options;
         const t = implicitKey && defaultKeyType || defaultStringType;
@@ -2620,7 +2620,7 @@ var require_binary = __commonJS({
           return src;
         }
       },
-      stringify({ comment, type, value }, ctx, onComment, onChompKeep) {
+      stringify({ comment, type: type2, value }, ctx, onComment, onChompKeep) {
         if (!value)
           return "";
         const buf = value;
@@ -2635,17 +2635,17 @@ var require_binary = __commonJS({
         } else {
           throw new Error("This environment does not support writing binary tags; either Buffer or btoa is required");
         }
-        type ?? (type = Scalar.Scalar.BLOCK_LITERAL);
-        if (type !== Scalar.Scalar.QUOTE_DOUBLE) {
+        type2 ?? (type2 = Scalar.Scalar.BLOCK_LITERAL);
+        if (type2 !== Scalar.Scalar.QUOTE_DOUBLE) {
           const lineWidth = Math.max(ctx.options.lineWidth - ctx.indent.length, ctx.options.minContentWidth);
           const n = Math.ceil(str.length / lineWidth);
           const lines = new Array(n);
           for (let i = 0, o = 0; i < n; ++i, o += lineWidth) {
             lines[i] = str.substr(o, lineWidth);
           }
-          str = lines.join(type === Scalar.Scalar.BLOCK_LITERAL ? "\n" : " ");
+          str = lines.join(type2 === Scalar.Scalar.BLOCK_LITERAL ? "\n" : " ");
         }
-        return stringifyString.stringifyString({ comment, type, value: str }, ctx, onComment, onChompKeep);
+        return stringifyString.stringifyString({ comment, type: type2, value: str }, ctx, onComment, onChompKeep);
       }
     };
     exports.binary = binary;
@@ -4148,8 +4148,8 @@ var require_resolve_end = __commonJS({
         let hasSpace = false;
         let sep4 = "";
         for (const token of end) {
-          const { source, type } = token;
-          switch (type) {
+          const { source, type: type2 } = token;
+          switch (type2) {
             case "space":
               hasSpace = true;
               break;
@@ -4170,7 +4170,7 @@ var require_resolve_end = __commonJS({
               hasSpace = true;
               break;
             default:
-              onError(token, "UNEXPECTED_TOKEN", `Unexpected ${type} at node end`);
+              onError(token, "UNEXPECTED_TOKEN", `Unexpected ${type2} at node end`);
           }
           offset += source.length;
         }
@@ -4450,7 +4450,7 @@ var require_resolve_block_scalar = __commonJS({
       const header4 = parseBlockScalarHeader(scalar, ctx.options.strict, onError);
       if (!header4)
         return { value: "", type: null, comment: "", range: [start, start, start] };
-      const type = header4.mode === ">" ? Scalar.Scalar.BLOCK_FOLDED : Scalar.Scalar.BLOCK_LITERAL;
+      const type2 = header4.mode === ">" ? Scalar.Scalar.BLOCK_FOLDED : Scalar.Scalar.BLOCK_LITERAL;
       const lines = scalar.source ? splitLines(scalar.source) : [];
       let chompStart = lines.length;
       for (let i = lines.length - 1; i >= 0; --i) {
@@ -4465,7 +4465,7 @@ var require_resolve_block_scalar = __commonJS({
         let end2 = start + header4.length;
         if (scalar.source)
           end2 += scalar.source.length;
-        return { value: value2, type, comment: header4.comment, range: [start, end2, end2] };
+        return { value: value2, type: type2, comment: header4.comment, range: [start, end2, end2] };
       }
       let trimIndent = scalar.indent + header4.indent;
       let offset = scalar.offset + header4.length;
@@ -4512,7 +4512,7 @@ var require_resolve_block_scalar = __commonJS({
           onError(offset - content.length - (crlf ? 2 : 1), "BAD_INDENT", message);
           indent = "";
         }
-        if (type === Scalar.Scalar.BLOCK_LITERAL) {
+        if (type2 === Scalar.Scalar.BLOCK_LITERAL) {
           value += sep4 + indent.slice(trimIndent) + content;
           sep4 = "\n";
         } else if (indent.length > trimIndent || content[0] === "	") {
@@ -4547,7 +4547,7 @@ var require_resolve_block_scalar = __commonJS({
           value += "\n";
       }
       const end = start + header4.length + scalar.source.length;
-      return { value, type, comment: header4.comment, range: [start, end, end] };
+      return { value, type: type2, comment: header4.comment, range: [start, end, end] };
     }
     function parseBlockScalarHeader({ offset, props }, strict, onError) {
       if (props[0].type !== "block-scalar-header") {
@@ -4630,11 +4630,11 @@ var require_resolve_flow_scalar = __commonJS({
     var Scalar = require_Scalar();
     var resolveEnd = require_resolve_end();
     function resolveFlowScalar(scalar, strict, onError) {
-      const { offset, type, source, end } = scalar;
+      const { offset, type: type2, source, end } = scalar;
       let _type;
       let value;
       const _onError = (rel, code, msg) => onError(offset + rel, code, msg);
-      switch (type) {
+      switch (type2) {
         case "scalar":
           _type = Scalar.Scalar.PLAIN;
           value = plainValue(source, _onError);
@@ -4649,7 +4649,7 @@ var require_resolve_flow_scalar = __commonJS({
           break;
         /* istanbul ignore next should not happen */
         default:
-          onError(scalar, "UNEXPECTED_TOKEN", `Expected a flow scalar value, but found: ${type}`);
+          onError(scalar, "UNEXPECTED_TOKEN", `Expected a flow scalar value, but found: ${type2}`);
           return {
             value: "",
             type: null,
@@ -4853,7 +4853,7 @@ var require_compose_scalar = __commonJS({
     var resolveBlockScalar = require_resolve_block_scalar();
     var resolveFlowScalar = require_resolve_flow_scalar();
     function composeScalar(ctx, token, tagToken, onError) {
-      const { value, type, comment, range } = token.type === "block-scalar" ? resolveBlockScalar.resolveBlockScalar(ctx, token, onError) : resolveFlowScalar.resolveFlowScalar(token, ctx.options.strict, onError);
+      const { value, type: type2, comment, range } = token.type === "block-scalar" ? resolveBlockScalar.resolveBlockScalar(ctx, token, onError) : resolveFlowScalar.resolveFlowScalar(token, ctx.options.strict, onError);
       const tagName = tagToken ? ctx.directives.tagName(tagToken.source, (msg) => onError(tagToken, "TAG_RESOLVE_FAILED", msg)) : null;
       let tag2;
       if (ctx.options.stringKeys && ctx.atKey) {
@@ -4875,8 +4875,8 @@ var require_compose_scalar = __commonJS({
       }
       scalar.range = range;
       scalar.source = value;
-      if (type)
-        scalar.type = type;
+      if (type2)
+        scalar.type = type2;
       if (tagName)
         scalar.tag = tagName;
       if (tag2.format)
@@ -5341,8 +5341,8 @@ var require_cst_scalar = __commonJS({
       return null;
     }
     function createScalarToken(value, context) {
-      const { implicitKey = false, indent, inFlow = false, offset = -1, type = "PLAIN" } = context;
-      const source = stringifyString.stringifyString({ type, value }, {
+      const { implicitKey = false, indent, inFlow = false, offset = -1, type: type2 = "PLAIN" } = context;
+      const source = stringifyString.stringifyString({ type: type2, value }, {
         implicitKey,
         indent: indent > 0 ? " ".repeat(indent) : "",
         inFlow,
@@ -5373,29 +5373,29 @@ var require_cst_scalar = __commonJS({
       }
     }
     function setScalarValue(token, value, context = {}) {
-      let { afterKey = false, implicitKey = false, inFlow = false, type } = context;
+      let { afterKey = false, implicitKey = false, inFlow = false, type: type2 } = context;
       let indent = "indent" in token ? token.indent : null;
       if (afterKey && typeof indent === "number")
         indent += 2;
-      if (!type)
+      if (!type2)
         switch (token.type) {
           case "single-quoted-scalar":
-            type = "QUOTE_SINGLE";
+            type2 = "QUOTE_SINGLE";
             break;
           case "double-quoted-scalar":
-            type = "QUOTE_DOUBLE";
+            type2 = "QUOTE_DOUBLE";
             break;
           case "block-scalar": {
             const header4 = token.props[0];
             if (header4.type !== "block-scalar-header")
               throw new Error("Invalid block scalar header");
-            type = header4.source[0] === ">" ? "BLOCK_FOLDED" : "BLOCK_LITERAL";
+            type2 = header4.source[0] === ">" ? "BLOCK_FOLDED" : "BLOCK_LITERAL";
             break;
           }
           default:
-            type = "PLAIN";
+            type2 = "PLAIN";
         }
-      const source = stringifyString.stringifyString({ type, value }, {
+      const source = stringifyString.stringifyString({ type: type2, value }, {
         implicitKey: implicitKey || indent === null,
         indent: indent !== null && indent > 0 ? " ".repeat(indent) : "",
         inFlow,
@@ -5454,12 +5454,12 @@ var require_cst_scalar = __commonJS({
           }
       return false;
     }
-    function setFlowScalarValue(token, source, type) {
+    function setFlowScalarValue(token, source, type2) {
       switch (token.type) {
         case "scalar":
         case "double-quoted-scalar":
         case "single-quoted-scalar":
-          token.type = type;
+          token.type = type2;
           token.source = source;
           break;
         case "block-scalar": {
@@ -5470,7 +5470,7 @@ var require_cst_scalar = __commonJS({
           for (const tok of end)
             tok.offset += oa;
           delete token.props;
-          Object.assign(token, { type, source, end });
+          Object.assign(token, { type: type2, source, end });
           break;
         }
         case "block-map":
@@ -5478,7 +5478,7 @@ var require_cst_scalar = __commonJS({
           const offset = token.offset + source.length;
           const nl = { type: "newline", offset, indent: token.indent, source: "\n" };
           delete token.items;
-          Object.assign(token, { type, source, end: [nl] });
+          Object.assign(token, { type: type2, source, end: [nl] });
           break;
         }
         default: {
@@ -5487,7 +5487,7 @@ var require_cst_scalar = __commonJS({
           for (const key of Object.keys(token))
             if (key !== "type" && key !== "offset")
               delete token[key];
-          Object.assign(token, { type, indent, source, end });
+          Object.assign(token, { type: type2, indent, source, end });
         }
       }
     }
@@ -6349,9 +6349,9 @@ var require_parser = __commonJS({
     var node_process = __require("process");
     var cst = require_cst();
     var lexer = require_lexer();
-    function includesToken(list2, type) {
+    function includesToken(list2, type2) {
       for (let i = 0; i < list2.length; ++i)
-        if (list2[i].type === type)
+        if (list2[i].type === type2)
           return true;
       return false;
     }
@@ -6485,19 +6485,19 @@ var require_parser = __commonJS({
           this.offset += source.length;
           return;
         }
-        const type = cst.tokenType(source);
-        if (!type) {
+        const type2 = cst.tokenType(source);
+        if (!type2) {
           const message = `Not a YAML token: ${source}`;
           yield* this.pop({ type: "error", offset: this.offset, message, source });
           this.offset += source.length;
-        } else if (type === "scalar") {
+        } else if (type2 === "scalar") {
           this.atNewLine = false;
           this.atScalar = true;
           this.type = "scalar";
         } else {
-          this.type = type;
+          this.type = type2;
           yield* this.step();
-          switch (type) {
+          switch (type2) {
             case "newline":
               this.atNewLine = true;
               this.indent = 0;
@@ -7096,7 +7096,7 @@ var require_parser = __commonJS({
           }
         }
       }
-      flowScalar(type) {
+      flowScalar(type2) {
         if (this.onNewLine) {
           let nl = this.source.indexOf("\n") + 1;
           while (nl !== 0) {
@@ -7105,7 +7105,7 @@ var require_parser = __commonJS({
           }
         }
         return {
-          type,
+          type: type2,
           offset: this.offset,
           indent: this.indent,
           source: this.source
@@ -8800,8 +8800,8 @@ var require_applicability = __commonJS({
     "use strict";
     Object.defineProperty(exports, "__esModule", { value: true });
     exports.shouldUseRule = exports.shouldUseGroup = exports.schemaHasRulesForType = void 0;
-    function schemaHasRulesForType({ schema, self }, type) {
-      const group = self.RULES.types[type];
+    function schemaHasRulesForType({ schema, self }, type2) {
+      const group = self.RULES.types[type2];
       return group && group !== true && shouldUseGroup(schema, group);
     }
     exports.schemaHasRulesForType = schemaHasRulesForType;
@@ -9902,9 +9902,9 @@ var require_validate = __commonJS({
       for (const keyword in rules) {
         const rule = rules[keyword];
         if (typeof rule == "object" && (0, applicability_1.shouldUseRule)(it.schema, rule)) {
-          const { type } = rule.definition;
-          if (type.length && !type.some((t) => hasApplicableType(ts, t))) {
-            strictTypesError(it, `missing type "${type.join(",")}" for keyword "${keyword}"`);
+          const { type: type2 } = rule.definition;
+          if (type2.length && !type2.some((t) => hasApplicableType(ts, t))) {
+            strictTypesError(it, `missing type "${type2.join(",")}" for keyword "${keyword}"`);
           }
         }
       }
@@ -11243,50 +11243,50 @@ var require_fast_uri = __commonJS({
       schemelessOptions.skipEscape = true;
       return serialize(resolved2, schemelessOptions);
     }
-    function resolveComponent(base2, relative8, options, skipNormalization) {
+    function resolveComponent(base2, relative9, options, skipNormalization) {
       const target = {};
       if (!skipNormalization) {
         base2 = parse(serialize(base2, options), options);
-        relative8 = parse(serialize(relative8, options), options);
+        relative9 = parse(serialize(relative9, options), options);
       }
       options = options || {};
-      if (!options.tolerant && relative8.scheme) {
-        target.scheme = relative8.scheme;
-        target.userinfo = relative8.userinfo;
-        target.host = relative8.host;
-        target.port = relative8.port;
-        target.path = removeDotSegments(relative8.path || "");
-        target.query = relative8.query;
+      if (!options.tolerant && relative9.scheme) {
+        target.scheme = relative9.scheme;
+        target.userinfo = relative9.userinfo;
+        target.host = relative9.host;
+        target.port = relative9.port;
+        target.path = removeDotSegments(relative9.path || "");
+        target.query = relative9.query;
       } else {
-        if (relative8.userinfo !== void 0 || relative8.host !== void 0 || relative8.port !== void 0) {
-          target.userinfo = relative8.userinfo;
-          target.host = relative8.host;
-          target.port = relative8.port;
-          target.path = removeDotSegments(relative8.path || "");
-          target.query = relative8.query;
+        if (relative9.userinfo !== void 0 || relative9.host !== void 0 || relative9.port !== void 0) {
+          target.userinfo = relative9.userinfo;
+          target.host = relative9.host;
+          target.port = relative9.port;
+          target.path = removeDotSegments(relative9.path || "");
+          target.query = relative9.query;
         } else {
-          if (!relative8.path) {
+          if (!relative9.path) {
             target.path = base2.path;
-            if (relative8.query !== void 0) {
-              target.query = relative8.query;
+            if (relative9.query !== void 0) {
+              target.query = relative9.query;
             } else {
               target.query = base2.query;
             }
           } else {
-            if (relative8.path[0] === "/") {
-              target.path = removeDotSegments(relative8.path);
+            if (relative9.path[0] === "/") {
+              target.path = removeDotSegments(relative9.path);
             } else {
               const baseHasAuthority = base2.userinfo !== void 0 || base2.host !== void 0 || base2.port !== void 0;
               if (baseHasAuthority && !base2.path) {
-                target.path = "/" + relative8.path;
+                target.path = "/" + relative9.path;
               } else if (!base2.path) {
-                target.path = relative8.path;
+                target.path = relative9.path;
               } else {
-                target.path = base2.path.slice(0, base2.path.lastIndexOf("/") + 1) + relative8.path;
+                target.path = base2.path.slice(0, base2.path.lastIndexOf("/") + 1) + relative9.path;
               }
               target.path = base2.scheme === void 0 && !baseHasAuthority && target.path[0] !== "/" ? removeDotSegmentsRelative(target.path) : removeDotSegments(target.path);
             }
-            target.query = relative8.query;
+            target.query = relative9.query;
           }
           target.userinfo = base2.userinfo;
           target.host = base2.host;
@@ -11294,7 +11294,7 @@ var require_fast_uri = __commonJS({
         }
         target.scheme = base2.scheme;
       }
-      target.fragment = relative8.fragment;
+      target.fragment = relative9.fragment;
       return target;
     }
     function equal(uriA, uriB, options) {
@@ -14740,6 +14740,8 @@ function helpText() {
 // packages/engine/src/research/config.ts
 var RESEARCH_ROLES = ["advisor", "pi", "scout", "critic", "engineer"];
 var RESOLVERS = ["arxiv", "crossref", "openalex"];
+var UNTIL_AGREED = "until_agreed";
+var ROUND_LIMITS = ["max_plan_rounds", "max_contract_rounds", "max_paper_rounds"];
 var RESEARCH_DEFAULTS = {
   members: [
     { role: "advisor", level: "senior", cli: "codex" },
@@ -14771,6 +14773,7 @@ var NAME = /^[a-z0-9][a-z0-9_-]{0,39}$/;
 var EFFORTS = { claude: CLAUDE_EFFORTS, codex: CODEX_EFFORTS };
 var isPlainObject = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
 var isPosInt = (v) => Number.isInteger(v) && v >= 1;
+var isRoundLimit = (v) => v === UNTIL_AGREED || isPosInt(v);
 var isModel = (v) => typeof v === "string" && !!v.trim() && v.length <= 200 && !/[\s\u0000-\u001f]/.test(v);
 var ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 var SINGLE = /* @__PURE__ */ new Set(["advisor", "pi"]);
@@ -14814,8 +14817,11 @@ function researchConfigErrors(cfg, levels) {
   if (!isPosInt(cfg.max_parallel)) errors.push("research.max_parallel must be a positive integer");
   if (!isPlainObject(cfg.limits)) errors.push("research.limits must be a mapping");
   else {
-    for (const key of ["max_topics", "max_ideas", "shortlist", "max_idea_rounds", "max_plan_rounds", "max_contract_rounds", "max_parallel_runs", "max_paper_rounds", "max_compute_hours"]) {
+    for (const key of ["max_topics", "max_ideas", "shortlist", "max_idea_rounds", "max_parallel_runs", "max_compute_hours"]) {
       if (!isPosInt(cfg.limits[key])) errors.push(`research.limits.${key} must be a positive integer`);
+    }
+    for (const key of ROUND_LIMITS) {
+      if (!isRoundLimit(cfg.limits[key])) errors.push(`research.limits.${key} must be a positive integer or ${UNTIL_AGREED}`);
     }
     if (isPosInt(cfg.limits.shortlist) && cfg.limits.shortlist > 5) {
       errors.push("research.limits.shortlist must be between 1 and 5 (a question shows at most 6 options, one of them 'none')");
@@ -15140,6 +15146,7 @@ var DEFAULTS = {
   gates: [],
   pipeline: { profile: "standard" },
   clarification: { enabled: true },
+  display: { usage_summary: false },
   safety: { pause_before_implement: false },
   // No session flag here: agentduo keeps a pipeline role's sessions to continue them, and passes --ephemeral /
   // --no-session-persistence to every other call. Listing one in args turns the continuation off.
@@ -15330,7 +15337,8 @@ function configErrors(cfg) {
   const flags = [
     ...["require_plan_approval", "require_tests_pass", "require_codex_approval", "stop_on_critical_issue", "review_on_gate_failure"].map((k) => [`quality_gates.${k}`, cfg.quality_gates[k]]),
     ["safety.pause_before_implement", cfg.safety.pause_before_implement],
-    ["clarification.enabled", cfg.clarification?.enabled]
+    ["clarification.enabled", cfg.clarification?.enabled],
+    ["display.usage_summary", cfg.display?.usage_summary]
   ];
   for (const [name2, value] of flags) if (typeof value !== "boolean") errors.push(`${name2} must be true or false`);
   const strings = [["codex.bin", cfg.codex.bin], ["claude.bin", cfg.claude.bin], ["paths.runs_dir", cfg.paths.runs_dir]];
@@ -16716,12 +16724,12 @@ var RESEARCH_LIMIT_KEYS = [
   ["max_ideas", "positive", null],
   ["shortlist", "positive", 5],
   ["max_idea_rounds", "positive", null],
-  ["max_plan_rounds", "positive", null],
+  ["max_plan_rounds", "rounds", null],
   ["max_duels", "count", null],
-  ["max_contract_rounds", "positive", null],
+  ["max_contract_rounds", "rounds", null],
   ["max_fix_rounds", "count", null],
   ["max_parallel_runs", "positive", null],
-  ["max_paper_rounds", "positive", null],
+  ["max_paper_rounds", "rounds", null],
   ["max_compute_hours", "positive", null]
 ];
 var SETTING_KEYS = [
@@ -16738,6 +16746,7 @@ var SETTING_KEYS = [
   { key: "claude.permission_prompts", path: ["claude", "permission_prompts"], kind: "prompts", live: "next-call", removable: false },
   // Structured questions from the agents; independent of permission prompts (it never allows a tool).
   { key: "clarification.enabled", path: ["clarification", "enabled"], kind: "toggle", live: "next-call", removable: false },
+  { key: "display.usage_summary", path: ["display", "usage_summary"], kind: "toggle", live: "next-call", removable: false },
   // A run keeps the profile it started with: a change applies to the runs started after it.
   { key: "pipeline.profile", path: ["pipeline", "profile"], kind: "profile", live: "next-run", removable: false },
   ...AGENT_ROLES.map((role) => ({ key: `agents.${role}`, path: ["agents", role], kind: "backend", live: "next-run", removable: false })),
@@ -16790,6 +16799,8 @@ function checkSettingValue(k, value) {
       return Number.isInteger(value) && value >= 0 && value <= 1e9 ? null : `${k.key} must be an integer >= 0`;
     case "limit":
       return value === null || Number.isInteger(value) && value >= 1 && value <= 1e12 ? null : `${k.key} must be a positive integer or null`;
+    case "rounds":
+      return value === UNTIL_AGREED || Number.isInteger(value) && value >= 1 && value <= 1e9 ? null : `${k.key} must be a positive integer or ${UNTIL_AGREED}`;
     case "resolvers":
       return Array.isArray(value) && value.length <= RESOLVERS.length * 2 && value.every((r) => RESOLVERS.includes(r)) ? null : `${k.key} must be a list of ${RESOLVERS.join(", ")}`;
     case "env":
@@ -17158,7 +17169,8 @@ function given(v, what, max, required) {
   if (v.trim().length > max) return { error: `${what} is longer than ${max} characters (${v.trim().length}); shorten it` };
   return { text: v };
 }
-function parseQuestions(raw) {
+var QUESTION_FORM = `Give a question 2 to 6 options when its answer is a choice, and none (an open question) when it is a fact only the user can write: a number, a model, a name, a path. The answer you get is the label of the option chosen and the user's own words, if they wrote any (the details of their choice, or another answer); an option's description is not part of it, so when a choice needs details, let its description say which to write with it. Ask each other detail you need (how many cores, which GPU, how many hours) as an open question of its own. Ask together only questions that do not depend on one another: a question that matters only for some answer to another ("if it runs here, \u2026") waits for that answer, in your next turn. A detail you asked for and did not get is still unknown: ask it again when the work depends on it, else say what you assume.`;
+function parseQuestions(raw, opts = {}) {
   if (!Array.isArray(raw) || !raw.length) return { error: "questions must be a non-empty list" };
   if (raw.length > MAX_QUESTIONS) return { error: `at most ${MAX_QUESTIONS} questions at a time (got ${raw.length})` };
   const questions = [];
@@ -17173,8 +17185,11 @@ function parseQuestions(raw) {
     const header4 = given(q.header, `${at}: 'header'`, MAX_HEADER, false);
     if ("error" in header4) return header4;
     const multiSelect = q.multiSelect === true || q.multi_select === true;
-    if (!Array.isArray(q.options) || q.options.length < MIN_OPTIONS || q.options.length > MAX_OPTIONS) {
-      return { error: `${at}: needs ${MIN_OPTIONS} to ${MAX_OPTIONS} options` };
+    const count2 = Array.isArray(q.options) ? q.options.length : -1;
+    if (!Array.isArray(q.options) || !(opts.open && count2 === 0) && (count2 < MIN_OPTIONS || count2 > MAX_OPTIONS)) {
+      return {
+        error: opts.open ? `${at}: needs ${MIN_OPTIONS} to ${MAX_OPTIONS} options, or none for a question the user answers in their own words` : `${at}: needs ${MIN_OPTIONS} to ${MAX_OPTIONS} options`
+      };
     }
     const labels = /* @__PURE__ */ new Set();
     const options = [];
@@ -17224,7 +17239,7 @@ function answerErrors(questions, answers) {
     if (typeof other2 === "string" && !words2) errors.push(`question ${q.id}: otherText is empty (use null for none)`);
     if (words2.length > MAX_OTHER_CHARS) errors.push(`question ${q.id}: otherText is longer than ${MAX_OTHER_CHARS} characters`);
     if (!ids.length && !words2) errors.push(`question ${q.id} ("${q.question}") has no choice and no text`);
-    if (!q.multiSelect && ids.length + (words2 ? 1 : 0) > 1) errors.push(`question ${q.id} takes one answer: an option or your own words, not both`);
+    if (!q.multiSelect && ids.length > 1) errors.push(`question ${q.id} takes one option (your own words may come with it)`);
   }
   return errors;
 }
@@ -17412,7 +17427,7 @@ function rankPaths(query, entries, limit = MENTION_LIMITS.results) {
 }
 
 // packages/host/src/protocol.ts
-var PROTOCOL_VERSION = 16;
+var PROTOCOL_VERSION = 17;
 var BACKENDS = ["codex", "claude"];
 var ROUTES = ["message", "pipeline", "discuss", "team", "research"];
 var ARTIFACTS = ["plan", "review", "feedback", "report"];
@@ -17592,7 +17607,7 @@ function settingValue(v) {
 }
 function parseRequest(v) {
   const o = obj(v, "request");
-  const type = oneOf(o.type, [
+  const type2 = oneOf(o.type, [
     "initialize",
     "submit",
     "stageAttachment",
@@ -17611,59 +17626,63 @@ function parseRequest(v) {
     "readArtifact",
     "listChanges",
     "readSnapshotFile",
+    "readRunBase",
     "accountUsage",
     "doctor",
     "shutdown",
     ...CONFIGURATION_REQUESTS
   ], "request.type");
-  switch (type) {
+  switch (type2) {
     case "initialize":
-      return { type, workspace: text(o.workspace, "workspace", 4096), configPath: optionalText(o.configPath, "configPath"), discover: o.discover !== false };
+      return { type: type2, workspace: text(o.workspace, "workspace", 4096), configPath: optionalText(o.configPath, "configPath"), discover: o.discover !== false };
     case "submit":
-      return { type, conversation: conversationId(o.conversation), text: text(o.text, "text"), route: route(o.route), attachments: attachmentIds(o.attachments) };
+      return { type: type2, conversation: conversationId(o.conversation), text: text(o.text, "text"), route: route(o.route), attachments: attachmentIds(o.attachments) };
     case "stageAttachment":
-      return { type, conversation: conversationId(o.conversation), key: uploadKey(o.key), path: hostPath(o.path), name: fileName(o.name) };
+      return { type: type2, conversation: conversationId(o.conversation), key: uploadKey(o.key), path: hostPath(o.path), name: fileName(o.name) };
     case "removeAttachment": {
       if (o.id !== "all" && !isAttachmentId(o.id)) throw new ProtocolError("id must be an attachment id or all");
-      return { type, conversation: conversationId(o.conversation), id: o.id };
+      return { type: type2, conversation: conversationId(o.conversation), id: o.id };
     }
     case "recipient":
-      return { type, conversation: conversationId(o.conversation), backend: oneOf(o.backend, BACKENDS, "backend") };
+      return { type: type2, conversation: conversationId(o.conversation), backend: oneOf(o.backend, BACKENDS, "backend") };
     case "setting":
-      return { type, conversation: conversationId(o.conversation), ...settingRequest(o) };
+      return { type: type2, conversation: conversationId(o.conversation), ...settingRequest(o) };
     case "interrupt":
     case "cycleMode":
     case "usage":
     case "closeConversation":
-      return { type, conversation: conversationId(o.conversation) };
+      return { type: type2, conversation: conversationId(o.conversation) };
     case "inspectFocusedRun":
     case "listChanges":
-      return { type, conversation: focusedOn(o.conversation) };
+      return { type: type2, conversation: focusedOn(o.conversation) };
     case "findFiles":
-      return { type, query: mentionQuery(o.query) };
+      return { type: type2, query: mentionQuery(o.query) };
     case "decision":
-      return { type, requestId: requestId(o.requestId, "requestId"), answer: decisionAnswer(o.answer) };
+      return { type: type2, requestId: requestId(o.requestId, "requestId"), answer: decisionAnswer(o.answer) };
     case "permissionAnswer":
-      return { type, requestId: requestId(o.requestId, "requestId"), answer: permissionAnswer(o.answer) };
+      return { type: type2, requestId: requestId(o.requestId, "requestId"), answer: permissionAnswer(o.answer) };
     case "clarificationAnswer":
-      return { type, conversation: conversationId(o.conversation), requestId: requestId(o.requestId, "requestId"), callId: requestId(o.callId, "callId"), reply: parseClarificationReply(o.reply) };
+      return { type: type2, conversation: conversationId(o.conversation), requestId: requestId(o.requestId, "requestId"), callId: requestId(o.callId, "callId"), reply: parseClarificationReply(o.reply) };
     case "readArtifact":
-      return { type, artifact: oneOf(o.artifact, ARTIFACTS, "artifact"), conversation: focusedOn(o.conversation) };
+      return { type: type2, artifact: oneOf(o.artifact, ARTIFACTS, "artifact"), conversation: focusedOn(o.conversation) };
     case "readConfiguration":
     case "syncConfiguration":
-      return { type, ...configTarget(o) };
+      return { type: type2, ...configTarget(o) };
     case "updateConfiguration":
-      return { type, ...configTarget(o), scope: oneOf(o.scope, CONFIG_SCOPES, "scope"), key: settingKeyName(o.key), value: settingValue(o.value) };
+      return { type: type2, ...configTarget(o), scope: oneOf(o.scope, CONFIG_SCOPES, "scope"), key: settingKeyName(o.key), value: settingValue(o.value) };
     case "clearConfiguration":
-      return { type, ...configTarget(o), scope: oneOf(o.scope, CONFIG_SCOPES, "scope"), key: settingKeyName(o.key) };
+      return { type: type2, ...configTarget(o), scope: oneOf(o.scope, CONFIG_SCOPES, "scope"), key: settingKeyName(o.key) };
     case "readSnapshotFile": {
       if (!isRunId(o.runId)) throw new ProtocolError("runId is not a run id");
       if (!isObjectId(o.base) || !isObjectId(o.snapshot)) throw new ProtocolError("base and snapshot must be commit ids");
       if (!isWorkspacePath(o.path)) throw new ProtocolError("path must be relative to the workspace");
-      return { type, runId: o.runId, base: o.base, snapshot: o.snapshot, side: oneOf(o.side, ["base", "snapshot"], "side"), path: o.path };
+      return { type: type2, runId: o.runId, base: o.base, snapshot: o.snapshot, side: oneOf(o.side, ["base", "snapshot"], "side"), path: o.path };
     }
+    case "readRunBase":
+      if (!isWorkspacePath(o.path)) throw new ProtocolError("path must be relative to the workspace");
+      return { type: type2, conversation: conversationId(o.conversation), path: o.path };
     default:
-      return { type };
+      return { type: type2 };
   }
 }
 function parseRequestEnvelope(v) {
@@ -19679,6 +19698,126 @@ function scopeReview(items, preexisting, next) {
   };
 }
 
+// packages/engine/src/format.ts
+var PIPELINE = [
+  { phase: "PLAN", label: "PLAN" },
+  { phase: "PLAN_REVIEW", label: "CRITIQUE" },
+  { phase: "PLAN_FINALIZE", label: "FINALIZE" },
+  { phase: "IMPLEMENT", label: "IMPLEMENT" },
+  { phase: "VERIFY", label: "VERIFY" },
+  { phase: "CODE_REVIEW", label: "REVIEW" }
+];
+var formatCost = (usd) => usd ? `$${usd.toFixed(2)}` : "";
+var formatTokens = (n) => !n ? "" : n >= 999500 ? `${Math.round(n / 1e5) / 10}M tok` : n >= 1e3 ? `${Math.round(n / 1e3)}k tok` : `${n} tok`;
+var looksLikeAlias = (name2) => !/\d/.test(name2);
+function modelText(m, o = {}) {
+  if (!m) return "unknown";
+  if (!m.isDefault) {
+    const requested = m.requested ?? "?";
+    return m.resolved && m.resolved !== requested ? `${requested} \u2192 ${m.resolved}` : requested;
+  }
+  switch (m.status) {
+    case "resolved":
+      return `default \u2192 ${m.resolved}`;
+    case "configured":
+      return o.short ? `default \u2192 ${m.configured}?` : `default \u2192 ${m.configured} (configured${looksLikeAlias(m.configured ?? "") ? " alias" : ""}; awaiting confirmation)`;
+    case "resolving":
+      return "default \u2192 resolving\u2026";
+    case "unresolved":
+      return o.short || !m.reason ? "default \u2192 unknown" : `default \u2192 unknown (${m.reason})`;
+  }
+}
+function usageBar(percent, width) {
+  const filled = Math.round(Math.min(100, Math.max(0, percent)) / 100 * width);
+  return "\u2588".repeat(filled) + "\u2591".repeat(width - filled);
+}
+var USAGE_AGENTS = { claude: "Claude Code", codex: "Codex" };
+function usageRows(r) {
+  const rows = [];
+  const row = (kind, text3, indent = 0, percent) => rows.push({ kind, text: text3, indent, ...percent === void 0 ? {} : { percent } });
+  const section = (agent, state) => {
+    const who = state.status === "ready" ? [state.usage.account, state.usage.email] : [];
+    row("agent", [USAGE_AGENTS[agent], ...who].filter(Boolean).join(" \xB7 "));
+    if (state.status === "loading") return row("muted", "loading\u2026", 2);
+    if (state.status === "error") return row("error", state.error, 2);
+    for (const group of state.usage.groups) {
+      const indent = group.title ? 4 : 2;
+      if (group.title) row("group", group.title, 2);
+      for (const limit of group.limits) {
+        row("limit", limit.label, indent);
+        row("bar", `${limit.usedPercent}% used`, indent, limit.usedPercent);
+        if (limit.resets) row("muted", limit.resets, indent);
+      }
+    }
+    for (const note of state.usage.notes) row("text", note, 2);
+  };
+  section("claude", r.claude);
+  row("blank", "");
+  section("codex", r.codex);
+  const details = r.claude.status === "ready" ? r.claude.usage.details : null;
+  if (details) {
+    row("blank", "");
+    row("heading", `${USAGE_AGENTS.claude} \xB7 ${details.title}`);
+    for (const line of details.lines) row("text", line);
+  }
+  return rows;
+}
+function usageReportText(r) {
+  const line = (x) => x.kind === "blank" ? "" : `${" ".repeat(x.indent)}${x.kind === "bar" ? `${usageBar(x.percent ?? 0, 20)}  ` : ""}${x.text}`;
+  return ["\u2500\u2500 usage \u2500\u2500", ...usageRows(r).map(line)].join("\n");
+}
+
+// packages/engine/src/cli-usage.ts
+var CLI_ORDER = ["claude", "codex"];
+var CLI_NAMES = { claude: "Claude", codex: "Codex" };
+var round4 = (n) => Math.round(n * 1e4) / 1e4;
+function addCliUsage(by, cli, u) {
+  const was = by?.[cli] ?? { calls: 0, tokens: 0, costUsd: 0, unpricedCalls: 0 };
+  return {
+    ...by,
+    [cli]: {
+      calls: was.calls + (u.calls ?? 0),
+      tokens: was.tokens + (u.tokens ?? 0),
+      costUsd: round4(was.costUsd + (u.costUsd ?? 0)),
+      unpricedCalls: was.unpricedCalls + (u.unpricedCalls ?? 0)
+    }
+  };
+}
+function usageSince(now2, before) {
+  const out = {};
+  for (const cli of CLI_ORDER) {
+    const n = now2[cli];
+    if (!n) continue;
+    const b = before?.[cli];
+    const d = {
+      calls: n.calls - (b?.calls ?? 0),
+      tokens: n.tokens - (b?.tokens ?? 0),
+      costUsd: round4(n.costUsd - (b?.costUsd ?? 0)),
+      unpricedCalls: n.unpricedCalls - (b?.unpricedCalls ?? 0)
+    };
+    if (d.calls > 0 || d.tokens > 0) out[cli] = d;
+  }
+  return out;
+}
+var hasUsage = (by) => CLI_ORDER.some((c) => (by?.[c]?.calls ?? 0) > 0 || (by?.[c]?.tokens ?? 0) > 0);
+function cliTokensText(cli, costUsd, tokens) {
+  const t = formatTokens(tokens);
+  const cost = formatCost(costUsd);
+  if (!t) return cost ? `${CLI_NAMES[cli]} ${cost}` : "";
+  return `${CLI_NAMES[cli]} ${t}${cost ? ` (${cost})` : ""}`;
+}
+function cliUsageText(by, o = {}) {
+  return CLI_ORDER.flatMap((cli) => {
+    const u = by?.[cli];
+    if (!u || !u.tokens && !u.calls && !u.costUsd) return [];
+    const head = cliTokensText(cli, u.costUsd, u.tokens) || `${CLI_NAMES[cli]} 0 tok`;
+    return [o.calls && u.calls ? `${head}, ${u.calls} call${u.calls === 1 ? "" : "s"}` : head];
+  }).join(" \xB7 ");
+}
+function stretchOf(total, mark) {
+  return { usage: usageSince(total, mark), ...hasUsage(mark) ? { total } : {} };
+}
+
 // packages/engine/src/workflow/profiles.ts
 var POLICIES = {
   lightweight: { signOff: "never", reviewOnGateFailure: "config", escalatesTo: "standard" },
@@ -20031,6 +20170,7 @@ function metricsLines(st) {
     `profile: ${profileText(st.profile)}`,
     ...profileChangeLines(st.profile).map((l) => `escalated: ${l}`),
     `agent calls: ${m.agentCalls}${roles.length ? ` (${roles.join("; ")})` : ""}`,
+    ...hasUsage(st.usageByAgent) ? [`by CLI: ${cliUsageText(st.usageByAgent, { calls: true })}`] : [],
     `steps: ${s.plans} plan(s), ${s.critiques} critique(s), ${s.signOffs} sign-off(s), ${s.implementations} implementation(s), ${s.reviews} review(s), ${s.gateRuns} gate run(s); planning rounds ${m.planningRounds}, implementation rounds ${m.implementationRounds}; ${m.decisions} decision(s) asked of you`,
     `outcome: ${m.outcome}${m.verification ? ` (${m.verification})` : ""}; required gates: ${m.requiredGates.split("_").join(" ")}; review: ${m.review}; ${m.workMinutes} min of work, ${m.wallMinutes} min wall clock`
   ];
@@ -20202,7 +20342,7 @@ function askingSection(ctx, role) {
     if (!ctx.mayAsk) {
       return ["## Questions\nThe user cannot be asked questions in this run: where information is missing, decide on an assumption, state it, and list it in `open_questions`. Return `result.kind` `plan`.\n"];
     }
-    return ["## Questions for the user\n" + ASK_RULES + " To ask, return `result.kind` `needs_clarification` with only `questions` (no plan): each has a short `header`, the `question`, `multi_select` (true when several options can apply) and 2 to 6 distinct `options`, each with a `label` and a `description` of what choosing it means. The user may also answer in their own words. You are then called again with the answers and write the plan. A clear task goes straight to `result.kind` `plan` with the whole plan in `plan`." + (native ? " Do not use the AskUserQuestion tool in this call: asking is the `needs_clarification` result." : "") + " Do not ask again what the answers given to you already settle.\n"];
+    return ["## Questions for the user\n" + ASK_RULES + " To ask, return `result.kind` `needs_clarification` with only `questions` (no plan): each has a short `header`, the `question`, `multi_select` (true when several options can apply) and distinct `options`, each with a `label` and a `description` of what choosing it means. " + QUESTION_FORM + " You are then called again with the answers and write the plan. A clear task goes straight to `result.kind` `plan` with the whole plan in `plan`." + (native ? " Do not use the AskUserQuestion tool in this call: asking is the `needs_clarification` result." : "") + " Do not ask again what the answers given to you already settle.\n"];
   }
   if (!native) return [];
   return ["## Questions for the user\n" + ASK_RULES + " You may use the AskUserQuestion tool for that (annotated choices; the user can answer in their own words). Its answers are information: they do not change the agreed scope or the acceptance contract. If an answer would " + (role === "implementer" ? "change them, do not go on outside them: report `blocked` with that as the blocking reason, so that the user decides.\n" : "change them, raise it as an issue (in the task's scope) rather than assuming it.\n")];
@@ -21680,7 +21820,7 @@ function windowLabel(mins) {
 }
 function resetText(epochSec, timeZone) {
   const parts = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", hour12: true, timeZone }).formatToParts(new Date(epochSec * 1e3));
-  const part = (type) => parts.find((p) => p.type === type)?.value ?? "";
+  const part = (type2) => parts.find((p) => p.type === type2)?.value ?? "";
   const minute = part("minute");
   return `Resets ${part("month")} ${part("day")} at ${part("hour")}${minute === "00" ? "" : `:${minute}`}${part("dayPeriod").toLowerCase()}`;
 }
@@ -22456,6 +22596,8 @@ var Workflow = class {
     this.save();
     const reportPath = await this.writeReport();
     this.emit({ type: "run.finished", runId: this.state.taskId, phase, reportPath, exitCode, ...phase === "DONE" ? { summary: this.doneSummary() } : {} });
+    const used = this.state.usageByAgent;
+    if (this.o.cfg.display?.usage_summary && used && hasUsage(used)) this.emit({ type: "usage.summary", of: "run", id: this.state.taskId, usage: used });
     return exitCode;
   }
   /**
@@ -22582,7 +22724,8 @@ var Workflow = class {
       entry,
       durationSec: (Date.now() - this.phaseStartedAt) / 1e3,
       costUsd: usage2?.costUsd ?? void 0,
-      tokens: usage2?.tokens ?? void 0
+      tokens: usage2?.tokens ?? void 0,
+      ...usage2 ? { backend: usage2.backend } : {}
     });
   }
   message(m) {
@@ -22660,6 +22803,7 @@ var Workflow = class {
       ...st.usageByRole,
       [role]: { calls: by.calls + r.calls, tokens: by.tokens + (r.tokens ?? 0), costUsd: Math.round((by.costUsd + (r.costUsd ?? 0)) * 1e4) / 1e4, unpricedCalls: by.unpricedCalls + r.unpricedCalls }
     };
+    st.usageByAgent = addCliUsage(st.usageByAgent, r.backend, { calls: r.calls, tokens: r.tokens ?? 0, costUsd: r.costUsd ?? 0, unpricedCalls: r.unpricedCalls });
     if (r.costUsd) st.costUsd = Math.round((st.costUsd + r.costUsd) * 1e4) / 1e4;
     if (r.tokens) st.tokens += r.tokens;
     st.agentCalls = (st.agentCalls ?? 0) + r.calls;
@@ -22916,7 +23060,7 @@ var Workflow = class {
       if (!this.mayAsk()) {
         return [this.o.cfg.clarification?.enabled === false ? "asking the user is turned off in this run (clarification.enabled: false): return `result.kind` `plan`, with each assumption in `open_questions`" : `you have already asked ${MAX_PLANNER_ASKS} times in this run: return \`result.kind\` \`plan\`, with each assumption you made in \`open_questions\``];
       }
-      const parsed = parseQuestions(askedQuestions(out.result.questions));
+      const parsed = parseQuestions(askedQuestions(out.result.questions), { open: true });
       return "error" in parsed ? [`questions: ${parsed.error}`] : [];
     };
     const res = await this.callReviewer({
@@ -22984,7 +23128,7 @@ var Workflow = class {
   planAsks(res, asked, round2) {
     const st = this.state;
     const { store } = this.o;
-    const parsed = parseQuestions(askedQuestions(asked));
+    const parsed = parseQuestions(askedQuestions(asked), { open: true });
     if ("error" in parsed) throw new Error(`the planner's questions passed their check but do not parse: ${parsed.error}`);
     const request = {
       id: `clq-${randomUUID4().replaceAll("-", "").slice(0, 12)}`,
@@ -23830,8 +23974,8 @@ var Workflow = class {
       ...(samePlan?.blocking ?? []).map((b) => b.key).filter((key) => now2.blocking.some((b) => b.key === key)),
       ...(samePlan?.failingGates ?? []).filter((g) => now2.failingGates.includes(g)).map((g) => `gate '${g}'`)
     ];
-    const stalled = nextStall(st.stall, { round: k, progress, keys: stuck }, samePlan?.tree === cycle.tree);
-    st.stall = done2 ? null : stalled.stall;
+    const stalled2 = nextStall(st.stall, { round: k, progress, keys: stuck }, samePlan?.tree === cycle.tree);
+    st.stall = done2 ? null : stalled2.stall;
     const held = [pre.length ? `${pre.length} pre-existing` : "", scope.length ? `${scope.length} outside the task's scope` : ""].filter(Boolean);
     const counts = `${fixable.length + preexisting.length + scope.length} blocking${held.length ? ` (${held.join(", ")})` : ""}`;
     this.message({
@@ -23856,7 +24000,7 @@ var Workflow = class {
       await this.finalCheck("CODE_REVIEW");
       return;
     }
-    const signal = scope.length ? ["scope", `the reviewer raised ${scope.length} critical problem(s) outside the task's scope`] : stalled.stop ? ["review_stalled", `round ${k}'s review blocks on the same finding(s) as the review before it`] : critical.length && cfg.quality_gates.stop_on_critical_issue ? ["critical_finding", `the reviewer reported ${critical.length} critical finding(s)`] : fixable.length && k >= LIGHTWEIGHT.reviewRound ? ["review_rounds", `round ${k}'s review still blocks on ${fixable.length} finding(s) after ${k - 1} fix round(s)`] : null;
+    const signal = scope.length ? ["scope", `the reviewer raised ${scope.length} critical problem(s) outside the task's scope`] : stalled2.stop ? ["review_stalled", `round ${k}'s review blocks on the same finding(s) as the review before it`] : critical.length && cfg.quality_gates.stop_on_critical_issue ? ["critical_finding", `the reviewer reported ${critical.length} critical finding(s)`] : fixable.length && k >= LIGHTWEIGHT.reviewRound ? ["review_rounds", `round ${k}'s review still blocks on ${fixable.length} finding(s) after ${k - 1} fix round(s)`] : null;
     if (signal) this.escalateProfile(signal[0], signal[1], "CODE_REVIEW");
     if (!fixable.length && !fixableGates.length && (pre.length || scope.length)) {
       st.preexisting = pre.length ? pre : null;
@@ -23877,7 +24021,7 @@ var Workflow = class {
       this.escalate("out_of_scope_critical", message, "IMPLEMENT", details);
       return;
     }
-    if (stalled.stop) {
+    if (stalled2.stop) {
       st.stall.mark = await this.progressMark();
       const { message, details } = stallReview(st.stall, this.stallItems(cycle, samePlan, answers, implReport, changedSincePrev));
       this.escalate("review_stalled", message, "IMPLEMENT", details);
@@ -23968,9 +24112,9 @@ var Workflow = class {
       }
     }
     if (held) {
-      const stalled = hr.reason === "review_stalled";
-      const { message, details } = stalled ? stallHeldReview(st.stall) : heldReview(st.blocker);
-      this.escalate(stalled ? "review_stalled" : "no_progress", message, hr.resumePhase, details, hr.fromPhase);
+      const stalled2 = hr.reason === "review_stalled";
+      const { message, details } = stalled2 ? stallHeldReview(st.stall) : heldReview(st.blocker);
+      this.escalate(stalled2 ? "review_stalled" : "no_progress", message, hr.resumePhase, details, hr.fromPhase);
     }
     this.save();
   }
@@ -24011,75 +24155,6 @@ var Workflow = class {
     return store.writeText("report.md", reportMarkdown(st, diffStat, lastReview, this.lastCritique(st.planningRound + 1), store.dir));
   }
 };
-
-// packages/engine/src/format.ts
-var PIPELINE = [
-  { phase: "PLAN", label: "PLAN" },
-  { phase: "PLAN_REVIEW", label: "CRITIQUE" },
-  { phase: "PLAN_FINALIZE", label: "FINALIZE" },
-  { phase: "IMPLEMENT", label: "IMPLEMENT" },
-  { phase: "VERIFY", label: "VERIFY" },
-  { phase: "CODE_REVIEW", label: "REVIEW" }
-];
-var formatCost = (usd) => usd ? `$${usd.toFixed(2)}` : "";
-var formatTokens = (n) => !n ? "" : n >= 1e3 ? `${Math.round(n / 1e3)}k tok` : `${n} tok`;
-var looksLikeAlias = (name2) => !/\d/.test(name2);
-function modelText(m, o = {}) {
-  if (!m) return "unknown";
-  if (!m.isDefault) {
-    const requested = m.requested ?? "?";
-    return m.resolved && m.resolved !== requested ? `${requested} \u2192 ${m.resolved}` : requested;
-  }
-  switch (m.status) {
-    case "resolved":
-      return `default \u2192 ${m.resolved}`;
-    case "configured":
-      return o.short ? `default \u2192 ${m.configured}?` : `default \u2192 ${m.configured} (configured${looksLikeAlias(m.configured ?? "") ? " alias" : ""}; awaiting confirmation)`;
-    case "resolving":
-      return "default \u2192 resolving\u2026";
-    case "unresolved":
-      return o.short || !m.reason ? "default \u2192 unknown" : `default \u2192 unknown (${m.reason})`;
-  }
-}
-function usageBar(percent, width) {
-  const filled = Math.round(Math.min(100, Math.max(0, percent)) / 100 * width);
-  return "\u2588".repeat(filled) + "\u2591".repeat(width - filled);
-}
-var USAGE_AGENTS = { claude: "Claude Code", codex: "Codex" };
-function usageRows(r) {
-  const rows = [];
-  const row = (kind, text3, indent = 0, percent) => rows.push({ kind, text: text3, indent, ...percent === void 0 ? {} : { percent } });
-  const section = (agent, state) => {
-    const who = state.status === "ready" ? [state.usage.account, state.usage.email] : [];
-    row("agent", [USAGE_AGENTS[agent], ...who].filter(Boolean).join(" \xB7 "));
-    if (state.status === "loading") return row("muted", "loading\u2026", 2);
-    if (state.status === "error") return row("error", state.error, 2);
-    for (const group of state.usage.groups) {
-      const indent = group.title ? 4 : 2;
-      if (group.title) row("group", group.title, 2);
-      for (const limit of group.limits) {
-        row("limit", limit.label, indent);
-        row("bar", `${limit.usedPercent}% used`, indent, limit.usedPercent);
-        if (limit.resets) row("muted", limit.resets, indent);
-      }
-    }
-    for (const note of state.usage.notes) row("text", note, 2);
-  };
-  section("claude", r.claude);
-  row("blank", "");
-  section("codex", r.codex);
-  const details = r.claude.status === "ready" ? r.claude.usage.details : null;
-  if (details) {
-    row("blank", "");
-    row("heading", `${USAGE_AGENTS.claude} \xB7 ${details.title}`);
-    for (const line of details.lines) row("text", line);
-  }
-  return rows;
-}
-function usageReportText(r) {
-  const line = (x) => x.kind === "blank" ? "" : `${" ".repeat(x.indent)}${x.kind === "bar" ? `${usageBar(x.percent ?? 0, 20)}  ` : ""}${x.text}`;
-  return ["\u2500\u2500 usage \u2500\u2500", ...usageRows(r).map(line)].join("\n");
-}
 
 // packages/engine/src/team/state.ts
 import { existsSync as existsSync17, mkdirSync as mkdirSync8, readdirSync as readdirSync6, readFileSync as readFileSync13 } from "fs";
@@ -24848,6 +24923,7 @@ ${text3}` : "";
   by.calls += res.calls;
   by.costUsd += res.costUsd ?? 0;
   by.tokens += res.tokens ?? 0;
+  s.usage.byCli = addCliUsage(s.usage.byCli, m.backend, { calls: res.calls, tokens: res.tokens ?? 0, costUsd: res.costUsd ?? 0, unpricedCalls: res.unpricedCalls });
   if (res.interrupted) throw new Interrupted2();
   if (res.budgetStop) {
     host.budgetReached(res.budgetStop);
@@ -25652,7 +25728,7 @@ ${feedback.map(([group, text3]) => group ? `- ${group}: ${text3}` : text3).join(
   parts.push(`## What to do now
 ${pmTask(s, p.occasion)}
 
-Allowed actions now: ${actions.join(", ")}. \`message\` is what the user reads (in the user's language), or null. Use \`questions\` to ask the user up to 4 questions with 2 to 6 options each; they can always answer in their own words too.` + json);
+Allowed actions now: ${actions.join(", ")}. \`message\` is what the user reads (in the user's language), or null. Use \`questions\` to ask the user up to 4 questions at a time. ` + QUESTION_FORM + json);
   return render(parts, p);
 }
 var areasText = (areas) => `## The groups' parts
@@ -26370,9 +26446,13 @@ var TeamRun = class _TeamRun {
   }
   async finish(outcome2) {
     if (outcome2 === "aborted") this.setPhase("ABORTED");
+    const used = this.state.usage.byCli ?? {};
+    const stretch = stretchOf(used, this.state.usageMark);
+    this.state.usageMark = structuredClone(used);
     this.save();
     if ((outcome2 === "done" || outcome2 === "aborted") && this.tg) await this.tg.remove().catch(() => void 0);
     this.o.bus.emit({ type: "team.finished", runId: this.id, phase: this.state.phase, outcome: outcome2, summary: this.state.summary });
+    if (this.o.cfg.display?.usage_summary && hasUsage(stretch.usage)) this.o.bus.emit({ type: "usage.summary", of: "team", id: this.id, ...stretch });
     this.loop.reset();
     return outcome2;
   }
@@ -26817,6 +26897,7 @@ var TeamRun = class _TeamRun {
           s.accepted = true;
           this.setPhase("APPLY");
           this.settleUser("acceptance");
+          if (words2) this.userWords(`(accepting the result) ${words2}`);
         } else {
           s.acceptance = null;
           this.userChanges(`(about the result) ${words2 ?? "Please change it."}`);
@@ -27448,7 +27529,7 @@ The work waits. Refuse it yourself (team_answer: say why the rules stand), or pa
   }
   /** The PM cannot decide and asks the user (through the broker): the work that depends on it waits, and the answer is information, never an approval. */
   pmRuleQuestion(a) {
-    const parsed = parseQuestions(a.questions.map((q) => ({ header: q.header, question: q.question, multiSelect: q.multi_select, options: q.options })));
+    const parsed = parseQuestions(a.questions.map((q) => ({ header: q.header, question: q.question, multiSelect: q.multi_select, options: q.options })), { open: true });
     if ("error" in parsed) return;
     const request = this.request("direction", parsed.questions);
     ledgerOpen(this.state.clarifications, request);
@@ -27507,7 +27588,7 @@ The work waits. Refuse it yourself (team_answer: say why the rules stand), or pa
   }
   questionProblems(a) {
     if (a.exception_id === null === (a.incident_id === null)) return ["ask about one thing: an exception request (exception_id) or an incident (incident_id), the other null"];
-    const parsed = parseQuestions(a.questions.map((q) => ({ header: q.header, question: q.question, multiSelect: q.multi_select, options: q.options })));
+    const parsed = parseQuestions(a.questions.map((q) => ({ header: q.header, question: q.question, multiSelect: q.multi_select, options: q.options })), { open: true });
     if ("error" in parsed) return [`your questions cannot be shown: ${parsed.error}`];
     if (a.exception_id !== null && !this.exceptionsToAssess().some((x) => x.id === a.exception_id)) return [`'${a.exception_id}' is not an exception request waiting for you`];
     if (a.incident_id !== null && !governanceWork(this.state).lessons.some((i) => i.id === a.incident_id && i.status === "resolved")) return [`'${a.incident_id}' is not a settled incident waiting for you`];
@@ -27531,7 +27612,7 @@ The work waits. Refuse it yourself (team_answer: say why the rules stand), or pa
 Reason: ${a.reason}
 Instead: ${a.alternative}
 ${a.summary}
-Approve this exception for that work only? The rules stay in force everywhere else, and refusing keeps the work under the rules as written.`,
+Approve this exception for that work only? The rules stay in force everywhere else, and refusing keeps the work under the rules as written. Words of your own, with an option or without, decide nothing: they go to the PM, and the request waits for an option alone.`,
       options: [
         { id: APPROVE_OPTION, label: "Approve for this work only", description: "The team departs from the rules as proposed, for that work and nothing else" },
         { id: REJECT_OPTION, label: "Refuse", description: "The rules stand; the work goes on as the rules say" }
@@ -27780,7 +27861,7 @@ ${mine.map((i) => `- ${i.id}: ${i.issue}`).join("\n")}`;
     const a = d.action;
     if (!actions.includes(a.kind)) return [`the action '${a.kind}' is not allowed now; allowed: ${actions.join(", ")}`];
     if (a.kind === "questions") {
-      const parsed = parseQuestions(a.questions.map((q) => ({ header: q.header, question: q.question, multiSelect: q.multi_select, options: q.options })));
+      const parsed = parseQuestions(a.questions.map((q) => ({ header: q.header, question: q.question, multiSelect: q.multi_select, options: q.options })), { open: true });
       if ("error" in parsed) return [`your questions cannot be shown: ${parsed.error}`];
     }
     if (a.kind === "brief" || a.kind === "change_request") {
@@ -27880,7 +27961,7 @@ ${mine.map((i) => `- ${i.id}: ${i.issue}`).join("\n")}`;
     this.o.bus.emit({ type: "team.document", runId: this.id, kind, title, text: text3 });
   }
   pmQuestions(raw) {
-    const parsed = parseQuestions(raw.map((q) => ({ header: q.header, question: q.question, multiSelect: q.multi_select, options: q.options })));
+    const parsed = parseQuestions(raw.map((q) => ({ header: q.header, question: q.question, multiSelect: q.multi_select, options: q.options })), { open: true });
     if ("error" in parsed) return;
     const request = this.request("questions", parsed.questions);
     ledgerOpen(this.state.clarifications, request);
@@ -29512,7 +29593,10 @@ var ADVISOR_TITLE = {
   failure: "Tell you a job failed",
   report: "Write the final report",
   run_setup: "Ask how and where to run the experiments",
-  paper_setup: "Ask how to write the paper"
+  paper_setup: "Ask how to write the paper",
+  handover: "Tell you what the runbook holds",
+  experiments_done: "Tell you what the experiments found",
+  paper_done: "Tell you the paper is done"
 };
 var count = (items, words2) => Object.keys(words2).map((k) => [k, items.filter((x) => x === k).length]).filter(([, n]) => n).map(([k, n]) => `${n} ${words2[k]}`).join(", ");
 function jobResult(kind, data) {
@@ -29520,7 +29604,7 @@ function jobResult(kind, data) {
     case "advisor": {
       const d = data;
       const said2 = d.message?.trim() ? "wrote to you" : "";
-      const did = d.action.kind === "questions" ? `asked ${plural(d.action.questions.length, "question")}` : d.action.kind === "brief" || d.action.kind === "change_brief" ? `wrote a brief: ${d.action.brief.title}` : d.action.kind === "summary" ? "wrote the dossier's summary" : d.action.kind === "report" ? "wrote the final report" : d.action.kind === "run_setup" ? "wrote a run setup" : d.action.kind === "paper_setup" ? "wrote a paper setup" : "";
+      const did = d.action.kind === "questions" ? `asked ${plural(d.action.questions.length, "question")}` : d.action.kind === "brief" || d.action.kind === "change_brief" ? `wrote a brief: ${d.action.brief.title}` : d.action.kind === "summary" ? "wrote the dossier's summary" : d.action.kind === "report" ? "wrote the final report" : d.action.kind === "run_setup" ? "wrote a run setup" : d.action.kind === "paper_setup" ? "wrote a paper setup" : d.action.kind === "send_back" ? `sent ${d.action.send_back.batch} back to its author` : "";
       return [said2, did].filter(Boolean).join("; ") || "nothing to say";
     }
     case "topics":
@@ -29779,11 +29863,14 @@ var PLACE = { local: "this machine", elsewhere: "elsewhere" };
 var posix6 = (p) => p.replace(/\\/g, "/");
 var cell2 = (text3) => String(text3 ?? "\u2014").replace(/\s*\n\s*/g, " ").replace(/\|/g, "\\|");
 var num2 = (v) => Number.isInteger(v) ? String(v) : v.toPrecision(4);
+var runsHere = (u) => u.ideas.some((x) => x.pilot === "local" || x.full === "local");
+var stopsText = (u) => u?.max_run_minutes == null ? u ? "is not stopped (no limit)" : "stops after its limit" : `stops after ${u.max_run_minutes} min`;
+var localLine = (u) => `This machine: ${u.local.hardware?.trim() || "no experiment's run (only the evaluator checks and the scoring run here)"}; environment: ${u.local.environment}${u.local.notes ? ` (${u.local.notes})` : ""}.`;
 function setupText(u, s) {
   const plan = (idea) => s.plans.find((p) => p.idea === idea);
   return [
     `## Run setup v${u.version}`,
-    `This machine: ${u.local.hardware}; environment: ${u.local.environment}${u.local.notes ? ` (${u.local.notes})` : ""}.`,
+    localLine(u),
     u.elsewhere.kind === "none" ? "Elsewhere: nowhere (every batch runs on this machine)." : `Elsewhere: ${u.elsewhere.kind}${u.elsewhere.hardware ? `, ${u.elsewhere.hardware}` : ""}${u.elsewhere.how ? `: ${u.elsewhere.how}` : ""}.`,
     "Per idea:",
     ...u.ideas.map((x) => {
@@ -29791,8 +29878,9 @@ function setupText(u, s) {
       const compute = p?.frozen ? p.versions[p.frozen.version - 1]?.compute : null;
       return `- ${x.idea}: the pilot on ${PLACE[x.pilot]}, the full batch on ${PLACE[x.full]}; code as ${x.form}${compute ? `; the plan's compute: ${compute}` : ""}`;
     }),
+    u.ideas.some((x) => x.pilot === "elsewhere" || x.full === "elsewhere") ? `Hand-over of batches run ${awayText(u)}: ${u.handover === "together" ? "together (every experiment's pilots at once, then every full batch, with one runbook of every command)" : "each on its own, as soon as it is ready"}.` : "",
     `Data: ${u.data}`,
-    `Each run on this machine stops after ${u.max_run_minutes} min; at most ${u.max_compute_hours ?? "the configured"} hour(s) of runs here in all.`,
+    runsHere(u) ? `Each run on this machine ${stopsText(u)}; at most ${u.max_compute_hours ?? "the configured"} hour(s) of runs here in all.` : `An evaluator check here ${stopsText(u)}.`,
     u.notes ? `Notes: ${u.notes}` : ""
   ].filter(Boolean).join("\n");
 }
@@ -29813,8 +29901,10 @@ ${c.refutes.map((x) => `- ${clauseText(x)}`).join("\n")}`,
 }
 var runLabel = (r) => `${r.id} ${r.name}${r.seed !== null ? ` seed ${r.seed}` : ""}${r.subset ? " (subset)" : ""}`;
 function batchLines(runs) {
-  return runs.map((r) => `- ${runLabel(r)}${r.minutes ? `, about ${r.minutes} min` : ""}: \`${r.command}\``).join("\n");
+  return runs.map((r) => `- ${runLabel(r)}${r.minutes ? `, about ${r.minutes} min` : ""}: ${r.purpose.replace(/\s*\n\s*/g, " ").trim()}
+  \`${r.command}\``).join("\n");
 }
+var awayText = (u) => u && u.elsewhere.kind !== "none" ? `on the ${u.elsewhere.kind}` : "elsewhere";
 function batchText(b, runs, cwd) {
   const what = b.kind === "eval" ? "the evaluator check" : `the ${b.kind} batch`;
   return [`## ${b.id}: ${b.idea}, ${what}`, `Proposed by ${b.by}. Each command runs in ${posix6(cwd)}:`, batchLines(runs)].join("\n");
@@ -29861,15 +29951,36 @@ function experimentsDoc(s) {
   return `${out.join("\n").trimEnd()}
 `;
 }
-function experimentsAnswer(s) {
+function experimentsFacts(s) {
   const dir = posix6(s.written?.dir ?? "");
   const lines = s.experiments.map((e) => `- ${e.idea}: ${resultWord(e)}${e.verdict?.reasons.length ? ` \u2014 ${e.verdict.reasons[0]}` : ""}`);
   const local = s.runs.filter((r) => r.where === "local").length;
   return [
-    "The experiments are done. agentduo computed each verdict from its contract's rule, on the runs' own metrics:",
-    lines.join("\n"),
-    `${s.runs.length} run(s) in all, ${local} on this machine (${(s.compute.sec / 3600).toFixed(1)} h). Every batch, command and number is in [EXPERIMENTS.md](${dir}/EXPERIMENTS.md); the code and the runs' logs are in [${dir}/experiments](${dir}/experiments).`
-  ].join("\n\n");
+    `agentduo's verdicts, from each contract's rule on the runs' own metrics:
+${lines.join("\n")}`,
+    `${s.runs.length} run(s) in all, ${local} on this machine (${(s.compute.sec / 3600).toFixed(1)} h). Every batch, command and number is in [EXPERIMENTS.md](${dir}/EXPERIMENTS.md); the code and the runs' logs are in [${dir}/experiments](${dir}/experiments).`,
+    s.experiments.some((e) => e.contested && !e.frozen) ? "A contract the checks did not pass ended its experiment without a verdict: `/research continue` asks again whether the PI should revise it (one more version, or until the checks agree)." : ""
+  ].filter(Boolean).join("\n\n");
+}
+var experimentsAnswer = (s) => `The experiments are done.
+
+${experimentsFacts(s)}`;
+function verdictsSection(s) {
+  return ["## The experiments' verdicts (agentduo's)", ...s.experiments.map((e) => {
+    const idea = s.ideas.find((i) => i.id === e.idea);
+    const c = e.frozen ? e.contracts[e.frozen.version - 1] : null;
+    const values2 = c && e.verdict?.batch ? aggregated(c, s.runs.filter((r) => r.batch === e.verdict.batch)) : {};
+    const rows = Object.entries(values2).flatMap(([run, ms]) => Object.entries(ms).map(([m, v]) => `- ${run}, ${m}: ${num2(v.value)} (SD ${num2(v.sd)}, n ${v.n})`));
+    return [
+      `### ${e.idea}${idea ? ` \xB7 ${idea.title}` : ""}`,
+      idea ? `Hypothesis: ${idea.hypothesis}` : "",
+      `Verdict: ${resultWord(e)}`,
+      ...(e.verdict?.reasons ?? []).map((r) => `- ${r}`),
+      c ? `Metrics: ${c.metrics.map((m) => `${m.key} (${m.better} is better)`).join(", ")}` : "",
+      rows.length ? `Aggregated (${c.aggregate} over seeds, ${e.verdict.batch}):
+${rows.join("\n")}` : ""
+    ].filter(Boolean).join("\n");
+  })].join("\n\n");
 }
 function experimentNumbers(s) {
   if (!s.experiments.length) return "";
@@ -29915,19 +30026,31 @@ function reviewDoc(p) {
   return `${out.join("\n").trimEnd()}
 `;
 }
+var paperDir = (s) => `${(s.written?.dir ?? "").replace(/\\/g, "/")}/paper`;
+function paperFacts(s) {
+  const p = s.paper;
+  const dir = paperDir(s);
+  const report = `${(s.written?.dir ?? "").replace(/\\/g, "/")}/REPORT.md`;
+  if (!p.best) return `What the PI wrote is in the run's own folder; the review rounds are in [REVIEW.md](${dir}/REVIEW.md).`;
+  return `The paper: [${p.compiled ? "main.pdf" : "main.tex"}](${dir}/${p.compiled ? "main.pdf" : "main.tex"}). The review rounds are in [REVIEW.md](${dir}/REVIEW.md), and what to check yourself in [REPORT.md](${report}).`;
+}
 function paperAnswer(s) {
   const p = s.paper;
-  const dir = `${(s.written?.dir ?? "").replace(/\\/g, "/")}/paper`;
   const best = p.best ? p.versions[p.best - 1] : null;
-  if (!best) return `The paper was not finished: ${p.stopped ?? "no version passed agentduo's checks"}. What the PI wrote is in the run's own folder.`;
-  const rounds = p.reviews.map((r) => `- v${r.version}: ${scoreLine(r)}${r.version === p.best ? " (kept)" : ""}`).join("\n");
+  if (!best) return `The paper was not finished: ${p.stopped ?? "no version passed agentduo's checks"}. ${paperFacts(s)}`;
+  return `Everything is done: the paper is written. Read it.
+
+${paperFacts(s)}`;
+}
+function paperRecord(s) {
+  const p = s.paper;
+  const dir = "paper";
+  const best = p.best ? p.versions[p.best - 1] : null;
+  if (!best) return "";
   return [
-    `The paper is written: **${best.title}** (version ${p.best}${p.pages ? `, ${p.pages} page${p.pages === 1 ? "" : "s"}` : ""}).`,
+    `**${best.title}** (version ${p.best}${p.pages ? `, ${p.pages} page${p.pages === 1 ? "" : "s"}` : ""})`,
     `> ${best.abstract.trim().replace(/\n+/g, " ")}`,
     `Files: [main.tex](${dir}/main.tex)${p.compiled ? `, [main.pdf](${dir}/main.pdf)` : ""}, [refs.bib](${dir}/refs.bib), [results.tex](${dir}/results.tex), and the review rounds in [REVIEW.md](${dir}/REVIEW.md).`,
-    `The rounds:
-${rounds}${p.stopped ? `
-They ended because ${p.stopped}.` : ""}`,
     `What to check yourself: that each cited work says what the paper says it does (the critic read them, not you); each number against EXPERIMENTS.md (every \\res comes from the run ledger); the framing of a refuted or inconclusive result; ${p.compiled ? "the PDF's layout" : "that it compiles (agentduo did not compile it)"}; and the authors, which agentduo never writes.`
   ].join("\n\n");
 }
@@ -29936,6 +30059,7 @@ function paperNumbers(s) {
   if (!p) return "";
   return [
     "### The paper",
+    paperRecord(s),
     `Versions: ${p.versions.length}; kept: ${p.best ? `v${p.best}` : "none"}; compiled: ${p.compiled ? `yes${p.pages ? ` (${p.pages} pages)` : ""}` : "no"}.`,
     p.reviews.length ? [
       "| Version | Overall | Soundness | Evidence | Honesty | Clarity | Issues |",
@@ -30046,7 +30170,23 @@ function finalAnswer(s) {
   const dir = s.written?.dir.replace(/\\/g, "/") ?? null;
   const none = s.outcome === "no_idea" ? "No idea was planned. " : "";
   const where = dir ? `${none}The dossier is in [${dir}](${dir}/README.md), and the run's report in [REPORT.md](${dir}/REPORT.md). \`/research undo\` takes it back out.` : `${none}The dossier and the run's report are in the run's own folder.`;
-  return [s.summary?.trim(), where].filter(Boolean).join("\n\n");
+  return [s.summary?.trim(), where, noPhaseTwo(s)].filter(Boolean).join("\n\n");
+}
+function noPhaseTwo(s) {
+  if (s.outcome !== "planned" || s.stage !== 1 || s.plans.some((p) => p.status === "frozen") || !s.plans.some((p) => p.status === "contested")) return null;
+  return "No plan was frozen, so the run does not go on to the experiments (only a plan the critic passed can be tested). `/research continue` asks again whether the PI should revise the contested plans: one more version, or until the critic agrees.";
+}
+function revisionAnswer(s, changed) {
+  const dir = s.written?.dir.replace(/\\/g, "/") ?? null;
+  const title = (id) => s.ideas.find((i) => i.id === id)?.title ?? "";
+  const lines = s.plans.map((p) => {
+    const last = p.critiques.at(-1);
+    const state = p.status === "frozen" ? `frozen at version ${p.frozen.version}` : `contested after ${p.versions.length} version(s)${last ? `; open: ${last.issues.map((x) => x.id).join(", ")}` : ""}`;
+    return `- ${p.idea} \xB7 ${title(p.idea)}: ${state}`;
+  });
+  const where = changed && dir ? `The dossier in [${dir}](${dir}/README.md) and its [REPORT.md](${dir}/REPORT.md) show the new versions.` : "";
+  return [`Where the plans stand:
+${lines.join("\n")}`, where, noPhaseTwo(s)].filter(Boolean).join("\n\n");
 }
 function renderReport(s) {
   const r = s.report;
@@ -30062,7 +30202,7 @@ ${reportNumbers(s, end)}
 }
 
 // packages/engine/src/research/turns.ts
-var toQuestions = (raw) => parseQuestions(raw.map((q) => ({ header: q.header, question: q.question, multiSelect: q.multi_select, options: q.options })));
+var toQuestions = (raw) => parseQuestions(raw.map((q) => ({ header: q.header, question: q.question, multiSelect: q.multi_select, options: q.options })), { open: true });
 function briefProblems(b) {
   const problems = [];
   if (!b.title.trim()) problems.push("brief.title is empty");
@@ -30335,27 +30475,32 @@ ${QUOTED}`,
   };
 }
 var messageLine = (m) => `- ${m.from === "user" ? "The user" : "You"}: ${m.text.replace(/\n/g, "\n  ")}`;
+var MILESTONES = ["handover", "experiments_done", "paper_done"];
+var isMilestone = (o) => MILESTONES.includes(o.kind);
 function advisorActions(s, occasion) {
   if (occasion.kind === "summary") return ["summary"];
   if (occasion.kind === "report") return ["report"];
-  if (occasion.kind === "ideas" || occasion.kind === "search" || occasion.kind === "failure") return ["none"];
+  if (occasion.kind === "ideas" || occasion.kind === "search" || occasion.kind === "failure" || isMilestone(occasion)) return ["none"];
   if (occasion.kind === "run_setup") return ["questions", "run_setup"];
   if (occasion.kind === "paper_setup") return ["questions", "paper_setup"];
-  if (s.stage === 2) return ["none", "questions", "run_setup"];
+  if (s.stage === 2) return ["none", "questions", "run_setup", ...s.batches.some((b) => b.decision === null) ? ["send_back"] : []];
   if (s.stage === 3) return ["none", "questions", "paper_setup"];
   return s.approvedBrief === null ? ["none", "questions", "brief"] : ["none", "questions", "change_brief"];
 }
 var minutes = (sec) => sec < 90 ? `${Math.round(sec)} s` : `${Math.round(sec / 60)} min`;
-var SETUP_HOW = "Ask (action questions) what you need to know first, unless the user's words already say it: where to run (this machine, Colab, a server or a cluster of theirs), with what hardware and environment (an existing conda env, or a venv the engineer makes), where the data comes from, the code's form (scripts, a notebook, Slurm jobs), how long one run may take, and how many hours of runs on this machine in all. Then write the run setup (action run_setup), one entry per experiment's idea; agentduo asks the user to approve it, and shows every batch of runs, command by command, before anything runs.";
+var SETUP_HOW = "Find out what the conversation does not say yet, in this order (action questions). First, where the runs go, as a question of its own: this machine, Colab, a server or a cluster of theirs (several may apply: a pilot here, the full runs on a server); let each option's description ask for the hardware there (the CPU and its cores, the memory, the GPU's model and memory), which the user can write with their choice. Once you have that answer, ask only what it leaves open, about the places chosen: their hardware, as far as the runs need it (this machine's CPU and memory are below, as agentduo reads them); the environment (an existing conda env, or a venv the engineer makes); where the data comes from; the code's form (scripts, a notebook, Slurm jobs); when runs go elsewhere, how they reach the user (handover: each batch as soon as it is ready, or together: every experiment's pilots at once, then every full batch, with one runbook of every command; together when they want all the commands at once); and, only when a run is on this machine, how long one run here may take (max_run_minutes; null when the user sets no limit) and how many hours of runs here in all (max_compute_hours counts this machine only). With no run on this machine, local.hardware is null: ask nothing about it. Then write the run setup (action run_setup), one entry per experiment's idea; agentduo asks the user to approve it, and shows every batch of runs, command by command, before anything runs.";
 var PAPER_HOW = "Ask (action questions) what you need to know first, unless the user's words already say it: a venue's template (a folder or a .cls file of theirs), else LaTeX's article; the language; the page limit; anonymous authors or none written (agentduo never writes a name); and whether agentduo compiles it here with latexmk. Then write the paper setup (action paper_setup); agentduo asks the user to approve it.";
 var OCCASION_TASK = {
   run_setup: () => `The user chose to go on to the experiments (above). Find out how and where to run them. ${SETUP_HOW}`,
   paper_setup: () => `The user chose to go on to the paper, on the results above. Find out how to write it. ${PAPER_HOW}`,
-  conversation: (s) => s.stage === 2 ? s.approvedRunSetup === null ? `The user wrote about the experiments' run setup (their words are above). ${SETUP_HOW}` : "The user wrote while the experiments go on. Answer them (message). A change of how or where to run is a new run setup (action run_setup), which the user approves again and which applies to the batches not run yet; anything else is information for you to answer." : s.stage === 3 ? s.approvedPaperSetup === null ? `The user wrote about the paper's setup (their words are above). ${PAPER_HOW}` : "The user wrote while the paper is written. Answer them (message). A change of the template, the language, the page limit or the compile is a new paper setup (action paper_setup), which the user approves again." : s.approvedBrief === null ? s.briefs.length && s.briefs.at(-1).declined ? "The user asked for changes to your brief (their words are above). Revise it (action brief), or ask what you need to know first (action questions)." : "Find out what the user wants to know. Ask (action questions, at most 4 at a time, each with 2 to 6 options) until the research question, the scope, what counts as evidence and how to choose between ideas are clear; then write the brief (action brief). agentduo asks the user to approve it." : "The user wrote while the team works. Answer them (message). Only a new research question changes the brief (action change_brief: the user approves it, and the survey starts again); anything else is information for you to pass on or to answer.",
+  conversation: (s) => s.stage === 2 ? s.approvedRunSetup === null ? `The user wrote about the experiments' run setup (their words are above). ${SETUP_HOW}` : "The user wrote while the experiments go on (their words are above; words about a waiting decision say which). Do what they ask, and say what you did (message). A question: answer it, and the decision is asked again after your turn. A change of how or where the runs go, or of how batches are handed over (each as soon as it is ready, or together: every experiment's pilots at once, then every full batch, with one runbook of every command), is a new run setup (action run_setup): the user approves it, and the batches not run yet follow it." + (s.batches.some((b) => b.decision === null) ? " A change of a batch waiting for the user's decision (its commands, seeds or settings) goes back to its author with what to change (action send_back)." : "") + " Never decide a batch for the user: approving runs is theirs." : s.stage === 3 ? s.approvedPaperSetup === null ? `The user wrote about the paper's setup (their words are above). ${PAPER_HOW}` : "The user wrote while the paper is written. Answer them (message). A change of the template, the language, the page limit or the compile is a new paper setup (action paper_setup), which the user approves again." : s.approvedBrief === null ? s.briefs.length && s.briefs.at(-1).declined ? "The user asked for changes to your brief (their words are above). Revise it (action brief), or ask what you need to know first (action questions)." : "Find out what the user wants to know. Ask (action questions, at most 4 at a time) until the research question, the scope, what counts as evidence and how to choose between ideas are clear; then write the brief (action brief). agentduo asks the user to approve it." : "The user wrote while the team works. Answer them (message). Only a new research question changes the brief (action change_brief: the user approves it, and the survey starts again); anything else is information for you to pass on or to answer.",
   ideas: () => "The ideas are ranked (above). Write the message that introduces them to the user: what the ranking rests on, where the two critics disagree, and what the flags mean. Do not choose for the user: agentduo asks them to choose next, with each idea's pitch.",
-  summary: () => "The dossier is ready (above). Write its summary for the user (action summary): what the team found, what it thinks is worth doing, and how far each part can be trusted (count what was checked against full texts, against abstracts only, or not at all). Mark each sentence with the ids of the statements it rests on, as the ledger writes them (for example [C12], or [C3, C7] for two); add no new claim of your own.",
+  summary: () => "The dossier is ready (above). Write its summary for the user (action summary), in the user's language. First what the team found, what it thinks is worth doing, and how far each part can be trusted (count what was checked against full texts, against abstracts only, or not at all): mark each of these sentences with the ids of the statements it rests on, as the ledger writes them (for example [C12], or [C3, C7] for two), and add no new claim of your own. Then a short paragraph for each frozen plan (above): the idea in a sentence or two; what the plan does (its main steps); the data it uses and where that comes from; the baselines it compares with and the metrics it reports. These sentences say what the plan is, so they need no ids. A plan the critic did not pass: one sentence on why it is not frozen. The chat ends phase 1 with this summary, so it is what the user reads first.",
   search: () => "The scouts could not search the web, so the survey cannot go on. Tell the user what was seen (above) and what they can do: allow web search (and page fetching) in the CLI's own configuration, or answer with the sources to survey (the brief can name them as seeds).",
   report: () => "The user signed the dossier. Write the final report of the run (action report), from the run's record above: what was done, phase by phase, and how long each took; which jobs failed, retried or took long, and what that cost; what the user decided; what the ledgers hold (how much was checked against full texts, against abstracts only, or not at all); what came of the ideas (proposed, duplicates, judged known, chosen) and of the plans (frozen or contested); and who used what. Report only what the record and the dossier show: add no new claim, and mark a statement about the research with the ledger ids it rests on, as the ledger writes them ([C12]). agentduo appends its own table of numbers below your text, so do not copy the tables; write in the user's language. message: null (the report is a file: agentduo ends the chat with your summary of the dossier and where the dossier and the report are).",
+  handover: () => "agentduo handed the batches above over to run elsewhere and wrote their runbook. Tell the user (message), in their language and briefly, that you wrote RUNBOOK.md for them and what it holds: each run in a line (by its id) and what it is for, grouped by experiment; then what the results will be used for in the end (above). agentduo adds the links to RUNBOOK.md and run_all.sh below your words and then asks for the outputs, so do not repeat the commands or the runbook's steps.",
+  experiments_done: () => "Every experiment ended and EXPERIMENTS.md is written (agentduo's verdicts above). Tell the user (message), in their language, what came of each experiment: its verdict as agentduo computed it, the numbers it rests on, and what that means for the research question and for a paper. The verdicts are agentduo's: never change one or give another. agentduo adds its verdict lines and the links below your words, then asks whether to go on to the paper.",
+  paper_done: (s) => s.paper?.best ? "The paper is written (above), and the run is done. Tell the user (message), in their language and in a sentence or two, that everything is done and that they should read the paper. agentduo adds the link below your words: do not repeat the abstract or the review rounds." : "The paper was not finished (above), and the run is done. Tell the user (message), in their language and in a sentence or two, why, and where what the PI wrote is (the run's own folder).",
   failure: (_s, { failure: f }) => `${f.member ?? "agentduo"}'s ${f.job} job${f.unit ? ` (${f.unit})` : ""} failed twice, after ${minutes(f.spentSec)} of attempts, so the run stops starting work now. The last error: ${f.error}
 Tell the user plainly (message) what failed, how far the run got (above), and what they can do: /resume tries the job again (once a CLI, network or account problem is fixed, say), and /research abort ends the run. Do not guess at a cause the error does not show.`
 };
@@ -30364,6 +30509,7 @@ function advisorPrompt(p) {
   const brief3 = s.briefs.at(-1) ?? null;
   const parts = frame2(`advisor_${p.occasion.kind}`, p, brief3?.declined && s.approvedBrief === null ? null : brief3);
   const fresh = s.messages.slice(p.seenMessages);
+  const actions = advisorActions(s, p.occasion);
   return render([
     ...parts,
     fresh.length ? `## ${p.seenMessages ? "New in the conversation" : "The conversation"}
@@ -30373,7 +30519,7 @@ ${p.status}`,
     p.extra,
     `## What to do now
 ${OCCASION_TASK[p.occasion.kind](s, p.occasion)}
-Actions you may take now: ${advisorActions(s, p.occasion).join(", ")}. message is what the user reads (null: nothing); write it in the user's language, plainly.`,
+Actions you may take now: ${actions.join(", ")}. message is what the user reads (null: nothing); write it in the user's language, plainly.` + (actions.includes("questions") ? ` ${QUESTION_FORM}` : ""),
     json2
   ], p);
 }
@@ -30552,6 +30698,16 @@ function rankedSection(rows, contested) {
 }
 var list = (title, xs) => `${title}:
 ${xs.length ? xs.map((x) => `- ${x}`).join("\n") : "- (none)"}`;
+function frozenPlansSection(s) {
+  const frozen = s.plans.filter((p) => p.frozen);
+  if (!frozen.length) return "";
+  return ["## The frozen plans", ...frozen.map((p) => {
+    const i = s.ideas.find((x) => x.id === p.idea);
+    return `### ${p.idea} \xB7 ${i?.title ?? ""}
+${i ? `The idea: ${i.hypothesis}${i.approach ? ` Approach: ${i.approach}` : ""}
+` : ""}${planBodyText(p.versions[p.frozen.version - 1])}`;
+  })].join("\n\n");
+}
 function planBodyText(b) {
   return [
     `Hypothesis: ${b.hypothesis}`,
@@ -30584,6 +30740,8 @@ ${planBodyText(p.plan.versions.at(-1))}` : "",
     last ? `## The critique of v${last.version} (${last.verdict})
 ${last.issues.map(issueLine).join("\n")}
 Answer every issue in \`answers\`: what you changed, or why not.` : "",
+    p.plan.note ? `## What the user asked for this version
+${p.plan.note}` : "",
     "## What to do now\n" + (p.plan.versions.length ? "Revise the plan." : "Write the plan to test this idea.") + " Fix its success and failure criteria now, before any result exists: what result would support the hypothesis, what would refute it, against which baselines, with which data and metrics, which ablations. Name the threats to validity and how the plan meets them, and estimate the compute. Cite works the plan relies on (sources, claims) as in a survey.",
     json2
   ], p);
@@ -30621,7 +30779,20 @@ Outcome: ${s.outcome === "planned" ? "plans for the chosen ideas" : "no idea to 
 
 // packages/engine/src/research/experiments/stage.ts
 import { existsSync as existsSync24, mkdirSync as mkdirSync14, readdirSync as readdirSync10, readFileSync as readFileSync20, rmSync as rmSync8, statSync as statSync8, writeFileSync as writeFileSync10 } from "fs";
-import { isAbsolute as isAbsolute9, join as join28 } from "path";
+import { arch, cpus, totalmem, type } from "os";
+import { isAbsolute as isAbsolute9, join as join28, relative as relative8 } from "path";
+
+// packages/engine/src/research/rounds.ts
+function stalled(blocking) {
+  const n = blocking.length;
+  return n >= 3 && blocking[n - 1] >= blocking[n - 2] && blocking[n - 2] >= blocking[n - 3];
+}
+function outOfRounds(limit, version, blocking) {
+  return limit === UNTIL_AGREED ? stalled(blocking) : version >= limit;
+}
+function versionOf(version, limit) {
+  return limit === UNTIL_AGREED ? `version ${version}; versions go on until the critic passes one, or stop once two in a row leave no fewer blocking issues` : `version ${version} of at most ${limit}`;
+}
 
 // packages/engine/src/research/state.ts
 import { existsSync as existsSync22, mkdirSync as mkdirSync12, readdirSync as readdirSync8, readFileSync as readFileSync18 } from "fs";
@@ -30674,7 +30845,8 @@ function newResearchState(id, request) {
     jobs: [],
     phases: [{ phase: "BRIEF", at }],
     report: null,
-    ...laterStages()
+    ...laterStages(),
+    told: []
   };
 }
 var laterStages = () => ({
@@ -30747,6 +30919,7 @@ var ResearchStore = class _ResearchStore {
     state.phases ??= [];
     state.report ??= null;
     for (const [key, value] of Object.entries(laterStages())) state[key] ??= value;
+    state.told ??= state.answered.map((n) => `phase ${n}`);
     return state;
   }
   save(state) {
@@ -30953,11 +31126,11 @@ function setupSection(u, idea) {
   const x = u.ideas.find((i) => i.idea === idea);
   return [
     "## How the runs run (the run setup the user approved)",
-    `This machine: ${u.local.hardware}; environment: ${u.local.environment}${u.local.notes ? ` (${u.local.notes})` : ""}.`,
+    localLine(u),
     u.elsewhere.kind !== "none" ? `Elsewhere: ${u.elsewhere.kind}${u.elsewhere.hardware ? `, ${u.elsewhere.hardware}` : ""}${u.elsewhere.how ? `: ${u.elsewhere.how}` : ""}.` : "",
     x ? `This idea: the pilot runs on ${x.pilot === "local" ? "this machine" : "elsewhere"}, the full batch on ${x.full === "local" ? "this machine" : "elsewhere"}; the code is ${x.form}.` : "",
     `Data: ${u.data}`,
-    `A run on this machine is stopped after ${u.max_run_minutes} min.`,
+    `A run on this machine ${stopsText(u)}.`,
     u.notes ? `Notes: ${u.notes}` : ""
   ].filter(Boolean).join("\n");
 }
@@ -30981,7 +31154,9 @@ Answer every issue in \`answers\`: what you changed, or why not.` : "",
     e.evalFailure ? `## The evaluator check failed
 agentduo ran your evaluator on eval/${last?.eval.sample} and eval/${last?.eval.wrong}:
 ${e.evalFailure}` : "",
-    "## What to do now\n" + (revising ? `Revise the contract and the evaluator (version ${e.contracts.length + 1} of at most ${p.maxRounds}). ` : "") + "Turn the frozen plan into a contract and an evaluator, before any result exists, saying exactly what the plan says and no looser. The contract names the metrics (each one's key in metrics.json, what it measures, which way is better), the required runs (a baseline, the idea's own run, the ablations the plan names), the seeds per run, how seeds aggregate, and the verdict rule: `supports` and `refutes`, each a list of clauses that must all hold, each `of.metric op value` (value a number, vs and margin null) or `of.metric op vs.metric + margin` (value null). Write the evaluator into eval/: its command runs in a frozen copy of eval/ with {outputs} (a run's output folder) and {metrics} (the metrics.json it must write, one number per metric key), and two output folders of eval/ that you make: `sample` (what a run's output looks like) and `wrong` (an output that must not satisfy `supports`). agentduo runs the evaluator on both before any experiment runs, and every result is scored by that frozen copy.",
+    e.contractNote ? `## What the user asked for this version
+${e.contractNote}` : "",
+    "## What to do now\n" + (revising ? `Revise the contract and the evaluator (${versionOf(e.contracts.length + 1, p.maxRounds)}). ` : "") + "Turn the frozen plan into a contract and an evaluator, before any result exists, saying exactly what the plan says and no looser. The contract names the metrics (each one's key in metrics.json, what it measures, which way is better), the required runs (a baseline, the idea's own run, the ablations the plan names), the seeds per run, how seeds aggregate, and the verdict rule: `supports` and `refutes`, each a list of clauses that must all hold, each `of.metric op value` (value a number, vs and margin null) or `of.metric op vs.metric + margin` (value null). Write the evaluator into eval/: its command runs in a frozen copy of eval/ with {outputs} (a run's output folder) and {metrics} (the metrics.json it must write, one number per metric key), and two output folders of eval/ that you make: `sample` (what a run's output looks like) and `wrong` (an output that must not satisfy `supports`). agentduo runs the evaluator on both before any experiment runs, and every result is scored by that frozen copy.",
     json2
   ], p);
 }
@@ -31059,11 +31234,45 @@ var APPROVE2 = "approve";
 var CHANGE2 = "change";
 var SKIP = "skip";
 var DONE2 = "done";
+var BACK = "back";
+var ONE_MORE = "one_more";
+var UNTIL = "until_agreed";
+var LEAVE = "leave";
+var CONTESTED = "the contract stayed contested";
+function thisMachine() {
+  const cores = cpus();
+  const model = cores[0]?.model.trim();
+  const parts = [`${type()} ${arch()}`, cores.length ? `${model ? `${model}, ` : ""}${cores.length} logical CPUs` : "", `${Math.round(totalmem() / 2 ** 30)} GB of memory`];
+  return `This machine, as agentduo reads it: ${parts.filter(Boolean).join("; ")} (agentduo does not read its GPU).`;
+}
+var contractContested = (e) => e.step === "done" && !e.frozen && e.verdict === null && (e.contested ?? (e.ended ?? "").startsWith(CONTESTED));
 var SCORE_MS = 10 * 6e4;
 var ENDED = /* @__PURE__ */ new Set(["done", "failed", "lost", "timed_out", "skipped"]);
 var posix8 = (p) => p.replace(/\\/g, "/");
 var latestSetup = (s) => s.runSetups.at(-1) ?? null;
 var approvedSetup = (s) => s.runSetups.find((u) => u.version === s.approvedRunSetup) ?? null;
+var handoverOf = (u) => u?.handover ?? "each";
+var handoverKey = (ids) => `handover:${ids}`;
+var placeOf = (u, b) => b.kind === "eval" ? "local" : u?.ideas.find((x) => x.idea === b.idea)?.[b.kind === "pilot" ? "pilot" : "full"] ?? "local";
+var andList = (xs) => xs.length < 2 ? xs.join("") : `${xs.slice(0, -1).join(", ")} and ${xs.at(-1)}`;
+var BEFORE = {
+  pilot: /* @__PURE__ */ new Set(["contract", "check", "eval", "code"]),
+  full: /* @__PURE__ */ new Set(["contract", "check", "eval", "code", "pilot_review", "full"])
+};
+function handoverGroup(s, b, held) {
+  const u = approvedSetup(s);
+  if (b.kind === "eval" || handoverOf(u) !== "together" || placeOf(u, b) !== "elsewhere") return [b];
+  const kind = b.kind;
+  const group = [];
+  for (const e of s.experiments) {
+    if (!BEFORE[kind].has(e.step) || placeOf(u, { idea: e.idea, kind }) !== "elsewhere") continue;
+    const current = e.batch ? s.batches.find((x) => x.id === e.batch) : void 0;
+    if (current?.kind === kind && current.decision !== null) continue;
+    if (!current || current.kind !== kind || held(current)) return null;
+    group.push(current);
+  }
+  return group.includes(b) ? group : [b];
+}
 function batchSettled(s, id) {
   const runs = s.runs.filter((r) => r.batch === id);
   return runs.length > 0 && runs.every((r) => ENDED.has(r.state) && (r.state !== "done" || r.kind === "eval" || r.metrics !== null || r.scoreError !== null));
@@ -31166,12 +31375,18 @@ var Experiments = class {
     if (missing.length) problems.push(`action.run_setup.ideas must give every experiment's idea: ${missing.join(", ")} is missing`);
     if (extra.length) problems.push(`action.run_setup.ideas names ${extra.join(", ")}, which is not an experiment of this run (${ideas2.join(", ")})`);
     if (new Set(named).size !== named.length) problems.push("action.run_setup.ideas names an idea twice");
-    if (!Number.isInteger(u.max_run_minutes) || u.max_run_minutes < 1) problems.push("action.run_setup.max_run_minutes must be a whole number of minutes, 1 or more");
+    if (u.max_run_minutes !== null && (!Number.isInteger(u.max_run_minutes) || u.max_run_minutes < 1)) {
+      problems.push("action.run_setup.max_run_minutes must be a whole number of minutes, 1 or more, or null when the user sets no limit");
+    }
     if (u.max_compute_hours !== null && !(u.max_compute_hours > 0)) problems.push("action.run_setup.max_compute_hours must be positive, or null");
     if (u.elsewhere.kind === "none" && u.ideas.some((x) => x.pilot === "elsewhere" || x.full === "elsewhere")) {
       problems.push("action.run_setup.elsewhere.kind is none, but an idea runs elsewhere: name where (colab, server, cluster), or run it on this machine");
     }
-    if (!u.local.hardware.trim() || !u.local.environment.trim()) problems.push("action.run_setup.local needs this machine's hardware and the environment to run in");
+    const here = u.ideas.filter((x) => x.pilot === "local" || x.full === "local").map((x) => x.idea);
+    if (here.length && !u.local.hardware?.trim()) {
+      problems.push(`action.run_setup.local.hardware is empty, but ${here.join(", ")} runs on this machine: give its hardware, as the user said or agentduo read it`);
+    }
+    if (!u.local.environment.trim()) problems.push("action.run_setup.local.environment is empty: say the environment to run in");
     if (!u.data.trim()) problems.push("action.run_setup.data is empty: say where the data comes from and where it goes");
     return problems;
   }
@@ -31182,7 +31397,7 @@ var Experiments = class {
       id: "decision",
       header: "Run setup",
       multiSelect: false,
-      question: `Approve run setup v${u.version}? ${where}. Each run here stops after ${u.max_run_minutes} min; ${u.max_compute_hours ?? this.h.cfg.research.limits.max_compute_hours} h of runs here in all. Every batch is still shown to you, command by command, before anything runs.`,
+      question: `Approve run setup v${u.version}? ${where}. ` + (runsHere(u) ? `Each run here ${stopsText(u)}; ${u.max_compute_hours ?? this.h.cfg.research.limits.max_compute_hours} h of runs here in all. ` : "No experiment runs here: only the evaluator checks and the scoring. ") + (u.ideas.some((x) => x.pilot === "elsewhere" || x.full === "elsewhere") ? handoverOf(u) === "together" ? `Batches run ${awayText(u)} are handed over together: every experiment's pilots at once, then every full batch, each time with one runbook of every command. ` : `Batches run ${awayText(u)} are handed over each on its own, as soon as it is ready. ` : "") + "Every batch is still shown to you, command by command, before anything runs.",
       options: [{ id: APPROVE2, label: "Approve", description: "The PI writes the contracts" }, { id: CHANGE2, label: "Ask for changes", description: "Tell the advisor what to change, in your own words" }]
     };
   }
@@ -31204,15 +31419,29 @@ var Experiments = class {
       }
     }
     if (!s.waiting) {
-      const pending = s.batches.find((b) => b.decision === null);
-      if (pending) {
-        this.h.ask("batch", this.batchQuestion(pending), pending.id);
+      if (this.contestedToAsk().length) {
+        this.askContracts();
         return true;
       }
-      const away = s.batches.find((b) => b.decision === "elsewhere" && s.runs.some((r) => r.batch === b.id && r.state === "waiting"));
-      if (away) {
-        this.h.ask("upload", this.uploadQuestion(away), away.id);
+      const held = (b) => b.heldUntil !== void 0 && (advisorBusy || s.advisorSeen < b.heldUntil);
+      for (const b of s.batches) {
+        if (b.decision !== null || held(b)) continue;
+        const group = handoverGroup(s, b, held);
+        if (!group) continue;
+        this.h.ask("batch", this.batchQuestion(group), group.map((x) => x.id).join(","));
         return true;
+      }
+      const away = s.batches.find((b) => b.decision === "elsewhere" && !held(b) && this.runsOf(b).some((r) => r.state === "waiting"));
+      if (away) {
+        const group = this.handedWith(away);
+        if (!away.handover) {
+          for (const x of group) x.handover = group.map((y) => y.id).join(",");
+          this.writeRunbook(group);
+        }
+        if (s.told.includes(handoverKey(away.handover))) {
+          this.h.ask("upload", this.uploadQuestion(group), group.map((x) => x.id).join(","));
+          return true;
+        }
       }
     }
     if (this.startQueued()) return true;
@@ -31222,14 +31451,14 @@ var Experiments = class {
   /** Every experiment ended, and nothing of phase 2 runs: the phase's record, its numbers and its last answer. */
   finish() {
     const s = this.s;
-    if (s.answered.includes(2) || !s.experiments.length || s.experiments.some((e) => e.step !== "done")) return false;
+    if (s.answered.includes(2) || !s.experiments.length || s.experiments.some((e) => e.step !== "done") || this.contestedToAsk().length) return false;
+    if (s.waiting?.kind === "contracts") return false;
     if (s.runs.some((r) => r.state === "running" || r.state === "queued" || r.state === "waiting")) return false;
     const doc = experimentsDoc(s);
     this.h.writeDossierFile("EXPERIMENTS.md", doc);
     this.h.bus.emit({ type: "research.document", runId: s.id, kind: "experiments", title: "Experiments", text: doc });
     s.answered.push(2);
     this.h.refreshReport();
-    this.h.say(experimentsAnswer(s));
     this.progress();
     return true;
   }
@@ -31388,44 +31617,198 @@ var Experiments = class {
   runsOf(b) {
     return this.s.runs.filter((r) => r.batch === b.id);
   }
-  batchQuestion(b) {
-    const runs = this.runsOf(b);
+  /** How batches are named in your words and the questions: "B2, I1's pilot batch", or "B8 and B9, the pilot batches of I1 and I3". */
+  aboutText(bs) {
+    const b = bs[0];
+    if (bs.length === 1) return b.kind === "eval" ? `${b.id}, the check of ${b.idea}'s evaluator` : `${b.id}, ${b.idea}'s ${b.kind} batch`;
+    return `${andList(bs.map((x) => x.id))}, the ${b.kind} batches of ${andList(bs.map((x) => x.idea))}`;
+  }
+  batchQuestion(bs) {
+    const b = bs[0];
+    const runs = bs.flatMap((x) => this.runsOf(x));
     const u = approvedSetup(this.s);
-    const local = { id: "local", label: "Run on this machine", description: `At most ${this.h.cfg.research.limits.max_parallel_runs} at once; each stops after ${u?.max_run_minutes ?? "its"} min` };
-    const skip = { id: SKIP, label: b.kind === "eval" ? "Skip it" : "Skip this batch", description: "The experiment ends here, without it" };
+    const several = bs.length > 1;
+    const local = { id: "local", label: "Run on this machine", description: `At most ${this.h.cfg.research.limits.max_parallel_runs} at once; each ${stopsText(u)}` };
+    const skip = several ? { id: SKIP, label: "Skip these batches", description: "These experiments end here, without them" } : { id: SKIP, label: b.kind === "eval" ? "Skip it" : "Skip this batch", description: "The experiment ends here, without it" };
     if (b.kind === "eval") {
       return {
         id: "decision",
         header: "Evaluator check",
         multiSelect: false,
-        question: `Run ${b.id}, the check of ${b.idea}'s evaluator (contract v${this.exp(b.idea).contracts.length}), on this machine? It runs the PI's evaluator on its own sample and wrong outputs before any experiment runs:
-${batchLines(runs)}`,
-        options: [local, skip]
+        question: `Run ${b.id}, the check of ${b.idea}'s evaluator (contract v${this.exp(b.idea).contracts.length}), on this machine? Only the PI's evaluator runs, on the PI's own sample output and on its wrong one; no experiment runs:
+${batchLines(runs)}
+Your own words alone go to the advisor, who answers them; this is asked again after.`,
+        options: [local, { id: BACK, label: "Send it back to the PI", description: "The PI writes a new version of the contract; your words say what to change" }, skip]
       };
     }
-    const elsewhere = { id: "elsewhere", label: "I'll run them elsewhere", description: "You bring back each run's outputs; agentduo scores them here with the frozen evaluator" };
-    const first = u?.ideas.find((x) => x.idea === b.idea)?.[b.kind === "pilot" ? "pilot" : "full"] ?? "local";
+    const away = awayText(u);
+    const elsewhere = { id: "elsewhere", label: `I'll run them ${away}`, description: "You run each command there and bring back its outputs; agentduo scores them here with the frozen evaluator" };
+    const authors = [...new Set(bs.map((x) => x.by))];
+    const back = several ? { id: BACK, label: "Send them back", description: `${andList(authors)} propose${authors.length === 1 ? "s" : ""} them again; your words say what to change` } : { id: BACK, label: `Send it back to ${b.by}`, description: `${b.by} proposes the batch again; your words say what to change` };
+    const where = placeOf(u, b);
+    const places = where === "local" ? [local, ...!u || u.elsewhere.kind !== "none" ? [elsewhere] : []] : [elsewhere, ...!u || runsHere(u) ? [local] : []];
+    const tail2 = "\nYour own words alone go to the advisor, who answers them; this is asked again after.";
+    if (several) {
+      return {
+        id: "decision",
+        header: `${b.kind === "pilot" ? "Pilot" : "Full"} batches`,
+        multiSelect: false,
+        question: `Approve ${this.aboutText(bs)}, together (${runs.length} runs)? The approved run setup hands them over together, ${away}: agentduo writes RUNBOOK.md and run_all.sh with every command into the experiments folder, then asks once for all their outputs. Only these commands run:
+` + bs.map((x) => `${x.id}, ${x.idea}'s ${x.kind} batch (by ${x.by}), each in ${posix8(this.runsOf(x)[0]?.cwd ?? "")}:
+${batchLines(this.runsOf(x))}`).join("\n") + tail2,
+        options: [...places, back, skip]
+      };
+    }
     return {
       id: "decision",
       header: `Batch ${b.id}`,
       multiSelect: false,
-      question: `Run ${b.id}, ${b.idea}'s ${b.kind} batch (${runs.length} run${runs.length === 1 ? "" : "s"}, by ${b.by})? Only these commands run, each in ${posix8(runs[0]?.cwd ?? "")}:
-${batchLines(runs)}
-Your own words instead send it back to ${b.by} with them.`,
-      options: [...first === "local" ? [local, elsewhere] : [elsewhere, local], skip]
+      question: `Approve ${b.id}, ${b.idea}'s ${b.kind} batch (${runs.length} run${runs.length === 1 ? "" : "s"}, by ${b.by})? The approved run setup runs ${b.idea}'s ${b.kind === "pilot" ? "pilot" : "full batch"} ${where === "local" ? "on this machine" : away}. Only these commands run, each in ${posix8(runs[0]?.cwd ?? "")}:
+${batchLines(runs)}${tail2}`,
+      options: [...places, back, skip]
     };
   }
-  uploadQuestion(b) {
-    const runs = this.runsOf(b).filter((r) => r.state === "waiting");
+  /** Batches handed over whose runbook the advisor has not told you about yet, while they wait for their outputs: their ids (`Batch.handover`). */
+  untold() {
+    const s = this.s;
+    for (const b of s.batches) {
+      if (b.decision !== "elsewhere" || !b.handover || s.told.includes(handoverKey(b.handover))) continue;
+      if (this.handedWith(b).some((x) => this.runsOf(x).some((r) => r.state === "waiting"))) return b.handover;
+    }
+    return null;
+  }
+  /** What the advisor is told of a hand-over: the batches, each run and what it is for, and what the results serve. */
+  handoverSection(ids) {
+    const s = this.s;
+    const bs = s.batches.filter((b) => b.handover === ids);
+    if (!bs.length) return "";
+    const u = approvedSetup(s);
+    const kinds = new Set(bs.map((b) => b.kind));
+    const ideas2 = [...new Set(bs.map((b) => b.idea))];
+    const serves = [
+      kinds.has("pilot") ? "A pilot batch is a small first batch: it shows that the code runs and that the frozen evaluator scores its outputs. A critic reviews its outputs and logs, and the engineer then writes the full batch (or fixes the code first). Its numbers decide nothing, unless the full batch never runs (then the verdict is on the pilot)." : "",
+      kinds.has("full") ? "A full batch is the one the verdict comes from: agentduo scores each run with the frozen evaluator, aggregates the seeds, and computes each experiment's verdict by its contract's rule (supported, refuted or inconclusive). The verdicts then decide what a paper can report." : ""
+    ].filter(Boolean).join(" ");
+    return [
+      "## The hand-over",
+      `agentduo handed over ${this.aboutText(bs)}, to run ${awayText(u)}, and wrote RUNBOOK.md (the steps, and every run with what it is for) and run_all.sh (every command, in order) in ${posix8(this.abs(this.experimentsDir()))}. Once the user brings the outputs back, agentduo scores them here.`,
+      ...bs.map((b) => `${b.id}, ${b.idea}'s ${b.kind} batch (by ${b.by}):
+${batchLines(this.runsOf(b))}`),
+      `What the results are for: ${serves}`,
+      "The experiments:",
+      ...ideas2.map((idea) => {
+        const e = this.exp(idea);
+        const c = this.frozenContract(e);
+        const i = s.ideas.find((x) => x.id === idea);
+        return `- ${idea}${i ? ` \xB7 ${i.title}: ${i.hypothesis}` : ""}${c ? `
+  Metrics: ${c.metrics.map((m) => `${m.key} (${m.better} is better)`).join(", ")}` : ""}`;
+      })
+    ].join("\n\n");
+  }
+  /** What agentduo adds below the advisor's words about a hand-over: the runbook and the script, as links. */
+  handoverFacts() {
+    const dir = posix8(this.experimentsDir());
+    return `The runbook: [RUNBOOK.md](${dir}/RUNBOOK.md), and the script that runs every command: [run_all.sh](${dir}/run_all.sh).`;
+  }
+  /** The folder every experiment's code/ and runs/ are in (the runbook's), relative to the workspace. */
+  experimentsDir() {
+    return join28(this.dossier(), "experiments");
+  }
+  /** The batches handed over with `b` that still wait for their outputs (b first). */
+  handedWith(b) {
+    const ids = (b.handover ?? b.id).split(",");
+    const waiting = (x) => x.decision === "elsewhere" && this.runsOf(x).some((r) => r.state === "waiting");
+    return [b, ...this.s.batches.filter((x) => x !== b && ids.includes(x.id) && waiting(x))];
+  }
+  uploadQuestion(bs) {
+    const runs = bs.flatMap((x) => this.runsOf(x)).filter((r) => r.state === "waiting");
+    const here = (rel) => posix8(this.abs(rel));
+    const ids = andList(bs.map((x) => x.id));
+    const header4 = `Outputs of ${ids}`;
     return {
       id: "decision",
-      header: `Outputs of ${b.id}`,
+      header: header4.length <= 40 ? header4 : `Outputs of ${bs.length} batches`,
       multiSelect: false,
-      question: `Bring back the outputs of ${b.id} (${b.idea}'s ${b.kind} batch). Run each command where you run them, then put each run's outputs into its folder and its log into log.txt beside it:
-${runs.map((r) => `- ${r.id}: \`${r.command}\` \u2192 ${posix8(r.dir)}/outputs/ (log: ${posix8(r.dir)}/log.txt)`).join("\n")}
-agentduo then scores them here, on this machine, with the frozen evaluator.`,
-      options: [{ id: DONE2, label: "Done: the outputs are in place", description: "agentduo scores them" }, { id: SKIP, label: "Skip this batch", description: "The experiment ends here, without it" }]
+      question: `${bs.some((x) => x.nothingBack) ? "Nothing came back yet: every run's outputs folder below is empty. " : ""}Bring back the outputs of ${this.aboutText(bs)}, run ${awayText(approvedSetup(this.s))}. RUNBOOK.md in ${here(this.experimentsDir())} says how: copy that folder there (every experiment's code/ and runs/), run \`bash run_all.sh\` in the copy (each command runs in its experiment's code/ folder as it is, and writes into its run's folder of the copy), then put each run's outputs back into its folder here, and what it printed into log.txt beside it:
+` + runs.map((r) => `- ${r.id} ${r.idea} ${r.name}: \u2192 ${here(r.dir)}/outputs/ (log: ${here(r.dir)}/log.txt)`).join("\n") + "\nThen choose Done: agentduo scores them here with the frozen evaluator. Your own words alone go to the advisor, who answers them; this is asked again after.",
+      options: [
+        { id: DONE2, label: "Done: the outputs are in place", description: "agentduo scores them" },
+        { id: SKIP, label: bs.length > 1 ? "Skip these batches" : "Skip this batch", description: bs.length > 1 ? "These experiments end here, without them" : "The experiment ends here, without it" }
+      ]
     };
+  }
+  /**
+   * RUNBOOK.md and run_all.sh in the experiments folder, for batches you will run elsewhere: every command in order, in
+   * its experiment's code/, what it prints into log.txt beside its outputs. agentduo's words; the commands as approved.
+   */
+  writeRunbook(bs) {
+    if (!this.s.written) return;
+    const root2 = this.abs(this.experimentsDir());
+    const rel = (p) => posix8(relative8(root2, this.abs(p))) || ".";
+    const runs = bs.flatMap((x) => this.runsOf(x));
+    const u = approvedSetup(this.s);
+    const when2 = nowIso3().slice(0, 16).replace("T", " ");
+    const sh = [
+      "#!/usr/bin/env bash",
+      `# agentduo: ${this.aboutText(bs)}, handed over ${when2} UTC. Run it in your copy of this folder: bash run_all.sh`,
+      "# Each command runs in its experiment's code/ folder, as approved; what it prints goes into log.txt beside its outputs.",
+      'here="$(cd "$(dirname "$0")" && pwd)"',
+      "failed=0",
+      ...runs.map((r) => [
+        `echo "== ${r.id} ${r.idea} ${r.name}"`,
+        `mkdir -p "$here/${rel(r.dir)}/outputs"`,
+        `(cd "$here/${rel(r.cwd)}" && ${r.command}) > "$here/${rel(r.dir)}/log.txt" 2>&1 || { echo "${r.id} failed: see ${rel(r.dir)}/log.txt"; failed=1; }`
+      ].join("\n")),
+      'exit "$failed"',
+      ""
+    ].join("\n");
+    const md = [
+      `# Runbook: ${andList(bs.map((x) => x.id))}`,
+      "",
+      `${this.aboutText(bs)}, handed over ${when2} UTC to run ${awayText(u)}${u?.elsewhere.how ? ` (${u.elsewhere.how})` : ""}.`,
+      "",
+      `1. Copy this folder, \`${posix8(root2)}\`, ${awayText(u)}: every experiment's code/ and runs/ are in it.`,
+      "2. There, in the copy: `bash run_all.sh`. It runs every command below in order, each in its experiment's code/ folder, and writes what it prints into log.txt beside the run's outputs.",
+      `3. Copy each run's folder back here (its outputs/ and log.txt), into the same place under \`${posix8(root2)}\`.`,
+      "4. Answer Done in agentduo: it scores them here with each experiment's frozen evaluator.",
+      "",
+      "## Runs",
+      "",
+      ...runs.map((r) => `- ${r.id} \xB7 ${r.idea} ${r.name}${r.subset ? " (subset)" : ""}${r.minutes ? `, about ${r.minutes} min` : ""}: ${r.purpose.replace(/\s*\n\s*/g, " ").trim()}
+  in ${rel(r.cwd)}: \`${r.command}\`
+  outputs: ${rel(r.dir)}/outputs/`),
+      ""
+    ].join("\n");
+    this.h.writeDossierFile("experiments/RUNBOOK.md", md);
+    this.h.writeDossierFile("experiments/run_all.sh", sh);
+  }
+  /** A batch goes back to its author with what to change: the engineer's next batch, or the PI's next contract. */
+  sendBack(b, words2, by) {
+    const s = this.s;
+    const e = this.exp(b.idea);
+    b.decision = SKIP;
+    b.decidedAt = nowIso3();
+    this.skipRuns(this.runsOf(b));
+    s.decisions.push({ kind: "batch", at: nowIso3(), text: `${b.id} (${b.idea}, ${b.kind}): sent back${by}${words2 ? `: ${words2}` : ""}` });
+    e.batch = null;
+    if (b.kind === "eval") {
+      e.evalFailure = `The user sent the check back${words2 ? `: ${words2}` : ", without saying why"}`;
+      this.contractRound(e, "the evaluator check was sent back");
+    } else e.asked = words2;
+  }
+  /** What is wrong with the advisor's sending back of a batch (action send_back). */
+  sendBackProblems(a) {
+    const b = this.s.batches.find((x) => x.id === a.batch.trim());
+    const waiting = this.s.batches.filter((x) => x.decision === null).map((x) => x.id);
+    if (!b || b.decision !== null) return [`action.send_back.batch '${a.batch}' is not a batch waiting for the user's decision (${waiting.join(", ") || "none waits"})`];
+    return a.change.trim() ? [] : ["action.send_back.change is empty: say what the user asked to change"];
+  }
+  /** The advisor sent a waiting batch back at your words (action send_back). */
+  advisorSendsBack(a) {
+    const b = this.s.batches.find((x) => x.id === a.batch.trim());
+    if (!b || b.decision !== null) return;
+    this.sendBack(b, a.change.trim(), " by the advisor, at your words");
+    this.progress();
   }
   /** Your decision on a run setup, a batch or a batch's outputs. */
   decide(kind, subject, a) {
@@ -31435,9 +31818,12 @@ agentduo then scores them here, on this machine, with the frozen evaluator.`,
     if (kind === "run_setup") {
       const u = latestSetup(s);
       if (picked === APPROVE2) {
+        const before = approvedSetup(s);
         s.approvedRunSetup = u.version;
         if (u.max_compute_hours !== null) s.compute.limitHours = Math.max(u.max_compute_hours, s.compute.limitHours ?? 0);
-        s.decisions.push({ kind: "run_setup", at: nowIso3(), text: `approved run setup v${u.version}` });
+        s.decisions.push({ kind: "run_setup", at: nowIso3(), text: `approved run setup v${u.version}${words2 ? `: ${words2}` : ""}` });
+        if (words2) this.h.userWords(`(approving run setup v${u.version}) ${words2}`);
+        if (before) this.reopen(before, u);
         this.progress();
       } else {
         u.declined = true;
@@ -31445,34 +31831,41 @@ agentduo then scores them here, on this machine, with the frozen evaluator.`,
       }
       return;
     }
-    const b = s.batches.find((x) => x.id === subject);
-    if (!b) return;
-    const e = this.exp(b.idea);
-    const runs = this.runsOf(b);
+    const bs = (subject ?? "").split(",").map((id) => s.batches.find((x) => x.id === id)).filter((x) => !!x);
+    if (!bs.length) return;
+    const about = this.aboutText(bs);
     if (kind === "batch") {
-      b.decidedAt = nowIso3();
+      const open = bs.filter((x) => x.decision === null);
+      if (!open.length) return;
+      if (picked === null && words2) {
+        this.h.userWords(`(about ${about}) ${words2}`);
+        for (const x of open) x.heldUntil = s.messages.length;
+        return;
+      }
       if (picked === "local" || picked === "elsewhere") {
-        b.decision = picked;
-        for (const r of runs) {
-          r.where = picked;
-          r.state = picked === "local" ? "queued" : "waiting";
-          if (picked === "elsewhere") mkdirSync14(this.abs(join28(r.dir, "outputs")), { recursive: true });
-          this.runChanged(r);
-        }
-        s.decisions.push({ kind: "batch", at: nowIso3(), text: `${b.id} (${b.idea}, ${b.kind}): run ${picked === "local" ? "on this machine" : "elsewhere"}` });
-      } else {
-        b.decision = SKIP;
-        this.skipRuns(runs);
-        if (words2 && picked === null) {
-          s.decisions.push({ kind: "batch", at: nowIso3(), text: `${b.id} (${b.idea}, ${b.kind}): sent back: ${words2}` });
-          e.batch = null;
-          e.asked = words2;
-          if (b.kind === "eval") {
-            e.evalFailure = `The user did not run the check and said: ${words2}`;
-            this.contractRound(e, "the evaluator check was sent back");
+        for (const b of open) {
+          b.decision = picked;
+          b.decidedAt = nowIso3();
+          if (picked === "elsewhere") b.handover = open.map((x) => x.id).join(",");
+          for (const r of this.runsOf(b)) {
+            r.where = picked;
+            r.state = picked === "local" ? "queued" : "waiting";
+            if (picked === "elsewhere") mkdirSync14(this.abs(join28(r.dir, "outputs")), { recursive: true });
+            this.runChanged(r);
           }
-        } else {
+          s.decisions.push({ kind: "batch", at: nowIso3(), text: `${b.id} (${b.idea}, ${b.kind}): run ${picked === "local" ? "on this machine" : "elsewhere"}${words2 ? `: ${words2}` : ""}` });
+        }
+        if (picked === "elsewhere") this.writeRunbook(open);
+        if (words2) this.h.userWords(`(about ${about}, run ${picked === "local" ? "on this machine" : "elsewhere"}) ${words2}`);
+      } else if (picked === BACK) {
+        for (const b of open) this.sendBack(b, words2, "");
+      } else {
+        for (const b of open) {
+          b.decision = SKIP;
+          b.decidedAt = nowIso3();
+          this.skipRuns(this.runsOf(b));
           s.decisions.push({ kind: "batch", at: nowIso3(), text: `${b.id} (${b.idea}, ${b.kind}): skipped` });
+          const e = this.exp(b.idea);
           this.end(e, `you skipped ${b.id}`, b.kind === "full" ? this.pilotVerdict(e) : null);
         }
       }
@@ -31480,28 +31873,76 @@ agentduo then scores them here, on this machine, with the frozen evaluator.`,
       return;
     }
     if (kind === "upload") {
-      if (picked === SKIP) {
-        this.skipRuns(runs.filter((r) => r.state === "waiting"));
-        s.decisions.push({ kind: "batch", at: nowIso3(), text: `${b.id} (${b.idea}, ${b.kind}): skipped before its outputs came back` });
-        this.end(e, `you skipped ${b.id}`, b.kind === "full" ? this.pilotVerdict(e) : null);
+      if (picked === null && words2) {
+        this.h.userWords(`(about the outputs of ${about}) ${words2}`);
+        for (const x of bs) x.heldUntil = s.messages.length;
         return;
       }
-      for (const r of runs.filter((x) => x.state === "waiting")) {
-        const out = this.abs(join28(r.dir, "outputs"));
-        const has = existsSync24(out) && readdirSync10(out).length > 0;
-        r.endedAt = nowIso3();
-        if (has) {
-          r.state = "done";
-          r.outputsDigest = treeDigest(out);
-        } else {
-          r.state = "failed";
-          r.error = `no outputs were brought back into ${posix8(r.dir)}/outputs`;
-        }
-        this.runChanged(r);
+      if (words2) this.h.userWords(`(about the outputs of ${about}) ${words2}`);
+      const waiting = bs.flatMap((x) => this.runsOf(x)).filter((r) => r.state === "waiting");
+      if (!waiting.length) return;
+      if (picked !== SKIP && !waiting.some((r) => this.broughtBack(r))) {
+        for (const x of bs) x.nothingBack = true;
+        return;
       }
-      s.decisions.push({ kind: "batch", at: nowIso3(), text: `${b.id} (${b.idea}, ${b.kind}): outputs brought back` });
+      for (const b of bs) {
+        delete b.nothingBack;
+        const runs = this.runsOf(b).filter((r) => r.state === "waiting");
+        if (!runs.length) continue;
+        const e = this.exp(b.idea);
+        if (picked === SKIP) {
+          this.skipRuns(runs);
+          s.decisions.push({ kind: "batch", at: nowIso3(), text: `${b.id} (${b.idea}, ${b.kind}): skipped before its outputs came back` });
+          this.end(e, `you skipped ${b.id}`, b.kind === "full" ? this.pilotVerdict(e) : null);
+          continue;
+        }
+        for (const r of runs) {
+          const out = this.abs(join28(r.dir, "outputs"));
+          r.endedAt = nowIso3();
+          if (this.broughtBack(r)) {
+            r.state = "done";
+            r.outputsDigest = treeDigest(out);
+          } else {
+            r.state = "failed";
+            r.error = `no outputs were brought back into ${posix8(r.dir)}/outputs`;
+          }
+          this.runChanged(r);
+        }
+        s.decisions.push({ kind: "batch", at: nowIso3(), text: `${b.id} (${b.idea}, ${b.kind}): outputs brought back` });
+      }
       this.progress();
     }
+  }
+  /**
+   * A new run setup approved over another: the batches it changes (where they run, or how they are handed over) that
+   * have not run yet (queued here, or handed over with nothing brought back) are asked about again under it.
+   */
+  reopen(before, now2) {
+    const s = this.s;
+    for (const b of s.batches) {
+      if (b.kind === "eval" || b.decision === null || b.decision === SKIP) continue;
+      const runs = this.runsOf(b);
+      const unrun = runs.every((r) => r.state === "queued" || r.state === "waiting" && !this.broughtBack(r));
+      const changed = placeOf(before, b) !== placeOf(now2, b) || b.decision === "elsewhere" && handoverOf(before) !== handoverOf(now2);
+      if (!runs.length || !unrun || !changed) continue;
+      b.decision = null;
+      b.decidedAt = null;
+      if (b.handover) s.told = s.told.filter((x) => x !== handoverKey(b.handover));
+      delete b.handover;
+      delete b.nothingBack;
+      delete b.heldUntil;
+      for (const r of runs) {
+        r.state = "proposed";
+        r.where = null;
+        this.runChanged(r);
+      }
+      s.decisions.push({ kind: "batch", at: nowIso3(), text: `${b.id} (${b.idea}, ${b.kind}): asked again under run setup v${now2.version}` });
+    }
+  }
+  /** A run elsewhere whose outputs folder holds something. */
+  broughtBack(r) {
+    const out = this.abs(join28(r.dir, "outputs"));
+    return existsSync24(out) && readdirSync10(out).length > 0;
   }
   skipRuns(runs) {
     for (const r of runs) {
@@ -31528,12 +31969,110 @@ agentduo then scores them here, on this machine, with the frozen evaluator.`,
     e.batch = null;
     this.progress();
   }
-  /** A contract that must be written again (a revise, a failed evaluator check), unless it was the last round. */
+  /**
+   * A contract that must be written again (a revise, a failed evaluator check), unless it was the last round, or (until
+   * agreed) its versions stopped improving: each version's problems are the blocking issues of the critic's revise, or
+   * one for a version the critic passed whose evaluator check failed.
+   */
   contractRound(e, why) {
     e.batch = null;
-    if (e.contracts.length >= this.h.cfg.research.limits.max_contract_rounds) {
-      this.end(e, `the contract stayed contested after ${e.contracts.length} version(s) (${why})`, null);
+    const blocking = this.h.cfg.quality_gates.blocking_severities;
+    const counts = e.contracts.map((_, i) => {
+      const check = e.checks.find((c) => c.version === i + 1 && c.verdict === "revise");
+      return check ? check.issues.filter((x) => blocking.includes(x.severity)).length : 1;
+    });
+    const limit = this.contractLimit(e);
+    if (outOfRounds(limit, e.contracts.length, counts)) {
+      const stall = limit === UNTIL_AGREED ? ": two versions in a row left no fewer problems" : "";
+      e.contested = true;
+      this.end(e, `${CONTESTED} after ${e.contracts.length} version(s) (${why}${stall})`, null);
     } else e.step = "contract";
+  }
+  /** The contract versions an experiment may have: what you allowed when you sent it back, else the run's limit. */
+  contractLimit(e) {
+    return e.allowed ?? this.h.cfg.research.limits.max_contract_rounds;
+  }
+  // ------------------------------------------------------------------ the contracts the checks did not pass
+  /** The experiments whose contract stayed contested and you were not asked about at its latest version. */
+  contestedToAsk() {
+    return this.s.experiments.filter((e) => contractContested(e) && e.roundsAsked !== e.contracts.length);
+  }
+  /** Contested contracts whose dossier is in your folder, before any gate let the run go on to the paper: /research continue revises them. */
+  revisable() {
+    const s = this.s;
+    return s.stage === 2 && s.experiments.some(contractContested) && !!s.written && existsSync24(this.abs(s.written.dir)) && !s.gates.some((g) => g.from === 2 && g.go);
+  }
+  /** /research continue: the contested contracts are asked about again, and the phase's end waits for them. */
+  reopenContested() {
+    const s = this.s;
+    for (const e of s.experiments) if (contractContested(e)) delete e.roundsAsked;
+    s.answered = s.answered.filter((n) => n !== 2);
+    s.told = s.told.filter((x) => x !== "phase 2");
+  }
+  /**
+   * Asks what becomes of the contested contracts: one more version, versions until the critic agrees (`research/rounds.ts`
+   * ends them once they stop improving), or left as they are (no verdict); with several, which of them. The experiments
+   * asked about are the request's subject.
+   */
+  askContracts() {
+    const s = this.s;
+    const due = this.contestedToAsk().slice(0, MAX_OPTIONS);
+    const blocking = this.h.cfg.quality_gates.blocking_severities;
+    const title = (id) => s.ideas.find((i) => i.id === id)?.title ?? "";
+    const state = (e) => {
+      const check = e.checks.find((c) => c.version === e.contracts.length && c.verdict === "revise");
+      const open = (check?.issues ?? []).filter((x) => blocking.includes(x.severity));
+      return check ? `version ${e.contracts.length}, ${open.length} blocking issue(s) open: ${open.map((x) => `${x.id} ${x.issue}`).join("; ")}` : `version ${e.contracts.length}, its evaluator check failed: ${(e.evalFailure ?? "").replace(/\n/g, " ")}`;
+    };
+    const one = due.length === 1 ? due[0] : null;
+    const names = due.map((e) => e.idea);
+    const named = names.length === 1 ? names[0] : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
+    const rounds = {
+      id: "rounds",
+      header: "Contracts",
+      multiSelect: false,
+      question: (one ? `The checks did not pass the contract of ${one.idea} (${title(one.idea)}) at ${state(one)}.`.slice(0, 700) : `The checks did not pass the contracts of ${named}.`) + ` Revise ${one ? "it" : "them"}? Each new version answers the last check, and the critic and agentduo's run of the evaluator check it again; only a frozen contract runs experiments.`,
+      options: [
+        { id: ONE_MORE, label: "One more version", description: "The PI writes one more version; still not passed, you are asked again" },
+        { id: UNTIL, label: "Until agreed", description: "Versions go on until the checks pass one, or stop once two in a row leave no fewer problems" },
+        { id: LEAVE, label: "Leave contested", description: "The experiment ends without a verdict" }
+      ]
+    };
+    const which = one ? null : {
+      id: "which",
+      header: "Which contracts",
+      multiSelect: true,
+      question: "Which of them should the PI revise?",
+      options: due.map((e) => ({ id: e.idea, label: `${e.idea} \xB7 ${title(e.idea)}`.slice(0, 200), description: state(e).slice(0, 1e3) }))
+    };
+    this.h.ask("contracts", which ? [rounds, which] : rounds, names.join(","));
+  }
+  /** Your answer about the contested contracts: the chosen ones go back to the PI with the versions you allowed, the rest end as they are. */
+  contractsDecided(answers, subject) {
+    const s = this.s;
+    const asked = (subject ?? "").split(",").map((id) => s.experiments.find((e) => e.idea === id && contractContested(e))).filter((e) => !!e);
+    const rounds = answers.find((a) => a.questionId === "rounds");
+    const which = answers.find((a) => a.questionId === "which");
+    const words2 = rounds?.otherText?.trim() || null;
+    const ids = rounds?.optionIds ?? [];
+    const mode = ids.includes(UNTIL) ? "until" : ids.includes(ONE_MORE) || words2 && !ids.includes(LEAVE) ? "one" : "leave";
+    const picked = mode === "leave" ? [] : which ? asked.filter((e) => which.optionIds.includes(e.idea)) : asked;
+    for (const e of asked) e.roundsAsked = e.contracts.length;
+    for (const e of picked) {
+      e.contested = false;
+      e.step = "contract";
+      e.ended = null;
+      e.verdict = null;
+      e.allowed = mode === "until" ? UNTIL_AGREED : e.contracts.length + 1;
+      e.contractNote = words2;
+    }
+    const left = asked.filter((e) => !picked.includes(e)).map((e) => e.idea);
+    const text3 = [
+      picked.length ? `sent the contract of ${picked.map((e) => e.idea).join(", ")} back to the PI ${mode === "until" ? "until the checks agree" : "for one more version"}` : "",
+      left.length ? `left the contract of ${left.join(", ")} contested` : ""
+    ].filter(Boolean).join("; ");
+    s.decisions.push({ kind: "contracts", at: nowIso3(), text: `${text3}${words2 ? `: ${words2}` : ""}` });
+    this.progress();
   }
   /** The step after a batch whose runs all ended and were scored; true when it took one. */
   settle(e) {
@@ -31702,7 +32241,7 @@ agentduo then scores them here, on this machine, with the frozen evaluator.`,
       exp: e,
       dossier: this.dossier(),
       setup: approvedSetup(s),
-      maxRounds: this.h.cfg.research.limits.max_contract_rounds
+      maxRounds: this.contractLimit(e)
     }), {
       unit: idea,
       purpose: "contract",
@@ -31714,6 +32253,7 @@ agentduo then scores them here, on this machine, with the frozen evaluator.`,
     e.contracts.push(structuredClone(out.contract));
     (e.answers ??= [])[n] = out.answers;
     e.evalFailure = null;
+    e.contractNote = null;
     e.step = "check";
     this.h.save();
     this.progress();
@@ -32147,7 +32687,7 @@ ${p.review.issues.map(issueLine2).join("\n")}
 Answer every issue in \`answers\` (issue: its id): what you changed, or why not.` : "",
     p.compileErrors ? `## Your last draft did not compile
 ${p.compileErrors}` : "",
-    "## What to do now\n" + (p.last ? `Revise the paper (version ${p.version} of at most ${p.maxRounds}). agentduo keeps the revision only if the review scores it higher. ` : "Write the paper on the experiments above. ") + `Give a title, an abstract and the sections (each with its kind and its LaTeX body; agentduo writes \\documentclass, the preamble, \\author, \\maketitle and the bibliography around them). The rules agentduo checks before any agent reads it:
+    "## What to do now\n" + (p.last ? `Revise the paper (${versionOf(p.version, p.maxRounds)}). agentduo keeps the revision only if the review scores it higher. ` : "Write the paper on the experiments above. ") + `Give a title, an abstract and the sections (each with its kind and its LaTeX body; agentduo writes \\documentclass, the preamble, \\author, \\maketitle and the bibliography around them). The rules agentduo checks before any agent reads it:
 - Cite only sources of the ledger, by id: \\cite{S12}.
 - Give every number of a run with \\res{<key>} (the keys above); type no decimal number or percentage of your own in the abstract, the results, the discussion or the conclusion.
 - Every sentence of the abstract, the results, the discussion and the conclusion points to its evidence inside the sentence, before its full stop: \\cite{S12}, \\res{\u2026}, or \\ev{R3}, \\ev{C12}, \\ev{code:I1/code/train.py} (a path under experiments/); \\ev prints nothing.
@@ -32256,7 +32796,9 @@ var PaperStage = class {
     const u = latestPaperSetup(s);
     if (a.optionIds[0] === APPROVE3) {
       s.approvedPaperSetup = u.version;
-      s.decisions.push({ kind: "paper_setup", at: nowIso3(), text: `approved paper setup v${u.version}` });
+      const words2 = a.otherText?.trim() || null;
+      s.decisions.push({ kind: "paper_setup", at: nowIso3(), text: `approved paper setup v${u.version}${words2 ? `: ${words2}` : ""}` });
+      if (words2) this.h.userWords(`(approving paper setup v${u.version}) ${words2}`);
       this.progress();
     } else {
       u.declined = true;
@@ -32290,7 +32832,6 @@ var PaperStage = class {
     this.h.bus.emit({ type: "research.document", runId: s.id, kind: "paper", title: p.best ? p.versions[p.best - 1].title : "The paper", text: review });
     s.answered.push(3);
     this.h.refreshReport();
-    this.h.say(paperAnswer(s));
     this.progress();
     return true;
   }
@@ -32485,12 +33026,14 @@ ${res.stderr}`;
     };
     p.reviews.push(review);
     const best = p.best ? p.reviews.find((r) => r.version === p.best) ?? null : null;
+    const limit = this.h.cfg.research.limits.max_paper_rounds;
     if (keepRevision(best, review)) {
       p.best = version;
       p.compiled = existsSync25(join29(draft, "main.pdf"));
       if (!review.issues.some((x) => blocking.includes(x.severity))) this.stop("no issue of a blocking severity is left");
-      else if (version >= this.h.cfg.research.limits.max_paper_rounds) this.stop(`it reached ${version} version(s), the most research.limits.max_paper_rounds allows`);
-      else p.status = "writing";
+      else if (outOfRounds(limit, version, p.reviews.map((r) => r.issues.filter((x) => blocking.includes(x.severity)).length))) {
+        this.stop(limit === UNTIL_AGREED ? `two reviews in a row, up to version ${version}, found no fewer blocking issues` : `it reached ${version} version(s), the most research.limits.max_paper_rounds allows`);
+      } else p.status = "writing";
     } else {
       this.stop(`version ${version} scored ${review.overall}/10 against version ${best.version}'s ${best.overall}/10: kept version ${best.version}`);
     }
@@ -32509,6 +33052,9 @@ var APPROVE4 = "approve";
 var CHANGE4 = "change";
 var STOP = "stop";
 var NONE = "none";
+var ONE_MORE2 = "one_more";
+var UNTIL2 = "until_agreed";
+var LEAVE2 = "leave";
 var FILES_ALONE2 = "Look at the attached file(s).";
 var jobKey2 = (job) => job.kind === "advisor" ? "advisor::" : researchJobKey(job);
 var OWN_JOB = /^(advisor|resolve|watch|score):/;
@@ -32520,6 +33066,10 @@ function waitingText(kind) {
       return "signature on the dossier";
     case "ideas":
       return "choice of ideas";
+    case "plans":
+      return "decision on the plans the critic did not pass";
+    case "contracts":
+      return "decision on the contracts the checks did not pass";
     case "brief":
       return "approval of the brief";
     case "gate":
@@ -32677,6 +33227,18 @@ var ResearchRun = class _ResearchRun {
     if (s.phase !== "DONE") return null;
     if (s.stage === 3) return "its paper is written: the run is done";
     const from = s.stage;
+    if (from === 1 && this.revisable()) {
+      for (const p of s.plans) if (p.status === "contested") delete p.asked;
+      this.setPhase("PLAN");
+      this.save();
+      return null;
+    }
+    if (from === 2 && this.experiments.revisable()) {
+      this.experiments.reopenContested();
+      this.setPhase("EXPERIMENTS");
+      this.save();
+      return null;
+    }
     if (!this.gateable(from)) {
       return from === 1 ? "no plan of it was frozen, or its dossier is no longer in your folder" : "none of its experiments has a verdict, or its dossier is no longer in your folder";
     }
@@ -32772,8 +33334,12 @@ var ResearchRun = class _ResearchRun {
   }
   finish(outcome2) {
     if (outcome2 === "aborted") this.setPhase("ABORTED");
+    const used = this.state.usage.byCli ?? {};
+    const stretch = stretchOf(used, this.state.usageMark);
+    this.state.usageMark = structuredClone(used);
     this.save();
     this.o.bus.emit({ type: "research.finished", runId: this.id, phase: this.state.phase, outcome: outcome2, summary: this.state.summary, dossier: this.state.written?.dir ?? null });
+    if (this.o.cfg.display?.usage_summary && hasUsage(stretch.usage)) this.o.bus.emit({ type: "usage.summary", of: "research", id: this.id, ...stretch });
     this.loop.reset();
     return outcome2;
   }
@@ -32844,6 +33410,8 @@ var ResearchRun = class _ResearchRun {
     if (s.phase === "GAPS") return this.advanceGaps();
     if (s.phase === "IDEAS") return this.advanceIdeas();
     if (s.phase === "PLAN" && s.plans.length && s.plans.every((x) => x.status !== "drafting") && !this.loop.running.size) {
+      if (this.contestedToAsk().length) return s.waiting ? false : this.askPlans();
+      if (s.written) return this.revisedSigned();
       this.refreshDossier();
       this.setPhase("DOSSIER");
       this.save();
@@ -32864,10 +33432,14 @@ var ResearchRun = class _ResearchRun {
         this.save();
         return true;
       }
-      return s.answered.includes(2) && !s.waiting ? this.gateOrDone(2) : false;
+      return s.answered.includes(2) && s.told.includes("phase 2") && !s.waiting ? this.gateOrDone(2) : false;
     }
     if (this.paper.advance(advisorBusy)) return true;
     if (!this.loop.running.size && this.paper.finish()) {
+      this.save();
+      return true;
+    }
+    if (s.answered.includes(3) && s.told.includes("phase 3")) {
       this.setPhase("DONE");
       this.save();
       return true;
@@ -32936,6 +33508,107 @@ var ResearchRun = class _ResearchRun {
       this.paper.start(ideas2);
       this.setPhase("PAPER");
     }
+  }
+  // ------------------------------------------------------------------ the plans the critic did not pass
+  /** Contested plans of a signed run whose dossier is still in your folder, before any gate let it go on: /research continue revises them. */
+  revisable() {
+    const s = this.state;
+    return s.stage === 1 && s.plans.some((p) => p.status === "contested") && !!s.written && existsSync26(join30(this.o.workspace, s.written.dir)) && !s.gates.some((g) => g.from === 1 && g.go);
+  }
+  /** The contested plans you were not asked about at their latest version. */
+  contestedToAsk() {
+    return this.state.plans.filter((p) => p.status === "contested" && p.asked !== p.versions.length);
+  }
+  /**
+   * Asks what becomes of the contested plans: one more version, versions until the critic agrees (`research/rounds.ts`
+   * ends them once they stop improving), or left contested; with several, which of them. The plans asked about are the
+   * request's subject, so the answer applies to them whatever happens in between.
+   */
+  askPlans() {
+    const s = this.state;
+    const plans = this.contestedToAsk().slice(0, MAX_OPTIONS);
+    const blocking = this.o.cfg.quality_gates.blocking_severities;
+    const title = (id) => s.ideas.find((i) => i.id === id)?.title ?? "";
+    const open = (p) => (p.critiques.at(-1)?.issues ?? []).filter((x) => blocking.includes(x.severity));
+    const state = (p) => `version ${p.versions.length}, ${open(p).length} blocking issue(s) open: ${open(p).map((x) => `${x.id} ${x.issue}`).join("; ")}`;
+    const one = plans.length === 1 ? plans[0] : null;
+    const names = plans.map((p) => p.idea);
+    const named = names.length === 1 ? names[0] : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
+    const after = s.written ? "the gate to the experiments" : "the dossier";
+    const rounds = {
+      id: "rounds",
+      header: "Plans",
+      multiSelect: false,
+      question: (one ? `The critic did not pass the plan of ${one.idea} (${title(one.idea)}) at ${state(one)}.`.slice(0, 700) : `The critic did not pass the plans of ${named}.`) + ` Revise ${one ? "it" : "them"} before ${after}? Each new version answers the last critique and the critic checks it again; only a frozen plan can go on to the experiments.`,
+      options: [
+        { id: ONE_MORE2, label: "One more version", description: "The PI writes one more version; still blocked, you are asked again" },
+        { id: UNTIL2, label: "Until agreed", description: "Versions go on until the critic passes one, or stop once two in a row leave no fewer blocking issues" },
+        { id: LEAVE2, label: "Leave contested", description: s.written ? "The run goes on with the frozen plans, if any" : "The dossier records them as contested" }
+      ]
+    };
+    const which = one ? null : {
+      id: "which",
+      header: "Which plans",
+      multiSelect: true,
+      question: "Which of them should the PI revise?",
+      options: plans.map((p) => ({ id: p.idea, label: `${p.idea} \xB7 ${title(p.idea)}`.slice(0, 200), description: state(p).slice(0, 1e3) }))
+    };
+    return this.ask("plans", which ? [rounds, which] : rounds, names.join(","));
+  }
+  /** Your answer about the contested plans: the chosen ones go back to the PI with the versions you allowed, the rest stay contested. */
+  plansDecided(answers, subject) {
+    const s = this.state;
+    const asked = (subject ?? "").split(",").map((id) => s.plans.find((p) => p.idea === id && p.status === "contested")).filter((p) => !!p);
+    const rounds = answers.find((a) => a.questionId === "rounds");
+    const which = answers.find((a) => a.questionId === "which");
+    const words2 = rounds?.otherText?.trim() || null;
+    const ids = rounds?.optionIds ?? [];
+    const mode = ids.includes(UNTIL2) ? "until" : ids.includes(ONE_MORE2) || words2 && !ids.includes(LEAVE2) ? "one" : "leave";
+    const picked = mode === "leave" ? [] : which ? asked.filter((p) => which.optionIds.includes(p.idea)) : asked;
+    for (const p of asked) p.asked = p.versions.length;
+    for (const p of picked) {
+      p.status = "drafting";
+      p.allowed = mode === "until" ? UNTIL_AGREED : p.versions.length + 1;
+      p.note = words2;
+    }
+    const left = asked.filter((p) => !picked.includes(p)).map((p) => p.idea);
+    const text3 = [
+      picked.length ? `sent ${picked.map((p) => p.idea).join(", ")} back to the PI ${mode === "until" ? "until the critic agrees" : "for one more version"}` : "",
+      left.length ? `left ${left.join(", ")} contested` : ""
+    ].filter(Boolean).join("; ");
+    s.decisions.push({ kind: "plans", at: nowIso3(), text: `${text3}${words2 ? `: ${words2}` : ""}` });
+  }
+  /**
+   * The contested plans of a signed run were revised or left (/research continue): the dossier in your folder gets the
+   * files that changed (a file you changed since the run wrote it is left as you made it, and only the run's copy is
+   * updated), REPORT.md its new numbers, and the chat where the plans stand; then the gate, or the end.
+   */
+  revisedSigned() {
+    const s = this.state;
+    const w = s.written;
+    const files = renderDossier(s, { shortlist: this.o.cfg.research.limits.shortlist });
+    const yours = [];
+    let changed = false;
+    for (const [path, text3] of Object.entries(files)) {
+      const was = w.files.find((f) => f.path === path);
+      if (was?.digest === digest3(text3)) continue;
+      changed = true;
+      const abs = join30(this.o.workspace, w.dir, ...path.split("/"));
+      if (was && existsSync26(abs) && digest3(readFileSync22(abs, "utf8")) !== was.digest) {
+        yours.push(path);
+        this.o.store.writeDossier({ [path]: text3 });
+      } else this.writeDossierFile(path, text3);
+    }
+    if (changed) this.writeReportFile();
+    if (yours.length) {
+      const text3 = `${yours.join(", ")} changed in ${w.dir} since the run wrote ${yours.length === 1 ? "it" : "them"}: left as you made ${yours.length === 1 ? "it" : "them"}; the run's own dossier has the revised plans.`;
+      s.warnings.push(text3);
+      this.o.bus.emit({ type: "warning", text: text3 });
+    }
+    this.say(revisionAnswer(s, changed));
+    this.setPhase("DOSSIER");
+    this.save();
+    return true;
   }
   /** An unclear gap is surveyed again, then checked again; a finished gap map opens the ideas. */
   advanceGaps() {
@@ -33085,7 +33758,8 @@ var ResearchRun = class _ResearchRun {
   }
   /** Opens an approval with the decider; its answer comes back through `decided`. */
   ask(kind, question, subject) {
-    const request = this.request(kind, [question ?? this.approvalQuestion(kind)]);
+    const questions = Array.isArray(question) ? question : [question ?? this.approvalQuestion(kind)];
+    const request = this.request(kind, questions);
     ledgerOpen(this.state.clarifications, request);
     this.state.waiting = { kind, requestId: request.id, ...subject ? { subject } : {} };
     this.save();
@@ -33119,12 +33793,15 @@ var ResearchRun = class _ResearchRun {
     const words2 = a.otherText?.trim() || null;
     s.waiting = null;
     if (kind === "gate") this.gateDecided(subject === "3" ? 2 : 1, a.optionIds, words2);
+    else if (kind === "plans") this.plansDecided(response.answers, subject);
+    else if (kind === "contracts") this.experiments.contractsDecided(response.answers, subject);
     else if (kind === "run_setup" || kind === "batch" || kind === "upload") this.experiments.decide(kind, subject, a);
     else if (kind === "paper_setup") this.paper.decide(kind, a);
     else if (kind === "dossier") {
       if (approve) {
         this.writeIntoWorkspace();
-        s.decisions.push({ kind: "dossier", at: nowIso3(), text: `signed the dossier (written into ${s.written.dir})` });
+        s.decisions.push({ kind: "dossier", at: nowIso3(), text: `signed the dossier (written into ${s.written.dir})${words2 ? `: ${words2}` : ""}` });
+        if (words2) this.userWords(`(signing the dossier) ${words2}`);
       } else {
         s.summary = null;
         this.userWords(`(about the dossier) ${words2 ?? "Please change the dossier."}`);
@@ -33200,9 +33877,13 @@ var ResearchRun = class _ResearchRun {
   }
   /** The advisor moved on without the answers: its open questions are closed, so the run does not wait for them. */
   closeQuestions() {
+    this.closeRequest((w) => w.kind === "questions");
+  }
+  /** The request the run waits on, closed when `which` (the advisor's action made it moot); asked again later if still due. */
+  closeRequest(which) {
     const s = this.state;
     const w = s.waiting;
-    if (w?.kind !== "questions") return;
+    if (!w || !which(w)) return;
     const entry = s.clarifications.find((c) => c.id === w.requestId);
     if (entry?.status === "pending") {
       ledgerClose(s.clarifications, w.requestId, "cancelled", nowIso3(), entry.callId);
@@ -33236,8 +33917,16 @@ var ResearchRun = class _ResearchRun {
     if (s.phase === "ABORTED" || s.phase === "DONE") return null;
     if (s.messages.length > s.advisorSeen && s.messages.at(-1).from === "user") return { kind: "conversation" };
     if (s.blocked?.reason === "search" && !s.blocked.told) return { kind: "search" };
-    if (s.stage === 2) return !s.runSetups.length && !s.waiting ? { kind: "run_setup" } : null;
-    if (s.stage === 3) return !s.paperSetups.length && !s.waiting ? { kind: "paper_setup" } : null;
+    if (s.stage === 2) {
+      const handed = this.experiments.untold();
+      if (handed) return { kind: "handover", batches: handed };
+      if (s.answered.includes(2) && !s.told.includes("phase 2")) return { kind: "experiments_done" };
+      return !s.runSetups.length && !s.waiting ? { kind: "run_setup" } : null;
+    }
+    if (s.stage === 3) {
+      if (s.answered.includes(3) && !s.told.includes("phase 3")) return { kind: "paper_done" };
+      return !s.paperSetups.length && !s.waiting ? { kind: "paper_setup" } : null;
+    }
     if (s.phase === "IDEAS" && s.chosen === null && !s.ideasIntroduced && rankable(s).length && ideasChecked(s, this.members.filter((m) => m.role === "scout").map((m) => m.name)) && (rankable(s).length < 2 || this.rankingSettled()) && !(rankable(s).length < 3 && s.ideaRounds < this.o.cfg.research.limits.max_idea_rounds)) {
       return { kind: "ideas" };
     }
@@ -33482,8 +34171,8 @@ ${attachmentLines(list2, (a) => attachmentFile(this.o.store.runsDir, a))}` : "",
     const now2 = s.messages.length;
     const actions = advisorActions(s, occasion);
     const ranked = occasion.kind === "ideas" ? this.ranked() : null;
-    const extra = occasion.kind === "search" ? searchSection(s, this.members.filter((m) => m.role === "scout")) : ranked ? rankedSection(ranked.rows, ranked.contested) : occasion.kind === "summary" ? [dossierSection(s, this.status()), this.dossierChanges()].filter(Boolean).join("\n\n") : occasion.kind === "report" ? [processRecord(s, nowIso3()), dossierSection(s, this.status()), s.summary ? `## Your summary of the dossier
-${s.summary}` : ""].filter(Boolean).join("\n\n") : s.stage === 2 ? this.experimentsSection() : s.stage === 3 ? this.paperSection() : "";
+    const extra = occasion.kind === "search" ? searchSection(s, this.members.filter((m) => m.role === "scout")) : ranked ? rankedSection(ranked.rows, ranked.contested) : occasion.kind === "summary" ? [dossierSection(s, this.status()), frozenPlansSection(s), this.dossierChanges()].filter(Boolean).join("\n\n") : occasion.kind === "report" ? [processRecord(s, nowIso3()), dossierSection(s, this.status()), s.summary ? `## Your summary of the dossier
+${s.summary}` : ""].filter(Boolean).join("\n\n") : occasion.kind === "handover" ? this.experiments.handoverSection(occasion.batches) : occasion.kind === "experiments_done" ? [this.experimentsSection(), verdictsSection(s)].join("\n\n") : s.stage === 2 ? this.experimentsSection() : s.stage === 3 ? this.paperSection() : "";
     const turn = () => this.call(a, "advisor", "research_advisor", (session2) => advisorPrompt({
       ...this.parts(a),
       ...session2,
@@ -33497,7 +34186,9 @@ ${s.summary}` : ""].filter(Boolean).join("\n\n") : s.stage === 2 ? this.experime
       check: (d) => [
         ...advisorProblems(d, actions, s),
         ...occasion.kind === "failure" && !d.message?.trim() ? ["message is empty: tell the user what failed and what they can do"] : [],
+        ...isMilestone(occasion) && !d.message?.trim() ? ["message is empty: write what the user is told now (What to do now)"] : [],
         ...d.action.kind === "run_setup" && actions.includes("run_setup") ? this.experiments.setupProblems(d.action.run_setup) : [],
+        ...d.action.kind === "send_back" && actions.includes("send_back") ? this.experiments.sendBackProblems(d.action.send_back) : [],
         ...d.action.kind === "paper_setup" && actions.includes("paper_setup") ? this.paper.setupProblems(d.action.paper_setup) : []
       ]
     });
@@ -33505,7 +34196,14 @@ ${s.summary}` : ""].filter(Boolean).join("\n\n") : s.stage === 2 ? this.experime
     try {
       out = await turn();
     } catch (e) {
-      if (occasion.kind !== "report" || e instanceof Interrupted2) throw e;
+      if (e instanceof Interrupted2) throw e;
+      if (isMilestone(occasion)) {
+        this.o.bus.emit({ type: "warning", text: `The advisor could not tell you this (${jobError(e.message)}): agentduo says it instead.` });
+        this.tell(occasion, null);
+        this.save();
+        return;
+      }
+      if (occasion.kind !== "report") throw e;
       this.writeReport(null, `its turn failed: ${jobError(e.message)}`);
       this.save();
       return;
@@ -33513,7 +34211,8 @@ ${s.summary}` : ""].filter(Boolean).join("\n\n") : s.stage === 2 ? this.experime
     if (occasion.kind === "search" && s.blocked) s.blocked.told = true;
     if (occasion.kind === "ideas") s.ideasIntroduced = true;
     s.advisorSeen = Math.max(s.advisorSeen, now2);
-    if (out.message?.trim() && occasion.kind !== "report") this.say(out.message.trim());
+    if (isMilestone(occasion)) this.tell(occasion, out.message?.trim() || null);
+    else if (out.message?.trim() && occasion.kind !== "report") this.say(out.message.trim());
     const act = out.action;
     if (act.kind !== "none") this.closeQuestions();
     switch (act.kind) {
@@ -33532,7 +34231,12 @@ ${s.summary}` : ""].filter(Boolean).join("\n\n") : s.stage === 2 ? this.experime
         this.writeReport(act.report.trim(), null);
         break;
       case "run_setup":
+        this.closeRequest((w) => w.kind === "batch" || w.kind === "upload");
         this.experiments.newSetup(act.run_setup);
+        break;
+      case "send_back":
+        this.closeRequest((w) => w.kind === "batch" && (w.subject ?? "").split(",").includes(act.send_back.batch.trim()));
+        this.experiments.advisorSendsBack(act.send_back);
         break;
       case "paper_setup":
         this.paper.newSetup(act.paper_setup);
@@ -33541,6 +34245,28 @@ ${s.summary}` : ""].filter(Boolean).join("\n\n") : s.stage === 2 ? this.experime
         break;
     }
     this.save();
+  }
+  /**
+   * A milestone told: the advisor's words (agentduo's own when its turn failed), then agentduo's facts and links below
+   * them, in one message; then what waited for it goes on (the outputs asked for, the gate, the run done).
+   */
+  tell(occasion, words2) {
+    const s = this.state;
+    if (occasion.kind === "handover") {
+      const facts = this.experiments.handoverFacts();
+      this.say([words2 ?? `RUNBOOK.md lists every run of ${occasion.batches.split(",").join(", ")}, what each is for, and how to run them all with run_all.sh.`, facts].join("\n\n"));
+      s.told.push(handoverKey(occasion.batches));
+    } else if (occasion.kind === "experiments_done") {
+      this.say(words2 ? `${words2}
+
+${experimentsFacts(s)}` : experimentsAnswer(s));
+      s.told.push("phase 2");
+    } else {
+      this.say(words2 ? `${words2}
+
+${paperFacts(s)}` : paperAnswer(s));
+      s.told.push("phase 3");
+    }
   }
   /** What the advisor is told of the experiments: the chosen plans, each experiment's step, the run setup. */
   experimentsSection() {
@@ -33553,8 +34279,18 @@ ${s.summary}` : ""].filter(Boolean).join("\n\n") : s.stage === 2 ? this.experime
         const body = p?.frozen ? p.versions[p.frozen.version - 1] : null;
         return `- ${e.idea} \xB7 ${s.ideas.find((i) => i.id === e.idea)?.title ?? ""}: ${e.step}${e.verdict ? ` (${e.verdict.result})` : ""}${body ? `; the plan's data: ${body.data.join("; ")}; its compute: ${body.compute}` : ""}`;
       }),
-      setup ? `Run setup v${setup.version}: ${setup.version === s.approvedRunSetup ? "approved" : setup.declined ? "the user asked for changes" : "waits for the user's approval"}.` : "No run setup yet."
-    ].join("\n");
+      setup ? `Run setup v${setup.version}: ${setup.version === s.approvedRunSetup ? "approved" : setup.declined ? "the user asked for changes" : "waits for the user's approval"}.` : "No run setup yet.",
+      thisMachine(),
+      ...s.batches.filter((b) => b.decision === null).map((b) => `Waiting for the user's decision: ${b.id}, ${b.kind === "eval" ? `the check of ${b.idea}'s evaluator (only the evaluator runs, on the PI's sample and wrong outputs)` : `${b.idea}'s ${b.kind} batch`}:
+${batchLines(s.runs.filter((r) => r.batch === b.id))}`),
+      ...s.batches.filter((b) => b.decision === "elsewhere").map((b) => {
+        const runs = s.runs.filter((r) => r.batch === b.id && r.state === "waiting");
+        const at = (rel) => join30(this.o.workspace, rel).replace(/\\/g, "/");
+        const dir = s.experiments.find((e) => e.idea === b.idea)?.dir;
+        return runs.length ? `Waiting for the outputs of ${b.id}, ${b.idea}'s ${b.kind} batch, run ${awayText(approvedSetup(s))}: the user copies the experiment's folder${dir ? ` ${at(dir)}` : ""} there, runs each command in its code/ folder as it is, puts each run's outputs back into its folder on this machine (what it printed into log.txt beside it), and answers Done; agentduo then scores them:
+${runs.map((r) => `- ${r.id} ${r.name}: \`${r.command}\` \u2192 ${at(r.dir)}/outputs/`).join("\n")}` : "";
+      })
+    ].filter(Boolean).join("\n");
   }
   /** What the advisor is told of the paper: the results it reports, and where it stands. */
   paperSection() {
@@ -33907,10 +34643,11 @@ ${s.summary}` : ""].filter(Boolean).join("\n\n") : s.stage === 2 ? this.experime
     body.refutes = rewriteMarkers(body.refutes, all);
     plan.versions.push(body);
     (plan.answers ??= [])[plan.versions.length - 1] = out.answers;
+    if (plan.note) plan.note = null;
     this.save();
     this.ledger();
   }
-  /** A critic's critique of a plan's new version: passed, it is frozen; its blocking issues unchanged or the last round, contested. */
+  /** A critic's critique of a plan's new version: passed, it is frozen; its blocking issues unchanged, or its rounds over (`outOfRounds`), contested. */
   async critiqueTurn(name2, unit) {
     const s = this.state;
     const m = this.member(name2);
@@ -33931,10 +34668,12 @@ ${s.summary}` : ""].filter(Boolean).join("\n\n") : s.stage === 2 ? this.experime
     const previous = plan.critiques.at(-1);
     plan.critiques.push({ version, by: m.name, sameCli: m.backend === pi.backend, verdict: out.verdict, issues });
     const blockers = (list2) => list2.filter((x) => blocking.includes(x.severity)).map((x) => x.id).sort().join(",");
+    const limit = plan.allowed ?? this.o.cfg.research.limits.max_plan_rounds;
+    const counts = plan.critiques.map((c) => c.issues.filter((x) => blocking.includes(x.severity)).length);
     if (!blockers(issues)) {
       plan.status = "frozen";
       plan.frozen = { version, at: nowIso3(), digest: digest3(JSON.stringify(plan.versions[version - 1])) };
-    } else if (version >= this.o.cfg.research.limits.max_plan_rounds || previous && blockers(previous.issues) === blockers(issues)) {
+    } else if (outOfRounds(limit, version, counts) || previous && blockers(previous.issues) === blockers(issues)) {
       plan.status = "contested";
     }
     this.save();
@@ -34041,7 +34780,9 @@ function researchStatusText(s) {
     s.experiments.length ? `Experiments: ${s.experiments.map((e) => stepLine(s, e)).join("; ")}.` : "",
     s.runs.length ? `Runs: ${s.runs.length} (${s.runs.filter((r) => r.state === "running").length} running, ${s.runs.filter((r) => r.state === "done").length} done, ${s.runs.filter((r) => r.state === "failed" || r.state === "lost" || r.state === "timed_out").length} failed or lost); ${(s.compute.sec / 3600).toFixed(2)} h on this machine.` : "",
     s.paper ? `Paper: ${s.paper.status}; ${s.paper.versions.length} version(s)${s.paper.reviews.length ? `, scored ${s.paper.reviews.map((r) => `v${r.version} ${r.overall}/10`).join(", ")}` : ""}${s.paper.best ? `; v${s.paper.best} kept` : ""}.` : "",
-    s.phase === "DONE" && s.stage < 3 && s.gates.at(-1)?.go === false ? "It stopped at a gate: /research continue asks again." : ""
+    s.phase === "DONE" && s.stage < 3 && s.gates.at(-1)?.go === false ? "It stopped at a gate: /research continue asks again." : "",
+    s.phase === "DONE" && s.stage === 1 && s.plans.some((p) => p.status === "contested") ? "Plans the critic did not pass are contested: /research continue asks whether the PI should revise them." : "",
+    s.phase === "DONE" && s.stage === 2 && s.experiments.some(contractContested) ? "Contracts the checks did not pass ended their experiments without a verdict: /research continue asks whether the PI should revise them." : ""
   ].filter(Boolean).join("\n");
 }
 
@@ -34753,6 +35494,7 @@ var Chat = class {
     const ids = { conversationId: conversation2.id, discussionId: d.id };
     this.o.bus.emit({ type: "discussion.started", ...ids, question, answerer, critic, maxRounds });
     const total = { durationSec: 0, costUsd: 0, tokens: 0 };
+    let byCli = {};
     const step = async (kind, round2) => {
       if (exec2.abort.signal.aborted) return { status: "interrupted", answer: null, error: null, verdict: null, durationSec: 0, costUsd: 0, tokens: 0 };
       const { turn, prompt } = conversation2.discussionTurn(d.id, kind, round2, conversation2.earlier, this.o.workspace, this.canAsk());
@@ -34760,6 +35502,7 @@ var Chat = class {
       total.durationSec += out.durationSec;
       total.costUsd += out.costUsd;
       total.tokens += out.tokens;
+      byCli = addCliUsage(byCli, turn.backend, { calls: 1, tokens: out.tokens, costUsd: out.costUsd, unpricedCalls: out.costUsd ? 0 : 1 });
       return out;
     };
     exec2.done = (async () => {
@@ -34829,8 +35572,10 @@ var Chat = class {
         durationSec: total.durationSec,
         costUsd: total.costUsd || void 0,
         tokens: total.tokens || void 0,
-        logDir: conversation2.logDir
+        logDir: conversation2.logDir,
+        ...hasUsage(byCli) ? { byCli } : {}
       });
+      if (this.cfg.display?.usage_summary && hasUsage(byCli)) this.o.bus.emit({ type: "usage.summary", of: "discussion", id: d.id, usage: byCli });
     })().finally(() => this.settled(exec2));
   }
   // ------------------------------------------------------------------ team
@@ -35063,8 +35808,9 @@ var Chat = class {
     }
   }
   /**
-   * /research continue [run]: this conversation's latest research run (or the one named) goes on; one that ended at a gate
-   * between two phases, or ended phase 1 before phases 2 and 3 existed, asks the gate again.
+   * /research continue [run]: this conversation's latest research run (or the one named) goes on; one that ended with
+   * contested plans asks whether the PI revises them, and one that ended at a gate between two phases, or ended phase 1
+   * before phases 2 and 3 existed, asks the gate again.
    */
   continueResearch(runId) {
     if (this.active) return this.busy();
@@ -35639,7 +36385,7 @@ ${stat2}` : "No changes yet.");
           return;
         }
         const st = store.loadState();
-        const usage2 = [formatCost(st.costUsd), formatTokens(st.tokens)].filter(Boolean).join(" \xB7 ");
+        const usage2 = hasUsage(st.usageByAgent) ? cliUsageText(st.usageByAgent) : [formatCost(st.costUsd), formatTokens(st.tokens)].filter(Boolean).join(" \xB7 ");
         const running = this.active?.kind === "pipeline" && this.active.store === store;
         ui.info([answering, `Run ${st.taskId} \u2014 ${st.phase}${running ? " (running)" : this.paused === store ? " (stopped)" : ""} \xB7 plan round ${st.planningRound}/${st.limits.planningRounds} \xB7 implementation round ${st.implRound}/${st.limits.reviewRounds}${usage2 ? ` \xB7 ${usage2}` : ""}`].filter(Boolean).join("\n"));
         return;
@@ -36527,6 +37273,20 @@ ${findingsMarkdown(r.findings)}
     return { missing: false, binary: false, tooLarge: false, text: blob.toString("utf8") };
   }
   /**
+   * A workspace file at the start of the conversation's own run (its base snapshot), changed by the run or not: what an
+   * editor compares the file with. A run another conversation started is not this conversation's start.
+   */
+  async readRunBase(conversation2, path) {
+    const run = this.focus(conversation2);
+    if (!run || !this.env) throw new SessionError("no_run", "this conversation has no run yet");
+    const st = run.state;
+    if (st.conversationId && st.conversationId !== conversation2) throw new SessionError("no_run", "this conversation has no run of its own yet");
+    if (!st.base) throw new SessionError("no_run", `run ${st.taskId} has no snapshot yet`);
+    const blob = await this.snapshotsOf(st).readBlob(st.base.tree, path);
+    const file = !blob ? { missing: true, binary: false, tooLarge: false, text: null } : blob.length > MAX_DIFF_BYTES ? { missing: false, binary: false, tooLarge: true, text: null } : isBinary(blob) ? { missing: false, binary: true, tooLarge: false, text: null } : { missing: false, binary: false, tooLarge: false, text: blob.toString("utf8") };
+    return { runId: st.taskId, base: st.base.commit, file };
+  }
+  /**
    * The Account & Usage view: both agents' accounts and limits, as /usage looks them up (no model call, no lock), with
    * the config the next agent call gets. Runs beside whatever else runs; a broken config fails it as doctor says it.
    */
@@ -36642,6 +37402,8 @@ async function dispatch(s, request) {
       return s.listChanges(request.conversation);
     case "readSnapshotFile":
       return s.readSnapshotFile(request.runId, { base: request.base, snapshot: request.snapshot }, request.side, request.path);
+    case "readRunBase":
+      return s.readRunBase(request.conversation, request.path);
     case "accountUsage":
       return s.accountUsage();
     case "readConfiguration":
