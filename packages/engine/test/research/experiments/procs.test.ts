@@ -38,7 +38,10 @@ describe("a run on this machine", () => {
   it("stops a run after its time limit", async () => {
     const runDir = join(dir, "R2");
     launchRun(join(dir, "tools"), { command: `${node} -e "setTimeout(() => {}, 60000)"`, cwd: dir, dir: runDir, timeoutMs: 300 });
-    expect(await exited(runDir)).toMatchObject({ timedOut: true, code: null });
+    const rec = await exited(runDir);
+    expect(rec).toMatchObject({ timedOut: true });
+    // Killed by a signal there is no exit code; Windows has no signals, and a process it ends exits with 1.
+    expect(rec.code).toBe(process.platform === "win32" ? 1 : null);
   });
 
   it.skipIf(process.platform === "win32")("a stopped run says so", async () => {

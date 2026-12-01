@@ -750,6 +750,51 @@ describe("the identity of the opened file, concurrent opens and the in-place bac
     expect(readFileSync(published, "utf8")).toBe("mine");
   });
 
+  it("a file put at the path after the rename that gets the replaced file's inode number (Linux reuses it at once) is not the document either", async () => {
+    if (!posix) return;
+    const f = file("reused.md", "same");
+    const published = join(root, "published-reused.md");
+    const m = await fs();
+    // The file opened is replaced by the save's rename, so its number is free; the file put at the path then gets it, as
+    // ext4 gives it on Linux (APFS never does, so the case is made here on every OS).
+    const opened = m.statSync(f, { bigint: true }).ino;
+    let replacement: bigint | null = null;
+    // Every handle on the file put at the path reports the opened file's number; every other file keeps its own.
+    const open = (async (p: string, flags: string, mode?: number) => {
+      const fh = await m.promises.open(p, flags, mode);
+      const stat = fh.stat.bind(fh);
+      return Object.assign(Object.create(fh) as typeof fh, {
+        stat: async (o?: { bigint?: boolean }) => {
+          const st = await stat({ bigint: true });
+          if (st.ino !== replacement) return stat(o as { bigint: true });
+          return Object.assign(Object.create(o?.bigint ? st : await stat()) as object, { ino: o?.bigint ? opened : Number(opened) });
+        },
+      });
+    }) as FileOps["open"];
+    const s = service({
+      open,
+      rename: (async (from: string, to: string) => {
+        await m.promises.rename(from, to);
+        if (replacement === null) {
+          m.renameSync(f, published);
+          writeFileSync(f, "mine");
+          replacement = m.statSync(f, { bigint: true }).ino;
+        }
+      }) as FileOps["rename"],
+    });
+    const d = doc(await openLink(s, f));
+    const first = await s.save(d.documentId, d.revision, "mine", false);
+    expect(first.ok ? "ok" : first.error.code).toBe("changed-on-disk");
+    for (const overwrite of [false, true]) {
+      const again = await s.save(d.documentId, d.revision, "mine2", overwrite);
+      expect(again.ok ? "ok" : again.error.code).toBe("changed-on-disk");
+      expect(readFileSync(f, "utf8")).toBe("mine");
+    }
+    const re = doc(await s.reload(d.documentId));
+    expect(await s.save(d.documentId, re.revision, "mine2", false)).toMatchObject({ ok: true });
+    expect(readFileSync(f, "utf8")).toBe("mine2");
+  });
+
   it("two opens of one file at once give one session: the same id, one new and one existing, owners of both", async () => {
     const f = file("both.md", "base");
     const s = service();

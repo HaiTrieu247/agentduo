@@ -109,6 +109,8 @@ const code = (e: unknown): string => String((e as NodeJS.ErrnoException)?.code ?
 const detailOf = (e: unknown): string => ((e as Error)?.message ?? String(e)).replace(/\s+/g, " ").slice(0, 300);
 /** A file's identity on its device, from a stat (bigint stats keep every digit of an inode). */
 const identityOf = (st: { dev: number | bigint; ino: number | bigint }): string => `${st.dev}:${st.ino}`;
+/** The identity of a session whose own save replaced its file and could not confirm the file there: no file has it. */
+const REPLACED = "replaced";
 const lastName = (path: string): string => path.split(/[\\/]/).filter(Boolean).pop() ?? path;
 
 /** What the system said about a file, in the contract's codes (`subject` names the file for the user). */
@@ -373,9 +375,13 @@ export class DocumentService {
       await this.ops.rm(tmp, { force: true }).catch(() => undefined);
       throw e;
     }
+    // The rename replaced the file the session read, so its identity names a file that is gone, and the OS may give that
+    // number to the next new file (ext4 does at once). Until the check below confirms the file written, the session holds
+    // an identity no file has: when the check fails, no later save goes in until a reload reads the file anew.
+    s.identity = REPLACED;
     // What now lies at the path is read back through its own handle: it must be the very file that was written (the
     // identity of the temporary file's handle) and hold what was written. Another process may have replaced it in the
-    // moment after the rename; the session then keeps its old identity, so no later save goes into that file.
+    // moment after the rename.
     let now: { bytes: Buffer; identity: string };
     try {
       now = await this.readFile(real, s.format.maxBytes, s.name);

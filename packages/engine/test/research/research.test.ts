@@ -59,6 +59,8 @@ function decider(script: Record<string, Array<{ option: number | number[]; text?
 }
 
 const fixture = (name: string) => readFileSync(join(import.meta.dirname, "..", "fixtures", "research", name), "utf8");
+/** A folder as a chat link names it: with `/` on every OS (the dossier's folder is kept with the OS's separator). */
+const linkDir = (dir: string) => dir.replace(/\\/g, "/");
 
 /** arXiv and Crossref as recorded (packages/engine/test/fixtures/research): every other request fails, as with no network. */
 const recorded = (async (input: string | URL | Request) => {
@@ -844,10 +846,10 @@ describe("a research run: experiments and the paper", () => {
     expect(fake.calls("research_advisor_experiments_done")[0]!.prompt).toContain("## The experiments' verdicts (agentduo's)");
     expect(fake.calls("research_advisor_experiments_done")[0]!.prompt).toContain("- idea, acc: 0.9100 (SD 0, n 1)");
     expect(saidAtGate[1]).toMatch(/^I1 đứng vững: acc 0\.91 so với 0\.70 của baseline\.\n\nagentduo's verdicts, from each contract's rule on the runs' own metrics:\n- I1: supported/);
-    expect(saidAtGate[1]).toContain(`[EXPERIMENTS.md](${s.written!.dir}/EXPERIMENTS.md)`);
+    expect(saidAtGate[1]).toContain(`[EXPERIMENTS.md](${linkDir(s.written!.dir)}/EXPERIMENTS.md)`);
     expect(s.told).toEqual(["phase 2", "phase 3"]);
-    expect(s.messages.at(-1)!.text).toBe(`Đã xong toàn bộ. Hãy đọc bài báo.\n\nThe paper: [main.tex](${s.written!.dir}/paper/main.tex). The review rounds are in ` +
-      `[REVIEW.md](${s.written!.dir}/paper/REVIEW.md), and what to check yourself in [REPORT.md](${s.written!.dir}/REPORT.md).`);
+    expect(s.messages.at(-1)!.text).toBe(`Đã xong toàn bộ. Hãy đọc bài báo.\n\nThe paper: [main.tex](${linkDir(s.written!.dir)}/paper/main.tex). The review rounds are in ` +
+      `[REVIEW.md](${linkDir(s.written!.dir)}/paper/REVIEW.md), and what to check yourself in [REPORT.md](${linkDir(s.written!.dir)}/REPORT.md).`);
   }, 120_000);
 
   it("with display.usage_summary on, ends a stretch with what each CLI used, and keeps its mark for the next", async () => {
@@ -1193,7 +1195,7 @@ describe("a research run: experiments and the paper", () => {
     expect(told[0]!.prompt).toMatch(/## The hand-over\n\nagentduo handed over B\d+ and B\d+, the pilot batches of I1 and I3, to run on the server, and wrote RUNBOOK\.md/);
     expect(told[0]!.prompt).toContain("What the results are for: A pilot batch is a small first batch");
     expect(said).toBe("Tôi đã ghi RUNBOOK.md cho bạn: hai pilot, mỗi pilot một baseline và một idea.\n\nThe runbook: " +
-      `[RUNBOOK.md](${s.written!.dir}/experiments/RUNBOOK.md), and the script that runs every command: [run_all.sh](${s.written!.dir}/experiments/run_all.sh).`);
+      `[RUNBOOK.md](${linkDir(s.written!.dir)}/experiments/RUNBOOK.md), and the script that runs every command: [run_all.sh](${linkDir(s.written!.dir)}/experiments/run_all.sh).`);
     expect(s.told).toEqual([expect.stringMatching(/^handover:B\d+,B\d+$/), "phase 2"]);
     expect(s.experiments.map((e) => e.verdict?.result)).toEqual(["supported", "supported"]);
   }, 60_000);
