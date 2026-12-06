@@ -1,7 +1,7 @@
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { runDoctor } from "../../src/system/doctor.js";
+import { cliChecks, runDoctor, type Probe } from "../../src/system/doctor.js";
 import { testConfig, userDataEnv } from "../helpers/config.js";
 import { FakeClis } from "../helpers/fake-clis.js";
 import { makeRepo } from "../helpers/repo.js";
@@ -105,5 +105,28 @@ describe("runDoctor", () => {
     expect(checks.find((c) => c.message.startsWith("claude supports"))?.message).toContain("missing: --output-format");
     expect(checks.find((c) => c.message.startsWith("config:"))).toMatchObject({ ok: false, message: "config: bad gates" });
     expect(checks.some((c) => c.message.includes("git-ignored"))).toBe(false);
+  });
+});
+
+describe("cliChecks", () => {
+  it("checks one CLI alone, with the runner it is given: found, its version and the flags agentduo passes it", async () => {
+    const t = tempDir();
+    dirs.push(t);
+    const clis = new FakeClis(t.path);
+    const calls: string[][] = [];
+    const probe: Probe = async (bin, args) => {
+      calls.push([bin, ...args]);
+      return args[0] === "--version" ? { ok: true, out: "2.1.400 (Claude Code)\n" } : { ok: true, out: "--output-format --verbose --json-schema --permission-prompts --no-session-persistence --resume" };
+    };
+    const checks = await cliChecks({ backend: "claude", bin: clis.path("claude"), hostFlags: true, dir: t.path, env: process.env, probe });
+    expect(calls.map((c) => c.slice(1))).toEqual([["--version"], ["--help"]]);
+    expect(checks).toEqual([
+      { ok: true, required: true, message: `claude CLI: ${clis.path("claude")} (2.1.400 (Claude Code))` },
+      { ok: false, required: true, message: "claude supports --output-format, --verbose, --json-schema, --permission-prompts, --no-session-persistence, --resume, --input-format, --permission-prompt-tool — missing: --input-format, --permission-prompt-tool" },
+    ]);
+    // Without the host protocol, the flags it lacks are not asked for.
+    expect((await cliChecks({ backend: "claude", bin: clis.path("claude"), hostFlags: false, dir: t.path, env: process.env, probe }))[1]!.ok).toBe(true);
+    expect(await cliChecks({ backend: "codex", bin: join(t.path, "nowhere"), hostFlags: false, dir: t.path, env: process.env, probe }))
+      .toEqual([{ ok: false, required: true, message: `codex CLI not found (bin: '${join(t.path, "nowhere")}')` }]);
   });
 });

@@ -2033,7 +2033,9 @@ describe("Chat: other agentduo windows on the workspace", () => {
     const files = new ConfigFiles({ workspace: repo, configPath: null, env });
     let chat: Chat | null = null;
     chat = windowChat({ env, beforeWork: () => {
-      for (const change of files.changes(chat!.config)) chat!.follow(change);
+      const { changes, crew } = files.read(chat!.config);
+      for (const change of changes) chat!.follow(change);
+      if (crew) chat!.followCrew(crew);
     } });
     const model = (i: number) => after(argsOf("chat_claude", i), "--model");
     await say(chat, "/claude one");

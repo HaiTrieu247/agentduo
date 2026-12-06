@@ -10,7 +10,7 @@ export function emptyResearch(over: Partial<ResearchState> = {}): ResearchState 
     briefs: [], approvedBrief: null, topics: [], sources: [], claims: [], gaps: [], ideas: [], ideaRounds: 0, proposals: [], ideasIntroduced: false, sourcesRetried: false, rankings: [], duels: [],
     chosen: null, plans: [], summary: null, decisions: [], members: [], searchable: {}, searchNotes: {}, blocked: null, outcome: null, written: null, messages: [],
     advisorSeen: 0, sessions: {}, clarifications: [], waiting: null,
-    usage: { calls: 0, unpricedCalls: 0, costUsd: 0, tokens: 0, workSec: 0, byMember: {} }, budget: null, warnings: [], seq: 0, jobs: [], phases: [], report: null, ...laterStages(), told: [], ...over,
+    usage: { calls: 0, unpricedCalls: 0, costUsd: 0, tokens: 0, workSec: 0, byMember: {} }, budget: null, warnings: [], seq: 0, jobs: [], phases: [], report: null, ...laterStages(), told: [], autopilot: null, ...over,
   };
 }
 
@@ -104,12 +104,15 @@ export const researchOut = {
     answers: [], note: null,
   }),
   contractCheck: (verdict: "pass" | "revise" = "pass") => ({
-    verdict, issues: verdict === "pass" ? [] : [{ key: "k1", severity: "high", kind: "rule", issue: "The rule is looser than the plan" }],
+    verdict, issues: verdict === "pass" ? [] : [{
+      key: "k1", severity: "high", kind: "rule", issue: "The rule is looser than the plan", parts: ["supports"], unsettled: "The margin is still smaller than the plan's",
+      late_reason: null,
+    }],
   }),
   engineer: (runs: Array<Record<string, unknown>> = [
     { name: "baseline", kind: "baseline", purpose: "Single order", command: "node run.mjs baseline {out}", seed: 1, subset: true, minutes: 1 },
     { name: "idea", kind: "idea", purpose: "Swap and average", command: "node run.mjs idea {out}", seed: 1, subset: true, minutes: 1 },
-  ], over: Record<string, unknown> = {}) => ({ summary: "run.mjs writes predictions", files: ["code/run.mjs"], batch: { runs }, answers: [], note: null, ...over }),
+  ], over: Record<string, unknown> = {}) => ({ summary: "run.mjs writes predictions", files: ["code/run.mjs"], environment: null, batch: { runs }, answers: [], note: null, ...over }),
   runReview: (verdict: "good" | "fix" | "bad" = "good", findings: Array<Record<string, unknown>> = verdict === "good" ? [] : [
     { key: "f1", severity: "high", issue: "The baseline reads the test labels", evidence: "code/run.mjs:3" },
   ]) => ({ verdict, findings, note: null }),
@@ -164,7 +167,9 @@ export const researchOut = {
       steps: ["Collect", "Judge"], compute: "One GPU-day", risks: ["API cost"],
     }, answers: [], sources: [], claims: [], ...over,
   }),
-  critique: (verdict: "pass" | "revise" = "pass", issues: Array<{ key: string; severity: string; kind: string; issue: string }> = verdict === "pass" ? [] : [
-    { key: "p1", severity: "high", kind: "baseline", issue: "No strong baseline" },
+  critique: (verdict: "pass" | "revise" = "pass", issues: Array<Record<string, unknown>> = verdict === "pass" ? [] : [
+    { key: "p1", severity: "high", kind: "baseline", issue: "No strong baseline", parts: ["baselines"], unsettled: "The answer adds no baseline", late_reason: null },
   ]) => ({ verdict, issues, sources: [] }),
+  /** An answer of a revision (a plan's or a contract's): the issue, the words, the parts it changed. */
+  answer: (issue: string, answer = "Revised", parts: string[] = []) => ({ issue, answer, parts }),
 };

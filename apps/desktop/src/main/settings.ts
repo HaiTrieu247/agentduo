@@ -1,15 +1,18 @@
 // Settings and the first-run check, on the host side. The configuration is read and changed through the project's
 // worker when one runs (so its chats follow the change, as /claude … does), else as files only: no lock, no chat.
-// The CLI check asks each CLI for its version and its sign-in, never the model. No Electron import.
+// The CLI check asks each CLI for its version and its sign-in, never the model, and says how it was installed
+// (main/cli-setup.ts). No Electron import.
 import { closeSync, openSync, readSync } from "node:fs";
 import { extname } from "node:path";
 import { clearConfiguration, readConfiguration, updateConfiguration, type ConfigScope, type ConfigurationView } from "@agentduo/engine/config/configuration";
 import { resolveBinary } from "@agentduo/engine/agents/resolve";
 import { runProcess } from "@agentduo/engine/agents/process";
 import { claudeAccount } from "@agentduo/engine/system/usage";
+import { claudeHostNeeded, cliChecks, type Check } from "@agentduo/engine/system/doctor";
 import type { WorkspaceSession } from "@agentduo/host/workspaceSession";
 import type { Backend } from "@agentduo/engine/chat/commands";
 import type { CliAuth, CliState, CliStatus } from "../shared/protocol.js";
+import { readSetup } from "./cli-setup.js";
 
 export const PROBE_TIMEOUT_MS = 8000;
 
@@ -99,8 +102,8 @@ export async function cliStatus(o: {
 }): Promise<CliStatus> {
   const run = o.run ?? defaultRunner;
   const platform = o.platform ?? process.platform;
-  const base = { backend: o.backend, configured: o.configured, source: o.source, auth: null };
   const path = resolveBinary(o.configured, o.backend, o.env, platform);
+  const base = { backend: o.backend, configured: o.configured, source: o.source, auth: null, setup: readSetup(o.backend, path, o.env, platform) };
   if (!path) {
     return { ...base, path: null, version: null, state: "missing", detail: `${o.configured} was not found on the PATH the app has, nor in the usual install directories.` };
   }
@@ -142,11 +145,34 @@ export async function cliStatus(o: {
   return { ...base, path, version, state, auth, detail };
 }
 
+/** The bin a CLI is configured with, and where that comes from (a broken config, or none: the default name). */
+function configuredBin(view: ConfigurationView | null, backend: Backend): { configured: string; source: CliStatus["source"] } {
+  const entry = view?.entries.find((e) => e.key === `${backend}.bin`);
+  return typeof entry?.effective === "string" && entry.effective ? { configured: entry.effective, source: entry.source } : { configured: backend, source: "default" };
+}
+
 /** Both CLIs, with the bin each is configured with (a broken config falls back to the default names). */
 export async function cliStatuses(o: { view: ConfigurationView | null; env: NodeJS.ProcessEnv; cwd: string; run?: Runner }): Promise<CliStatus[]> {
-  const bin = (backend: Backend): { configured: string; source: CliStatus["source"] } => {
-    const entry = o.view?.entries.find((e) => e.key === `${backend}.bin`);
-    return typeof entry?.effective === "string" && entry.effective ? { configured: entry.effective, source: entry.source } : { configured: backend, source: "default" };
-  };
-  return Promise.all((["claude", "codex"] as const).map((backend) => cliStatus({ backend, ...bin(backend), env: o.env, cwd: o.cwd, run: o.run })));
+  return Promise.all((["claude", "codex"] as const).map((backend) => cliStatus({ backend, ...configuredBin(o.view, backend), env: o.env, cwd: o.cwd, run: o.run })));
+}
+
+/**
+ * The Doctor of one CLI's card: `duo doctor`'s checks of that CLI (engine `cliChecks`), with its configured bin and,
+ * for Claude, its host protocol when this config relays permission prompts or questions. No model call.
+ */
+export function cliDoctor(o: { view: ConfigurationView | null; backend: Backend; env: NodeJS.ProcessEnv; cwd: string; run?: Runner }): Promise<Check[]> {
+  const run = o.run ?? defaultRunner;
+  const effective = (key: string) => o.view?.entries.find((e) => e.key === key)?.effective;
+  return cliChecks({
+    backend: o.backend, bin: configuredBin(o.view, o.backend).configured, dir: o.cwd, env: o.env,
+    hostFlags: claudeHostNeeded(effective("claude.permission_prompts") === "ask", effective("clarification.enabled") !== false),
+    probe: async (bin, args, cwd, env) => {
+      try {
+        const r = await run(bin, [...args], { env, cwd });
+        return { ok: r.code === 0 && !r.timedOut, out: `${r.stdout}${r.stderr}${r.timedOut ? "(did not answer in time)" : ""}` };
+      } catch (e) {
+        return { ok: false, out: (e as Error).message };
+      }
+    },
+  });
 }

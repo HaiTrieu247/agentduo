@@ -3,6 +3,7 @@
 import { parseQuestions } from "../clarification/clarification.js";
 import { claimProblems, markerProblems, type IncomingClaim } from "./claims.js";
 import type { IssueSeverity, PaperSetup, PlanBody, PlanIssue, ResearchState, RunSetup } from "./model.js";
+import { changedParts, PLAN_PARTS, reviewProblems, unnamedChanges, USER_REQUEST, type ReviewContext, type ReviewIssueOut, type RevisionOut } from "./revisions.js";
 import { sourceProblems, type IncomingSource } from "./sources.js";
 
 export type RawQuestion = { header: string; question: string; multi_select: boolean; options: Array<{ label: string; description: string }> };
@@ -31,6 +32,7 @@ export type AdvisorOut = {
     | { kind: "report"; report: string }
     | { kind: "run_setup"; run_setup: Omit<RunSetup, "version" | "declined"> }
     | { kind: "send_back"; send_back: { batch: string; change: string } }
+    | { kind: "drop_plans"; drop_plans: { ideas: string[] } }
     | { kind: "paper_setup"; paper_setup: Omit<PaperSetup, "version" | "declined"> };
 };
 
@@ -69,8 +71,23 @@ export function advisorProblems(d: AdvisorOut, actions: readonly string[], s: Re
     if (!a.report.trim()) return ["action.report is empty"];
     return markerProblems(a.report, { local: new Set(), sources: s.sources, claims: s.claims }, "action.report");
   }
+  if (a.kind === "drop_plans") {
+    const open = droppablePlans(s).map((p) => p.idea);
+    const ideas = a.drop_plans.ideas.map((x) => x.trim());
+    if (!ideas.length) return ["action.drop_plans.ideas is empty: name the ideas whose plans the user asked to stop"];
+    return ideas.flatMap((id, i) => {
+      const plan = s.plans.find((p) => p.idea === id);
+      if (ideas.indexOf(id) !== i) return [`action.drop_plans.ideas: ${id} is named twice`];
+      if (open.includes(id)) return [];
+      const why = !plan ? "has no plan" : plan.status === "frozen" ? "is frozen" : "is dropped already";
+      return [`action.drop_plans.ideas: ${id} ${why}; only a plan not frozen can be dropped (${open.join(", ") || "none now"})`];
+    });
+  }
   return [];
 }
+
+/** The plans you may drop: the ones not frozen and not dropped yet (drafting, or contested). */
+export const droppablePlans = (s: ResearchState) => s.plans.filter((p) => p.status === "drafting" || p.status === "contested");
 
 // ------------------------------------------------------------------ the survey
 
@@ -268,30 +285,56 @@ export function rankingProblems(d: RankingOut, ids: readonly string[], criteria:
 
 // ------------------------------------------------------------------ plans
 
-export type PlanOut = { plan: PlanBody; answers: Array<{ issue: string; answer: string }>; sources: IncomingSource[]; claims: ClaimOut[] };
-export type CritiqueOut = { verdict: "pass" | "revise"; issues: Array<{ key: string; severity: IssueSeverity; kind: PlanIssue["kind"]; issue: string }>; sources: IncomingSource[] };
+/** A plan as the PI gives it: in a revision, null keeps the part as the version before has it. */
+export type PlanOut = { plan: { [K in keyof PlanBody]: PlanBody[K] | null }; answers: RevisionOut[]; sources: IncomingSource[]; claims: ClaimOut[] };
+export type CritiqueOut = { verdict: "pass" | "revise"; issues: Array<ReviewIssueOut<IssueSeverity> & { kind: PlanIssue["kind"] }>; sources: IncomingSource[] };
 
-/** A plan (a revision answers every issue of the critique it follows: `issues`). */
-export function planProblems(d: PlanOut, issues: readonly string[], s: Pick<ResearchState, "sources" | "claims">): string[] {
-  const b = d.plan;
-  const problems = evidenceProblems(d, [["plan.supports", b.supports], ["plan.refutes", b.refutes]], s);
+/** The plan a PI's answer makes: each part it gives, the version before's for each it leaves null. */
+export function revisedPlan(previous: PlanBody | null, given: PlanOut["plan"]): PlanBody {
+  const body = { ...(previous ?? {}) } as Record<string, unknown>;
+  for (const k of PLAN_PARTS) if (given[k] !== null) body[k] = given[k];
+  return structuredClone(body) as unknown as PlanBody;
+}
+
+/**
+ * A plan. A revision (of `previous`) answers every issue of the critique it follows (`issues`) and, when you gave words
+ * for it (`note`), your request as the issue `user`; every part it changes is named by an answer, so it adds nothing
+ * no issue asked for.
+ */
+export function planProblems(d: PlanOut, issues: readonly string[], s: Pick<ResearchState, "sources" | "claims">, o: { previous: PlanBody | null; note: boolean }): string[] {
+  const given = d.plan;
+  const b = revisedPlan(o.previous, given);
+  const problems = evidenceProblems(d, ([["plan.supports", given.supports], ["plan.refutes", given.refutes]] as Array<[string, string | null]>)
+    .filter((x): x is [string, string] => x[1] !== null), s);
   d.claims.forEach((c, i) => c.replaces && problems.push(`claims[${i}].replaces: use null`));
-  if (!b.hypothesis.trim()) problems.push("plan.hypothesis is empty");
-  if (!b.supports.trim()) problems.push("plan.supports: say what result would support the hypothesis");
-  if (!b.refutes.trim()) problems.push("plan.refutes: say what result would refute it");
-  if (!b.baselines.length) problems.push("plan.baselines: name what the result is compared with");
-  if (!b.metrics.length) problems.push("plan.metrics: name how the result is measured");
-  if (!b.steps.length) problems.push("plan.steps: say how the work goes, step by step");
+  if (!o.previous) for (const k of PLAN_PARTS) if (given[k] === null) problems.push(`plan.${k} is null: the first version gives every part`);
+  if (!b.hypothesis?.trim()) problems.push("plan.hypothesis is empty");
+  if (!b.supports?.trim()) problems.push("plan.supports: say what result would support the hypothesis");
+  if (!b.refutes?.trim()) problems.push("plan.refutes: say what result would refute it");
+  if (!b.baselines?.length) problems.push("plan.baselines: name what the result is compared with");
+  if (!b.metrics?.length) problems.push("plan.metrics: name how the result is measured");
+  if (!b.steps?.length) problems.push("plan.steps: say how the work goes, step by step");
+  const owed = o.note ? [...issues, USER_REQUEST] : issues;
   const answered = new Set(d.answers.map((a) => a.issue));
-  for (const id of issues) if (!answered.has(id)) problems.push(`answers: answer issue ${id} (what you changed, or why not)`);
-  for (const a of d.answers) if (!issues.includes(a.issue)) problems.push(`answers: '${a.issue}' is not an issue of the critique (${issues.join(", ") || "none"})`);
+  for (const id of owed) {
+    if (!answered.has(id)) problems.push(id === USER_REQUEST ? `answers: answer what the user asked for this version, as the issue ${USER_REQUEST}` : `answers: answer issue ${id} (what you changed, or why not)`);
+  }
+  for (const a of d.answers) if (!owed.includes(a.issue)) problems.push(`answers: '${a.issue}' is not an issue of the critique (${owed.join(", ") || "none"})`);
+  if (o.previous) {
+    for (const part of unnamedChanges(changedParts(o.previous, b, PLAN_PARTS), d.answers)) {
+      problems.push(`plan.${part} differs from the version before, but no answer names it in parts: give null for ${part} to keep it as it was, ` +
+        "or, when an issue needs the change, name it in that issue's answer");
+    }
+  }
   return problems;
 }
 
-export function critiqueProblems(d: CritiqueOut, blocking: readonly string[], s: Pick<ResearchState, "sources">): string[] {
+/** A critique: its keys, its verdict, and (of a revision) its issues against the critique before and what the revision changed (`review`). */
+export function critiqueProblems(d: CritiqueOut, blocking: readonly string[], s: Pick<ResearchState, "sources">, review: ReviewContext): string[] {
   const problems = [...sourceProblems(d.sources), ...keysOf(d.issues, /^p\d+$/, "p1, p2…", "issues")];
   if (d.verdict === "pass" && d.issues.some((x) => blocking.includes(x.severity))) problems.push(`a plan with an issue of severity ${blocking.join(" or ")} is not a pass: say revise`);
   if (d.verdict === "revise" && !d.issues.length) problems.push("issues: say what to revise");
   d.issues.forEach((x, i) => !x.issue.trim() && problems.push(`issues[${i}].issue is empty`));
+  problems.push(...reviewProblems(d.issues, review));
   return problems;
 }

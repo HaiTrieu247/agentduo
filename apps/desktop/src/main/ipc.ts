@@ -12,13 +12,16 @@ import {
 } from "@agentduo/engine/team/identity";
 import { teamMembers } from "@agentduo/engine/team/config";
 import {
-  LINKS, parseDesktopRequest, ProtocolError, trustedSender, type Answer, type AppSnapshot, type CliStatus, type DesktopRequest, type DesktopResults,
-  type LauncherInfo, type SenderInfo, type UpdateState,
+  LINKS, parseDesktopRequest, ProtocolError, trustedSender, type Answer, type AppSnapshot, type CliRunResult, type CliStatus, type DesktopRequest, type DesktopResults,
+  type LatestVersion, type LauncherInfo, type SenderInfo, type UpdateState,
 } from "../shared/protocol.js";
+import type { Backend } from "@agentduo/engine/chat/commands";
+import type { Check } from "@agentduo/engine/system/doctor";
 import { diagnosticsText, type LogBuffer } from "./diagnostics.js";
 import type { PreferencesStore } from "./preferences.js";
 import type { ProjectManager } from "./projects.js";
-import { cliStatuses, clearSetting, readSettings, updateSetting, type Runner } from "./settings.js";
+import { cliDoctor, cliStatuses, clearSetting, readSettings, updateSetting, type Runner } from "./settings.js";
+import { latestVersion, runSetup, type Fetch, type SetupRunner } from "./cli-setup.js";
 import { readAccountUsage } from "./usage.js";
 
 export interface DesktopShell {
@@ -40,6 +43,11 @@ export interface DispatcherOptions {
   userData: string;
   logsDir: string;
   run?: Runner;
+  /** What runs a CLI's update or install (main/cli-setup.ts), and what looks up the latest versions on npm. */
+  runSetup?: SetupRunner;
+  fetch?: Fetch;
+  /** Where the latest versions are looked up: npm's registry by default; null, never (a test profile). */
+  npmRegistry?: string | null;
   /** The app's own updates (main/updates.ts). */
   updates?: { check(): Promise<UpdateState>; install(): void };
   /** The close protocol of "Mở" (quit, closing the window): takes the page's answer to a `documentCloseRequest`; false for one it does not know. */
@@ -48,7 +56,14 @@ export interface DispatcherOptions {
   prefsChanged?(): void;
 }
 
+/** How long npm's latest versions are kept before the Agents page looks them up again. */
+const LATEST_KEPT_MS = 10 * 60_000;
+
 export class Dispatcher {
+  /** The CLIs an update or install is running for: one at a time each. */
+  private readonly settingUp = new Set<Backend>();
+  private latest: { at: number; value: Promise<Record<Backend, LatestVersion>> } | null = null;
+
   constructor(private readonly o: DispatcherOptions) {}
 
   /** One request from the renderer, from `sender`: refused unless both are what main expects. */
@@ -73,16 +88,64 @@ export class Dispatcher {
     return { workspace, session: projectId ? this.o.projects.liveSession(projectId) : null, env: this.o.env() };
   }
 
+  private async view(t: ReturnType<Dispatcher["target"]>): Promise<ConfigurationView | null> {
+    try {
+      return await readSettings(t);
+    } catch {
+      return null; // a broken config: the CLIs are still checked, with their default names
+    }
+  }
+
   private async clis(projectId: string | null): Promise<{ clis: CliStatus[]; launcher: LauncherInfo }> {
     const t = this.target(projectId);
-    let view: ConfigurationView | null = null;
-    try {
-      view = await readSettings(t);
-    } catch {
-      view = null; // a broken config: the CLIs are still checked, with their default names
-    }
-    const clis = await cliStatuses({ view, env: t.env, cwd: t.workspace ?? process.cwd(), run: this.o.run });
+    const clis = await cliStatuses({ view: await this.view(t), env: t.env, cwd: t.workspace ?? process.cwd(), run: this.o.run });
     return { clis, launcher: this.o.launcher() ?? { sources: ["the app's environment"], shellProblem: null, entries: 0 } };
+  }
+
+  private async cliDoctor(projectId: string | null, backend: Backend): Promise<Check[]> {
+    const t = this.target(projectId);
+    return cliDoctor({ view: await this.view(t), backend, env: t.env, cwd: t.workspace ?? process.cwd(), run: this.o.run });
+  }
+
+  /**
+   * A CLI's update (its install, when it is missing): the command found again from the CLI as it is now, run only when
+   * it is the one the page showed, then both CLIs checked again and that one's Doctor.
+   */
+  private async setUp(r: { method: "cli.update" | "cli.install"; projectId: string | null; backend: Backend; command: string[] }): Promise<CliRunResult> {
+    const before = (await this.clis(r.projectId)).clis.find((c) => c.backend === r.backend)!;
+    const missing = before.state === "missing";
+    if (r.method === "cli.install" && !missing) throw new Error(`${before.configured} is installed already (${before.path}): Recheck the page.`);
+    if (r.method === "cli.update" && missing) throw new Error(`${before.configured} is not installed any more: Recheck the page.`);
+    const command = before.setup.command;
+    if (!command) throw new Error(before.setup.hint ?? "The app has no command for this CLI.");
+    if (command.length !== r.command.length || command.some((w, i) => w !== r.command[i])) {
+      throw new Error("The CLI changed since the page showed it: Recheck, then try again.");
+    }
+    if (this.settingUp.has(r.backend)) throw new Error(`${r.method === "cli.install" ? "An install" : "An update"} of ${before.configured} is running already.`);
+    this.settingUp.add(r.backend);
+    try {
+      const t = this.target(r.projectId);
+      this.o.logs.add(`${r.method}: ${command.join(" ")}`);
+      const ran = await runSetup(command, { env: t.env, cwd: t.workspace ?? process.cwd(), run: this.o.runSetup });
+      this.o.logs.add(`${r.method}: ${ran.timedOut ? "did not end in time" : `exited with ${ran.code}`}`);
+      const after = await this.clis(r.projectId);
+      return { ran, ...after, checks: await this.cliDoctor(r.projectId, r.backend) };
+    } finally {
+      this.settingUp.delete(r.backend);
+    }
+  }
+
+  /** npm's latest version of each CLI, kept a while (a failed lookup is not kept). */
+  private async latestVersions(): Promise<Record<Backend, LatestVersion>> {
+    if (!this.latest || Date.now() - this.latest.at > LATEST_KEPT_MS) {
+      const lookup = { fetch: this.o.fetch, registry: this.o.npmRegistry };
+      const value = Promise.all([latestVersion("claude", lookup), latestVersion("codex", lookup)]).then(([claude, codex]) => ({ claude, codex }));
+      this.latest = { at: Date.now(), value };
+      void value.then((v) => {
+        if (v.claude.error || v.codex.error) this.latest = null;
+      });
+    }
+    return this.latest.value;
   }
 
   private async answer(r: DesktopRequest): Promise<DesktopResults[keyof DesktopResults]> {
@@ -191,7 +254,8 @@ export class Dispatcher {
         const t = this.target(r.projectId);
         if (!t.workspace && r.scope !== "global") throw new Error("with no project open, only the user config can be changed");
         updateTeam({ workspace: t.workspace, env: t.env, pid: process.pid }, r.scope, r.team);
-        // Every live worker the file concerns reads it again (a team run already going keeps the team it started with).
+        // Every live worker the file concerns reads it again: a team run already going keeps its makeup, and its members'
+        // models, efforts and args follow from their next calls (Chat.followCrew).
         await projects.syncConfiguration(r.scope, r.projectId);
         const files = { workspace: t.workspace, env: t.env };
         return teamInfo(filesConfiguration(files).team, identityDirs(t.workspace, t.env), teamMembersSource(files));
@@ -206,7 +270,8 @@ export class Dispatcher {
         if (!t.workspace && r.scope !== "global") throw new Error("with no project open, only the user config can be changed");
         const o = { workspace: t.workspace, env: t.env, pid: process.pid };
         const info = r.method === "research.save" ? updateResearchMembers(o, r.scope, r.members) : resetResearchMembers(o, r.scope);
-        // Every live worker the file concerns reads it again (a research run already going keeps the members it started with).
+        // Every live worker the file concerns reads it again: a research run already going keeps its makeup, and its
+        // members' models, efforts and args follow from their next calls (Chat.followCrew).
         await projects.syncConfiguration(r.scope, r.projectId);
         return info;
       }
@@ -281,6 +346,13 @@ export class Dispatcher {
         await projects.syncConfiguration("global", null);
         return this.clis(null);
       }
+      case "cli.latest":
+        return this.latestVersions();
+      case "cli.update":
+      case "cli.install":
+        return this.setUp(r);
+      case "cli.doctor":
+        return { checks: await this.cliDoctor(r.projectId, r.backend) };
       case "doctor.run":
         return projects.session(r.projectId).request({ type: "doctor" });
       case "account.usage":

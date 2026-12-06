@@ -34,10 +34,12 @@ describe("a research job's row", () => {
     const j = job({ attempt: 2, retries: [{ attempt: 2, reason: "the agent timed out after 1800 s" }], searches: 3, fetches: 1, reads: 0 });
     const facts = Object.fromEntries(jobFacts(item(j, { lastAt: START + 60_000 }), START + 600_000));
     expect(facts).toMatchObject({
-      Member: "pi", "Runs on": "Claude Code · opus", State: "retrying (attempt 2 of 3)", "Running for": "10 min", "Last output": "9 min ago",
+      Member: "pi", "Runs on": "Claude Code · Newest Opus (opus)", State: "retrying (attempt 2 of 3)", "Running for": "10 min", "Last output": "9 min ago",
       Attempts: "2: the agent timed out after 1800 s", "Looked at": "3 search(es) · 1 page(s) fetched · 0 file(s) read", Logs: "047-plan-pi-I1.a*",
     });
     expect(Object.fromEntries(jobFacts(item(job({ cli: "codex", model: null })), START))["Runs on"]).toBe("Codex · its default model");
+    // The model the call ran on, with its version.
+    expect(Object.fromEntries(jobFacts(item(job({ model: "claude-fable-5-1" })), START))["Runs on"]).toBe("Claude Code · Fable 5.1");
     // An ended job has no "last output" any more.
     expect(quietFor(item(job({ state: "done" }), { lastAt: START }), START + 1000)).toBeNull();
   });

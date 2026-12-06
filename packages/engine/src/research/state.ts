@@ -19,7 +19,7 @@ export function newResearchState(id: string, request: string): ResearchState {
     plans: [], summary: null, decisions: [], members: [], searchable: {}, searchNotes: {}, blocked: null, outcome: null, written: null,
     messages: [{ seq: 1, at, from: "user", text: request }], advisorSeen: 0, sessions: {}, clarifications: [], waiting: null,
     usage: { calls: 0, unpricedCalls: 0, costUsd: 0, tokens: 0, workSec: 0, byMember: {} }, budget: null, warnings: [], seq: 1,
-    jobs: [], phases: [{ phase: "BRIEF", at }], report: null, ...laterStages(), told: [],
+    jobs: [], phases: [{ phase: "BRIEF", at }], report: null, ...laterStages(), told: [], autopilot: null,
   };
 }
 
@@ -94,6 +94,9 @@ export class ResearchStore {
     for (const [key, value] of Object.entries(laterStages())) (state as unknown as Record<string, unknown>)[key] ??= value;
     // A run saved before the advisor told its milestones: a phase it ended was answered then, in agentduo's words.
     state.told ??= state.answered.map((n) => `phase ${n}`);
+    state.autopilot ??= null;
+    // An autopilot of before the SSH key question: a server it checked counts as said ready.
+    if (state.autopilot) Object.assign(state.autopilot, { keyReady: state.autopilot.keyReady ?? !!state.autopilot.checked, serverProblem: state.autopilot.serverProblem ?? null, guided: state.autopilot.guided ?? false });
     return state;
   }
 

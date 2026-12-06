@@ -861,7 +861,7 @@ describe("a research run in the view", () => {
         endedAt: "2026-11-25T13:30:00.000Z", error: "the agent timed out after 1800 s" } },
     ]);
     expect(s.items.filter((i) => i.kind === "note").map((i) => (i as { text: string }).text)).toEqual([
-      "▸ scout-1 (Claude Code · sonnet): Survey T1: Judges",
+      "▸ scout-1 (Claude Code · Newest Sonnet (sonnet)): Survey T1: Judges",
       "✓ scout-1: Survey T1: Judges: 2 sources, 3 statements (3 min)",
       "✗ pi: Plan I1, version 2 failed (1 h 30 min, 3 attempts): the agent timed out after 1800 s",
     ]);

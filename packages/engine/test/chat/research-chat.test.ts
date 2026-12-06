@@ -4,6 +4,9 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { Chat, type ChatUi } from "../../src/chat/chat.js";
 import { parseInput } from "../../src/chat/commands.js";
+import type { Autopilot } from "../../src/research/model.js";
+import { ResearchRun } from "../../src/research/research.js";
+import { ResearchStore } from "../../src/research/state.js";
 import { EventBus, type DuoEvent, type ModelMap } from "../../src/events.js";
 import { testConfig } from "../helpers/config.js";
 import { FakeClis } from "../helpers/fake-clis.js";
@@ -62,13 +65,14 @@ const stopAtGates = (r: ClarificationRequest): ClarificationResponse => {
 };
 let clarifier: ScriptedClarifier;
 
-const newChat = () => {
+const newChat = (o: { conversationId?: string } = {}) => {
   const cfg = testConfig(fake, { gates: [] });
   cfg.research.max_parallel = 1;
   cfg.research.limits.max_idea_rounds = 1;
   const chat = new Chat({
     cfg, workspace, runsDir, configFile: join(workspace, ".agentduo", "config.yaml"), userConfigFile: join(t.path, "xdg", "agentduo", "config.yaml"),
     bus, decider: new ScriptedDecider(), ui, clarifier: (clarifier = new ScriptedClarifier([stopAtGates])), researchFetch: recorded,
+    ...(o.conversationId ? { conversationId: o.conversationId } : {}),
   });
   chats.push(chat);
   return chat;
@@ -110,6 +114,9 @@ describe("/research in the chat", () => {
     expect(parseInput("/research continue")).toEqual({ kind: "research", action: "continue", runId: null });
     expect(parseInput("/research continue 20261125-101500-x")).toEqual({ kind: "research", action: "continue", runId: "20261125-101500-x" });
     expect(parseInput("/research status of LLM judges")).toEqual({ kind: "research", action: "start", question: "status of LLM judges" });
+    expect(parseInput("/research autopilot on")).toEqual({ kind: "research", action: "autopilot", on: true });
+    expect(parseInput("/research autopilot OFF")).toEqual({ kind: "research", action: "autopilot", on: false });
+    expect(parseInput("/research autopilot for the paper")).toEqual({ kind: "research", action: "start", question: "autopilot for the paper" });
     expect(parseInput("/research")).toMatchObject({ kind: "usage" });
   });
 
@@ -153,9 +160,56 @@ describe("/research in the chat", () => {
     await chat.idle();
     expect(ui.lines.at(-1)).toContain("The research team stopped. /resume continues it");
     fake.setScenario(scenario());
+    // Settings → Research saved meanwhile (the host has the chat follow the files): the PI on another model.
+    const files = testConfig(fake, { gates: [] });
+    files.research.members = files.research.members.map((e) => (e.role === "pi" ? { ...e, model: "fable" } : e));
+    const before = fake.calls().filter((c) => c.member === "pi").length;
+    chat.followCrew(files);
     await chat.submit("/resume");
     expect(ui.lines.some((l) => l.includes("goes on. Your messages go to the advisor"))).toBe(true);
+    expect(ui.lines).toContain("This research run takes the new configuration from each member's next call: pi: model Newest Opus (opus) → Newest Fable (fable).");
     await chat.idle();
     expect(existsSync(join(workspace, "research", "position-bias-in-llm-judges", "README.md"))).toBe(true);
+    const pi = fake.calls().filter((c) => c.member === "pi").slice(before);
+    expect(pi.length).toBeGreaterThan(0);
+    for (const c of pi) expect(c.args[c.args.indexOf("--model") + 1]).toBe("fable");
+  });
+
+  it("a run its autopilot drives goes on by itself when its conversation opens again; one it handed back is only told", async () => {
+    const autopilot = (over: Partial<Autopilot> = {}): Autopilot => ({
+      on: true, at: "2026-12-01T00:00:00.000Z", place: "local", remote: null, hours: 12, runMinutes: 120, parallel: null, budget: { tokens: 20e6, cost: null },
+      paper: "As the plans suggest", retries: 0, held: null, checked: null, keyReady: false, serverProblem: null, guided: false, ...over,
+    });
+    const cfg = testConfig(fake, { gates: [] });
+    const { store, state } = ResearchRun.create({ runsDir, request: "What is known about position bias in LLM judges?", cfg, workspace, bus: new EventBus(), conversationId: "conv-ap" });
+    Object.assign(state, { conversationId: "conv-ap", stage: 2, phase: "EXPERIMENTS", autopilot: autopilot({ held: "the token limit (100 tokens) was reached" }) });
+    store.save(state);
+    let chat = newChat({ conversationId: "conv-ap" });
+    await chat.greet();
+    expect(ui.lines.at(-1)).toBe(`Research run ${state.id} (What is known about position bias in LLM judges?) is stopped in EXPERIMENTS. Its autopilot stopped: the token limit (100 tokens) was reached. Type /resume to continue it.`);
+    await chat.idle();
+    expect(events.some((e) => e.type.startsWith("research."))).toBe(false);
+    await chat.stop();
+    // Off hands the decisions back, without running it.
+    chat = newChat({ conversationId: "conv-ap" });
+    await chat.submit("/research autopilot off");
+    expect(ui.lines.at(-1)).toBe("Autopilot off: the run asks you again at each step.");
+    expect(new ResearchStore(runsDir, state.id).load().autopilot).toMatchObject({ on: false });
+    await chat.stop();
+    // Driven and not held: it goes on as soon as the conversation opens.
+    store.save({ ...store.load(), autopilot: autopilot() });
+    events.length = 0;
+    chat = newChat({ conversationId: "conv-ap" });
+    await chat.greet();
+    expect(ui.lines.at(-1)).toBe(`Research run ${state.id} (What is known about position bias in LLM judges?) goes on by itself: its autopilot drives. Esc stops it; /research autopilot off hands the decisions back to you.`);
+    await waitUntil(() => events.some((e) => e.type === "research.started"));
+    expect(events.find((e) => e.type === "research.phase")).toMatchObject({ phase: "EXPERIMENTS" });
+    expect(ui.lines.some((l) => l.startsWith("Budget:"))).toBe(false);
+  });
+
+  it("/research autopilot needs a run of this conversation in its experiments", async () => {
+    const chat = newChat();
+    await chat.submit("/research autopilot on");
+    expect(ui.lines.at(-1)).toBe("No research run of this conversation is going on: the autopilot is chosen at the gate to the experiments.");
   });
 });

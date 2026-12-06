@@ -243,18 +243,39 @@
         "additionalProperties": false,
         "required": [
           "issue",
-          "answer"
+          "answer",
+          "parts"
         ],
         "properties": {
           "issue": {
-            "type": "string"
+            "type": "string",
+            "description": "The check's issue id; user for what the user asked for this version; evaluator_check for the failed evaluator check"
           },
           "answer": {
-            "type": "string"
+            "type": "string",
+            "description": "What you changed, or why not"
+          },
+          "parts": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "metrics",
+                "runs",
+                "seeds",
+                "aggregate",
+                "supports",
+                "refutes",
+                "eval",
+                "notes",
+                "evaluator"
+              ]
+            },
+            "description": "The parts you changed for it (none when you changed nothing)"
           }
         }
       },
-      "description": "Your answer to each issue of the check this version follows"
+      "description": "Your answer to each issue of the check this version follows, with the parts you changed for it (evaluator: the files of eval/)"
     },
     "note": {
       "type": [

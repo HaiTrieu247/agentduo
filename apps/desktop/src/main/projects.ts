@@ -28,6 +28,8 @@ export interface DesktopHost {
   pickFiles(): Promise<string[]>;
   copy(text: string): void;
   notify?(title: string, body: string): void;
+  /** Keeps the computer from sleeping while some `key` holds it (a research run its autopilot drives). */
+  keepAwake?(key: string, on: boolean): void;
 }
 
 export interface ProjectManagerOptions {
@@ -203,6 +205,11 @@ export class ProjectManager {
       onQuestion: (conversation, kind, text) => {
         if (this.activeProject === p.id && this.activeConversation === conversation) return;
         this.o.host.notify?.(kind === "decision" ? "AgentDuo needs your decision" : kind === "question" ? "An agent asks you a question" : "Claude asks for permission", text.slice(0, 160));
+      },
+      // A research run its autopilot drives: the computer stays awake while it runs, and you are told when it ends.
+      onAutopilot: (conversation, running, ended) => {
+        this.o.host.keepAwake?.(`${p.id}\n${conversation}`, running);
+        if (ended) this.o.host.notify?.("Research autopilot", ended.slice(0, 160));
       },
       onNewConversation: () => this.o.post({ type: "menu", command: "newConversation" }),
       // Another window (`duo`, VS Code) started or continued a conversation of this project.

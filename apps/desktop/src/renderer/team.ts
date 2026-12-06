@@ -4,7 +4,7 @@
 // role, picked from Roles, its level, CLI, model, group and how many), and makes a new level or group on the way; each
 // member's row opens its role's, its level's and its own identity text. Everything is saved through main, which checks
 // the team can start before it writes the configuration, and names identity files by kind and name only.
-import { CLAUDE_EFFORTS, CLAUDE_MODELS, CODEX_EFFORTS, type ModelChoice } from "@agentduo/engine/chat/commands";
+import { CLAUDE_EFFORTS, CLAUDE_MODELS, CODEX_EFFORTS, modelName, type ModelChoice } from "@agentduo/engine/chat/commands";
 import type { TeamEdit } from "@agentduo/engine/config/configuration";
 import { memberNames, rolesToWrite, TEAM_DEFAULTS, teamConfigErrors, type RoleKind } from "@agentduo/engine/team/config";
 import type { TeamIdentityFile } from "@agentduo/engine/team/model";
@@ -499,11 +499,11 @@ export async function teamPage(projectId: string | null, o: { codexModels(): rea
     const fromLevel = f.level === NEW ? {} : draft.levels[f.level]?.[f.cli] ?? {};
     const levelWord = f.level === NEW ? "the new level's" : `${f.level}'s`;
     const listed = f.cli === "claude" ? CLAUDE_MODELS : o.codexModels() ?? [];
-    const labelOf = (id: string) => listed.find((m) => m.id === id)?.label ?? id;
+    const labelOf = (id: string) => listed.find((m) => m.id === id)?.label ?? modelName(id);
     const model = el("div", { class: "form-line" },
       select([
-        ["", fromLevel.model ? `${labelOf(fromLevel.model)} (${levelWord})` : "The CLI's own model"],
-        ...(f.model && !f.customModel && !listed.some((m) => m.id === f.model) ? [[f.model, f.model] as [string, string]] : []),
+        ["", fromLevel.model ? `${labelOf(fromLevel.model)} · ${levelWord}` : "The CLI's own model"],
+        ...(f.model && !f.customModel && !listed.some((m) => m.id === f.model) ? [[f.model, modelName(f.model)] as [string, string]] : []),
         ...listed.map((m): [string, string] => [m.id, m.label]),
         [OTHER_MODEL, "Other model…"],
       ], f.customModel ? OTHER_MODEL : f.model, (v) => {

@@ -5,6 +5,7 @@
   "required": [
     "summary",
     "files",
+    "environment",
     "batch",
     "answers",
     "note"
@@ -20,6 +21,40 @@
         "type": "string"
       },
       "description": "The files you wrote or changed, relative to the experiment's folder"
+    },
+    "environment": {
+      "anyOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "files",
+            "check",
+            "install"
+          ],
+          "properties": {
+            "files": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "The files that list what the code needs (code/requirements.txt), relative to the experiment's folder"
+            },
+            "check": {
+              "type": "string",
+              "description": "Run in code/: exits 0 only when everything the runs need is there (the language's version, each package, each tool)"
+            },
+            "install": {
+              "type": "string",
+              "description": "Run in code/: installs what is missing, without a password or a prompt"
+            }
+          }
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "What the code needs on the machine its runs run on; null only when it needs nothing beyond what the language itself comes with"
     },
     "batch": {
       "type": "object",

@@ -141,7 +141,10 @@ A member may have a `group` (an area of the work). With groups:
 
 `team:` in `config.yaml`, layered like every other key (defaults → user config → project). Structure and identity
 files are `next-run` (fixed when a run starts and copied into the run); a member's model, effort and args are
-`next-call`.
+`next-call` (built 2026-12-06, `crew/profiles.ts`, shared with research mode): a member of the run with the same name,
+role and CLI takes them from the configuration in force at its next call, when the run starts or resumes and while it
+goes on (`Chat.followCrew`, after Settings → Team saves or before new work in `duo`); the run keeps them in its state
+(`profiles`), and the chat says what changed and what of the makeup (roles, members, CLIs, levels, groups) it kept.
 
 ```yaml
 team:

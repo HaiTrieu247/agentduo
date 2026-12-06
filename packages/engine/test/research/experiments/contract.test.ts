@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
-  aggregated, answersProblems, batchProblems, contractCheckProblems, contractProblems, evalCheckProblems, runReviewProblems, verdictOf, type BatchRunOut,
+  aggregated, answersProblems, batchProblems, batchRuns, contractCheckProblems, contractProblems, environmentProblems, evalCheckProblems, runReviewProblems, verdictOf,
+  type BatchRunOut,
 } from "../../../src/research/experiments/contract.js";
 import type { Batch, ContractBody, ExpRun } from "../../../src/research/model.js";
 import { researchOut } from "../../helpers/research-builders.js";
@@ -47,9 +48,11 @@ describe("contractProblems", () => {
 
 describe("the critics' verdicts", () => {
   it("a contract check passes with no blocking issue and asks to revise with one", () => {
-    expect(contractCheckProblems({ verdict: "pass", issues: [{ severity: "low" }] }, ["critical", "high"])).toEqual([]);
-    expect(contractCheckProblems({ verdict: "pass", issues: [{ severity: "high" }] }, ["critical", "high"])[0]).toMatch(/^verdict is pass, but 1 issue/);
-    expect(contractCheckProblems({ verdict: "revise", issues: [] }, ["critical", "high"])[0]).toMatch(/^verdict is revise, but no issue/);
+    const first = { version: 1, previous: null, used: [], changed: [], blocking: ["critical", "high"] };
+    const issue = (severity: "low" | "high") => ({ key: "k1", severity, kind: "rule" as const, issue: "Looser", parts: ["supports"], unsettled: null, late_reason: null });
+    expect(contractCheckProblems({ verdict: "pass", issues: [issue("low")] }, ["critical", "high"], first)).toEqual([]);
+    expect(contractCheckProblems({ verdict: "pass", issues: [issue("high")] }, ["critical", "high"], first)[0]).toMatch(/^verdict is pass, but 1 issue/);
+    expect(contractCheckProblems({ verdict: "revise", issues: [] }, ["critical", "high"], first)[0]).toMatch(/^verdict is revise, but no issue/);
   });
 
   it("a run review's evidence starts with a file of the experiment, and fix or bad rests on a blocking finding", () => {
@@ -90,6 +93,33 @@ describe("batchProblems", () => {
       "the full batch needs 2 run(s) of baseline, each with its own seed (it has 1)",
       "the full batch needs 2 run(s) of idea, each with its own seed (it has 2)",
     ]);
+  });
+});
+
+describe("environmentProblems", () => {
+  const there = new Set(["code/requirements.txt", "code/environment.yml"]);
+  const exists = (p: string) => there.has(p);
+  const env = (over = {}) => ({ files: ["code/requirements.txt"], check: "python -c 'import numpy'", install: "pip install -r requirements.txt", ...over });
+
+  it("an environment names its files, each one there in code/, and gives a check and an install; none needs nothing", () => {
+    expect(environmentProblems(null, exists)).toEqual([]);
+    expect(environmentProblems(env(), exists)).toEqual([]);
+    expect(environmentProblems(env({ files: ["code\\environment.yml"] }), exists)).toEqual([]);
+    expect(environmentProblems(env({ files: [" "], check: " ", install: "" }), exists)).toEqual([
+      "environment.files is empty: name the files that list what the code needs (code/requirements.txt), or give environment null when it needs nothing",
+      "environment.check is empty: give a command, run in code/, that exits 0 only when everything the runs need is there",
+      "environment.install is empty: give a command, run in code/, that installs what is missing",
+    ]);
+    expect(environmentProblems(env({ files: ["requirements.txt", "code/../eval/x.txt", "code/pyproject.toml"] }), exists)).toEqual([
+      "environment.files: requirements.txt must be a path from your folder into code/ (code/requirements.txt)",
+      "environment.files: code/../eval/x.txt must be a path from your folder into code/ (code/requirements.txt)",
+      "environment.files: code/pyproject.toml does not exist; write it first",
+    ]);
+  });
+
+  it("a batch's runs leave out its environment's steps", () => {
+    const step = { ...run("x", null), id: "R9", name: "environment check", kind: "env" } as ExpRun;
+    expect(batchRuns({ runs: [run("idea", 0.9), step, run("baseline", 0.7)] }, "B3").map((r) => r.name)).toEqual(["idea", "baseline"]);
   });
 });
 

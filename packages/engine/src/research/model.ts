@@ -7,6 +7,8 @@ import type { Attachment } from "../inputs/attachment-types.js";
 import type { MemberSession } from "../team/state.js";
 import type { RunBudget } from "../workflow/state.js";
 import type { RoundLimit } from "./config.js";
+import type { RevisionAnswer } from "./revisions.js";
+import type { CrewProfiles } from "../crew/profiles.js";
 
 export type ResearchPhase = "BRIEF" | "SURVEY" | "GAPS" | "IDEAS" | "PLAN" | "DOSSIER" | "EXPERIMENTS" | "PAPER" | "DONE" | "ABORTED";
 export type ResearchRole = "advisor" | "pi" | "scout" | "critic" | "engineer";
@@ -218,6 +220,12 @@ export interface PlanIssue {
   severity: IssueSeverity;
   kind: "validity" | "baseline" | "feasibility" | "scope";
   issue: string;
+  /** The plan's parts it is about (absent in an older run). */
+  parts?: string[];
+  /** An issue the critique before raised too: why the PI's answer does not settle it. */
+  unsettled?: string | null;
+  /** A new blocking issue on parts the revision left alone: why the critic did not raise it before. */
+  late?: string | null;
 }
 
 export interface Critique {
@@ -231,24 +239,31 @@ export interface Critique {
 export interface IdeaPlan {
   idea: string;
   versions: PlanBody[];
-  /** The PI's answers to the critique each version follows (by version, from 1); absent in a plan of no revision. */
-  answers?: Array<Array<{ issue: string; answer: string }>>;
+  /** The PI's answers to the critique each version follows (by version, from 1), with the parts each changed; absent in a plan of no revision. */
+  answers?: RevisionAnswer[][];
   critiques: Critique[];
-  status: "drafting" | "frozen" | "contested";
+  /** dropped: you stopped its planning (drop_plans, confirmed), at `dropped`: it is planned no further and goes on to no experiment. */
+  status: "drafting" | "frozen" | "contested" | "dropped";
   frozen: { version: number; at: string; digest: string } | null;
+  /** When you dropped it, and how many versions it had then. */
+  dropped?: { version: number; at: string } | null;
   /** The versions it may reach, as you answered for it when it was contested (absent: research.limits.max_plan_rounds). */
   allowed?: RoundLimit;
   /** The version you were last asked about while it was contested (absent: not asked; a new version asks again). */
   asked?: number;
   /** Your words for its next version, given with the answer that sent it back to the PI (null once that version is written). */
   note?: string | null;
+  /** The ledger's statements the PI's last version gave again word for word, which agentduo kept under their ids (`addClaims`'s `reuse`); absent or null: none. */
+  repeated?: string[] | null;
 }
 
 /** A decision of the user's, for the dossier and the report. */
 export interface Decision {
-  kind: "brief" | "ideas" | "dossier" | "plans" | "contracts" | "gate" | "run_setup" | "batch" | "paper_setup" | "deviation";
+  kind: "brief" | "ideas" | "dossier" | "plans" | "drop_plans" | "contracts" | "fixes" | "gate" | "run_setup" | "batch" | "paper_setup" | "deviation" | "autopilot";
   at: string;
   text: string;
+  /** Taken by the autopilot, by its rules, on the user's behalf (absent: the user's own). */
+  by?: "autopilot";
 }
 
 export interface MemberInfo {
@@ -270,9 +285,13 @@ export interface ResearchMessage {
   attachments?: Attachment[];
 }
 
-/** What the run waits for from the user: an approval, the contested plans, a gate, a batch, a batch's outputs, or the advisor's questions. */
+/**
+ * What the run waits for from the user: an approval, the contested plans or contracts, the experiments stopped at the fix
+ * limit, a gate, a batch, a batch's outputs, the advisor's questions, the autopilot's form, or whether the SSH key to its
+ * server is set up.
+ */
 export interface ResearchWaiting {
-  kind: "brief" | "ideas" | "dossier" | "plans" | "contracts" | "questions" | "gate" | "run_setup" | "batch" | "upload" | "paper_setup";
+  kind: "brief" | "ideas" | "dossier" | "plans" | "drop_plans" | "contracts" | "fixes" | "questions" | "gate" | "run_setup" | "batch" | "upload" | "paper_setup" | "autopilot" | "ssh_key";
   requestId: string;
   /** What it is about: a batch (B3) for `batch` and `upload`, the stage a gate leads to ("2", "3"). */
   subject?: string;
@@ -335,8 +354,59 @@ export interface ResearchReport {
 
 // ------------------------------------------------------------------ phase 2: experiments (2026-11-25-agentduo-research-experiments-paper-design.md)
 
-export type RunPlace = "local" | "elsewhere";
+/** Where a batch runs: this machine, somewhere the user runs it, or a server agentduo reaches over SSH (the autopilot's). */
+export type RunPlace = "local" | "elsewhere" | "remote";
 export type Handover = "each" | "together";
+
+/** A server agentduo runs batches on over SSH (key login only): its host, the folder there, what prepares each run. */
+export interface RemoteHost {
+  /** An ssh host: a name of ~/.ssh/config, or user@host. */
+  host: string;
+  /** The folder there that holds every research run's copy (relative to the home folder, or absolute). */
+  dir: string;
+  /** A command each run starts with (conda activate exp; source venv/bin/activate); null: none. */
+  setup: string | null;
+}
+
+/**
+ * The autopilot (design: 2026-12-01-agentduo-research-autopilot-design.md): turned on at the gate to phase 2, it answers
+ * every later stop by agentduo's rules, through the same path the user's answers take, until the paper is written. It
+ * never raises a limit, never grants a deviation and never deletes anything; a limit reached or a job that keeps failing
+ * hands the run back to the user (`held`).
+ */
+export interface Autopilot {
+  on: boolean;
+  /** When the user turned it on (the form). */
+  at: string;
+  /** Where every batch runs: this machine, or the server. */
+  place: "local" | "remote";
+  remote: RemoteHost | null;
+  /** Hours of runs in all (on this machine or the server). */
+  hours: number;
+  /** A run is stopped after this long (null: the run setup's). */
+  runMinutes: number | null;
+  /** Runs at once (null: research.limits.max_parallel_runs). */
+  parallel: number | null;
+  /** The budget for the rest of the run, on top of what it used when the form was answered (null: no such limit). */
+  budget: { tokens: number | null; cost: number | null };
+  /** What the user said of the paper (its language, length, template), for the advisor's paper setup. */
+  paper: string;
+  /** Times a job that failed twice was started again by the autopilot (at most 3). */
+  retries: number;
+  /** Why it handed the run back to the user (a limit, a job that kept failing, Esc); null: it drives. */
+  held: string | null;
+  /** When agentduo last found the server ready (logged in with the key, rsync and timeout there); null: not yet. */
+  checked: string | null;
+  /**
+   * The user said `ssh <host>` logs in from here without a password (the SSH key question, after the form): agentduo then
+   * checks it. False: not said yet, or a check found otherwise; until the check passes the autopilot drives nothing.
+   */
+  keyReady: boolean;
+  /** What the last check of the server found wrong (shown with the SSH guide); null: none. */
+  serverProblem: string | null;
+  /** The SSH guide was shown: the question then offers to check again, to run on this machine, or to turn the autopilot off. */
+  guided: boolean;
+}
 
 /** How and where the experiments run, as the advisor wrote it and the user approved it (by version). */
 export interface RunSetup {
@@ -347,6 +417,8 @@ export interface RunSetup {
   local: { hardware: string | null; environment: string; notes: string | null };
   /** Somewhere the user runs things themselves; kind "none": nowhere. */
   elsewhere: { kind: "none" | "colab" | "server" | "cluster"; how: string | null; hardware: string | null };
+  /** The server batches run on over SSH (the autopilot's; absent: none). */
+  remote?: RemoteHost;
   /** Per idea: where its pilot and full batches run by default, and the form of its code. */
   ideas: Array<{ idea: string; pilot: RunPlace; full: RunPlace; form: "scripts" | "notebook" | "slurm" }>;
   /**
@@ -408,7 +480,11 @@ export interface ContractCheck {
   by: string;
   sameCli: boolean;
   verdict: "pass" | "revise";
-  issues: Array<{ id: string; severity: IssueSeverity; kind: "rule" | "metric" | "evaluator" | "runs" | "other"; issue: string }>;
+  issues: Array<{
+    id: string; severity: IssueSeverity; kind: "rule" | "metric" | "evaluator" | "runs" | "other"; issue: string;
+    /** As a plan's issue (absent in an older run). */
+    parts?: string[]; unsettled?: string | null; late?: string | null;
+  }>;
 }
 
 export interface RunFinding {
@@ -454,8 +530,12 @@ export interface Experiment {
   engineer: string;
   step: ExperimentStep;
   contracts: ContractBody[];
-  /** The PI's answers to the check each contract version follows (by version, from 1). */
-  answers?: Array<Array<{ issue: string; answer: string }>>;
+  /** The PI's answers to the check each contract version follows (by version, from 1), with the parts each changed. */
+  answers?: RevisionAnswer[][];
+  /** The files of eval/ each contract version changed from the one before (by version, from 1; absent in an older run). */
+  evalChanges?: string[][];
+  /** Those changes line by line, for the critic's check (by version, from 1). */
+  evalDiffs?: string[];
   checks: ContractCheck[];
   /** Why the evaluator check failed, for the PI's next turn (null: it did not). */
   evalFailure: string | null;
@@ -467,12 +547,19 @@ export interface Experiment {
   evalEdited?: boolean;
   reviews: RunReview[];
   verdict: Verdict | null;
-  /** Why it ended before a verdict on a full batch (a contested contract, too many fixes, a skipped batch). */
+  /** Why it ended before a verdict on a full batch (a contested contract, the fix limit, a skipped batch). */
   ended: string | null;
   /** The engineer's notes of its last turn. */
   notes: string | null;
   /** What you asked to change instead of approving its last batch, for the next turn of its author. */
   asked?: string | null;
+  /**
+   * Why its last batch's environment step failed (the install, or the check after it), with the steps' logs, for its
+   * engineer's next turn (null once that turn proposed a batch again).
+   */
+  envFailure?: string | null;
+  /** Its batches in a row whose environment could not be readied (none since one was ready, or the autopilot handed the run back). */
+  envRounds?: number;
   /** Its contract stayed contested (the critic did not pass it, or its evaluator check failed, at its last allowed version). */
   contested?: boolean;
   /** The contract versions you allowed when you sent it back to the PI (absent: the run's `max_contract_rounds`). */
@@ -481,18 +568,32 @@ export interface Experiment {
   roundsAsked?: number;
   /** Your words for the contract's next version, for the PI (null once that version is written). */
   contractNote?: string | null;
+  /**
+   * It stopped because the critic still asked for a fix at its last allowed round, of its pilot or of its full batch's
+   * audit: no verdict (absent: it did not; an older run's says so in `ended`: `stoppedAtFixes`).
+   */
+  fixStopped?: "pilot" | "audit";
+  /** The fix rounds you allowed when you let its fixes go on (absent: the run's `max_fix_rounds`). */
+  fixAllowed?: RoundLimit;
+  /** Its `fixRounds` when you were last asked whether the fixes go on. */
+  fixAsked?: number;
+  /** Your words, given when you let the fixes go on, for its engineer's next turn (null once that turn ran). */
+  fixNote?: string | null;
 }
 
 export type ExpRunState = "proposed" | "queued" | "running" | "waiting" | "done" | "failed" | "lost" | "timed_out" | "skipped";
 
-/** A run of the ledger: one command of an approved batch, or one run of the evaluator on its own outputs. */
+/**
+ * A run of the ledger: one command of an approved batch, one run of the evaluator on its own outputs, or one step of a
+ * batch's environment (kind `env`: its check, its install, its check again), which is not one of the batch's runs.
+ */
 export interface ExpRun {
   /** R12: agentduo's. */
   id: string;
   idea: string;
   batch: string;
   name: string;
-  kind: "baseline" | "idea" | "ablation" | "eval";
+  kind: "baseline" | "idea" | "ablation" | "eval" | "env";
   purpose: string;
   /** As approved; {out} stands for its output folder. */
   command: string;
@@ -506,7 +607,7 @@ export interface ExpRun {
   state: ExpRunState;
   /** Its folder, relative to the workspace (…/runs/R12). */
   dir: string;
-  /** The wrapper's process id while it runs on this machine. */
+  /** The wrapper's process id while it runs (on this machine, or on the server for a remote run). */
   pid: number | null;
   startedAt: string | null;
   endedAt: string | null;
@@ -518,6 +619,19 @@ export interface ExpRun {
   /** The digest of the frozen evaluator that scored it. */
   scoredWith: string | null;
   scoreError: string | null;
+}
+
+/**
+ * What an experiment's code needs on the machine its runs run on, as its engineer gave it with a batch: the files that
+ * list it, a command that passes only when all of it is there, and one that installs what is missing (both run in code/).
+ */
+export interface BatchEnvironment {
+  /** Relative to the experiment's folder (code/requirements.txt). */
+  files: string[];
+  check: string;
+  install: string;
+  /** Its steps on the machine the batch was approved for, in order (env runs: check, install, check again). */
+  runs: string[];
 }
 
 /** A batch of runs the user approves at once. */
@@ -539,6 +653,11 @@ export interface Batch {
   nothingBack?: boolean;
   /** Run elsewhere: the batches handed over with it, by id ("B8,B9"; absent: itself alone), asked for their outputs at once. */
   handover?: string;
+  /**
+   * Its environment: on this machine or the server, its runs start only once its check passed (after an install when
+   * the first check failed); elsewhere, the runbook starts with it. Absent: none (code that needs nothing to be installed).
+   */
+  env?: BatchEnvironment;
 }
 
 /** A change of a frozen contract the user granted: the paper must mention it. */
@@ -612,7 +731,8 @@ export interface Paper {
 /** Whether a member can search: seen in one of its turns ("yes"), refused ("no"), or not known yet (absent). */
 export type Searchable = "yes" | "no";
 
-export interface ResearchState {
+/** `profiles`, `followed`: the members' models, efforts and args taken from the configuration in force (crew/profiles.ts). */
+export interface ResearchState extends CrewProfiles {
   version: number;
   kind: "research";
   id: string;
@@ -689,6 +809,13 @@ export interface ResearchState {
   paperSetups: PaperSetup[];
   approvedPaperSetup: number | null;
   paper: Paper | null;
+  /**
+   * Papers written before /research continue reopened phase 2 (an experiment stopped at the fix limit): each set aside in
+   * its folder of the dossier (paper-1/…) when the next one starts.
+   */
+  earlierPapers?: Array<{ folder: string; at: string; ideas: string[]; best: number | null }>;
+  /** How many gates there were when /research continue last reopened phase 2 after its gate: the gate to the paper is asked again after them. */
+  reopenedAfter?: number;
   /** The phases whose end agentduo reached (2, 3): EXPERIMENTS.md or the paper written. */
   answered: number[];
   /**
@@ -697,4 +824,6 @@ export interface ResearchState {
    * gate, the run done) waits for it.
    */
   told: string[];
+  /** The autopilot (null: never turned on). */
+  autopilot: Autopilot | null;
 }

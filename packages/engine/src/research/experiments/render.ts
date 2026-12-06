@@ -1,9 +1,9 @@
 // What phase 2 shows (pure): the run setup and a batch as the user approves them, a contract as a prompt shows it,
 // EXPERIMENTS.md (from the run ledger), the phase's last answer and its numbers for REPORT.md. agentduo's words only.
 import type { Batch, ContractBody, Experiment, ExpRun, ResearchState, RunSetup } from "../model.js";
-import { aggregated, clauseText } from "./contract.js";
+import { aggregated, batchRuns, clauseText, stoppedAtFixes } from "./contract.js";
 
-const PLACE = { local: "this machine", elsewhere: "elsewhere" } as const;
+const PLACE = { local: "this machine", elsewhere: "elsewhere", remote: "the server" } as const;
 const posix = (p: string): string => p.replace(/\\/g, "/");
 const cell = (text: string | number | null | undefined): string => String(text ?? "—").replace(/\s*\n\s*/g, " ").replace(/\|/g, "\\|");
 const num = (v: number): string => (Number.isInteger(v) ? String(v) : v.toPrecision(4));
@@ -24,12 +24,15 @@ export function setupText(u: RunSetup, s: ResearchState): string {
     `## Run setup v${u.version}`,
     localLine(u),
     u.elsewhere.kind === "none" ? "Elsewhere: nowhere (every batch runs on this machine)." : `Elsewhere: ${u.elsewhere.kind}${u.elsewhere.hardware ? `, ${u.elsewhere.hardware}` : ""}${u.elsewhere.how ? `: ${u.elsewhere.how}` : ""}.`,
-    "Per idea:",
-    ...u.ideas.map((x) => {
+    u.remote ? `The server: ${u.remote.host}, in ${u.remote.dir}${u.remote.setup ? `; each run starts with \`${u.remote.setup}\`` : ""}. agentduo copies the experiments ` +
+      "folder there over SSH, runs each command in its experiment's code/ folder, and brings each run's folder back to score it here." : "",
+    // The list ends with a blank line, so the lines after it are not read as part of its last item (the chat draws this
+    // text as Markdown).
+    ["Per idea:", ...u.ideas.map((x) => {
       const p = plan(x.idea);
       const compute = p?.frozen ? p.versions[p.frozen.version - 1]?.compute : null;
       return `- ${x.idea}: the pilot on ${PLACE[x.pilot]}, the full batch on ${PLACE[x.full]}; code as ${x.form}${compute ? `; the plan's compute: ${compute}` : ""}`;
-    }),
+    })].join("\n") + "\n",
     u.ideas.some((x) => x.pilot === "elsewhere" || x.full === "elsewhere")
       ? `Hand-over of batches run ${awayText(u)}: ${u.handover === "together" ? "together (every experiment's pilots at once, then every full batch, with one runbook of every command)" : "each on its own, as soon as it is ready"}.`
       : "",
@@ -61,9 +64,20 @@ export function batchLines(runs: readonly ExpRun[]): string {
 /** Where a setup's elsewhere is, as a place: "on the server". */
 export const awayText = (u: RunSetup | null): string => (u && u.elsewhere.kind !== "none" ? `on the ${u.elsewhere.kind}` : "elsewhere");
 
+/**
+ * A batch's environment as its approval shows it, before its runs (empty when it has none): what its code needs, and
+ * the steps agentduo runs first on the machine it runs on, or the runbook's (`away`).
+ */
+export function envLines(b: Batch, away = false): string {
+  if (!b.env) return "";
+  const steps = away ? "run_all.sh runs first" : "agentduo runs first, there";
+  return `Its environment (what the code needs: ${b.env.files.join(", ")}), which ${steps}, in code/: \`${b.env.check}\`; if that fails, \`${b.env.install}\`, ` +
+    "then the check again. Its runs start only once the check passes.\n";
+}
+
 export function batchText(b: Batch, runs: readonly ExpRun[], cwd: string): string {
   const what = b.kind === "eval" ? "the evaluator check" : `the ${b.kind} batch`;
-  return [`## ${b.id}: ${b.idea}, ${what}`, `Proposed by ${b.by}. Each command runs in ${posix(cwd)}:`, batchLines(runs)].join("\n");
+  return [`## ${b.id}: ${b.idea}, ${what}`, `Proposed by ${b.by}. Each command runs in ${posix(cwd)}:`, envLines(b).trimEnd(), batchLines(runs)].filter(Boolean).join("\n");
 }
 
 const stateWord = (r: ExpRun): string => {
@@ -93,13 +107,16 @@ export function experimentsDoc(s: ResearchState): string {
     if (e.reviews.length) out.push("### Reviews", "", ...e.reviews.map((r) => `- ${r.kind} of ${r.batch} by ${r.by}${r.sameCli ? " (same CLI)" : ""}: ${r.verdict}` +
       `${r.findings.length ? `: ${r.findings.map((f) => `${f.id} [${f.severity}] ${f.issue} (${f.evidence})`).join("; ")}` : ""}`), "");
     for (const b of s.batches.filter((x) => x.idea === e.idea)) {
-      const runs = s.runs.filter((r) => r.batch === b.id);
+      const runs = batchRuns(s, b.id);
+      const steps = (b.env?.runs ?? []).map((id) => s.runs.find((r) => r.id === id)).filter((r): r is ExpRun => !!r);
       out.push(`### ${b.id}: ${b.kind === "eval" ? "the evaluator check" : `${b.kind} batch`} (${b.decision === null ? "not decided" : b.decision === "skip" ? "skipped" : `run ${PLACE[b.decision]}`})`, "",
+        ...(b.env ? [`Environment: ${b.env.files.join(", ")}; check \`${cell(b.env.check)}\`, install \`${cell(b.env.install)}\`` +
+          `${steps.length ? `; ${steps.map((r) => `${r.id} ${r.name.replace(/^environment /, "")}: ${stateWord(r)}`).join(", ")}` : ""}.`, ""] : []),
         "| Run | Name | Seed | Where | State | Took | Metrics | Command |", "|---|---|---|---|---|---|---|---|",
         ...runs.map((r) => `| ${r.id} | ${cell(r.name)} | ${r.seed ?? "—"} | ${r.where ?? "—"} | ${cell(stateWord(r))} | ${r.startedAt && r.endedAt && r.where === "local" ? `${Math.round((Date.parse(r.endedAt) - Date.parse(r.startedAt)) / 1000)} s` : "—"} | ${cell(metricsText(r))} | \`${cell(r.command)}\` |`), "");
     }
     if (c && e.verdict?.batch) {
-      const values = aggregated(c, s.runs.filter((r) => r.batch === e.verdict!.batch));
+      const values = aggregated(c, batchRuns(s, e.verdict!.batch!));
       const rows = Object.entries(values).flatMap(([run, ms]) => Object.entries(ms).map(([m, v]) => `| ${cell(run)} | ${cell(m)} | ${num(v.value)} | ${num(v.sd)} | ${v.n} |`));
       if (rows.length) out.push(`### Aggregated (${c.aggregate} over seeds, ${e.verdict.batch})`, "", "| Run | Metric | Value | SD | n |", "|---|---|---|---|---|", ...rows, "");
     }
@@ -124,6 +141,10 @@ export function experimentsFacts(s: ResearchState): string {
       ? "A contract the checks did not pass ended its experiment without a verdict: `/research continue` asks again whether the PI should revise it " +
         "(one more version, or until the checks agree)."
       : "",
+    s.experiments.some((e) => stoppedAtFixes(e))
+      ? "An experiment the critic still sent back at its fix limit ended without a verdict: `/research continue` asks again whether its engineer goes on " +
+        "fixing it (one more round, or until the critic agrees)."
+      : "",
   ].filter(Boolean).join("\n\n");
 }
 
@@ -135,7 +156,7 @@ export function verdictsSection(s: ResearchState): string {
   return ["## The experiments' verdicts (agentduo's)", ...s.experiments.map((e) => {
     const idea = s.ideas.find((i) => i.id === e.idea);
     const c = e.frozen ? e.contracts[e.frozen.version - 1] : null;
-    const values = c && e.verdict?.batch ? aggregated(c, s.runs.filter((r) => r.batch === e.verdict!.batch)) : {};
+    const values = c && e.verdict?.batch ? aggregated(c, batchRuns(s, e.verdict!.batch!)) : {};
     const rows = Object.entries(values).flatMap(([run, ms]) => Object.entries(ms).map(([m, v]) => `- ${run}, ${m}: ${num(v.value)} (SD ${num(v.sd)}, n ${v.n})`));
     return [
       `### ${e.idea}${idea ? ` · ${idea.title}` : ""}`,

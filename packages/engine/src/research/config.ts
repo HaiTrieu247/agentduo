@@ -23,7 +23,7 @@ export interface ResearchMemberEntry {
 export const UNTIL_AGREED = "until_agreed";
 /** The versions a critiqued loop may reach: a number (the first included), or until the critic agrees. */
 export type RoundLimit = number | typeof UNTIL_AGREED;
-/** The limits that may be `until_agreed`: the loops a critic ends by passing a version. */
+/** The limits that may be `until_agreed`: the loops a critic ends by passing a version (and `max_fix_rounds`, which may also be 0: `isFixLimit`). */
 export const ROUND_LIMITS = ["max_plan_rounds", "max_contract_rounds", "max_paper_rounds"] as const;
 
 export interface ResearchLimits {
@@ -41,8 +41,11 @@ export interface ResearchLimits {
   max_duels: number;
   /** Versions of an experiment's contract, the first included, or until the critic passes one (phase 2). */
   max_contract_rounds: RoundLimit;
-  /** Times the engineer fixes an experiment a review sent back. */
-  max_fix_rounds: number;
+  /**
+   * Times the engineer fixes an experiment a review of its runs sent back (0: none), or until the critic passes it. At the
+   * last, you are asked whether the fixes go on.
+   */
+  max_fix_rounds: RoundLimit;
   /** Runs at once on this machine. */
   max_parallel_runs: number;
   /** Versions of the paper, the first included, or until no blocking issue is left (phase 3). */
@@ -100,6 +103,8 @@ const isPlainObject = (v: unknown): v is Record<string, unknown> => typeof v ===
 const isPosInt = (v: unknown): boolean => Number.isInteger(v) && (v as number) >= 1;
 /** A round limit as a config holds it: a positive integer, or `until_agreed`. */
 export const isRoundLimit = (v: unknown): v is RoundLimit => v === UNTIL_AGREED || isPosInt(v);
+/** Fix rounds as a config holds them: a whole number (0: none), or `until_agreed`. */
+export const isFixLimit = (v: unknown): v is RoundLimit => v === UNTIL_AGREED || (Number.isInteger(v) && (v as number) >= 0);
 const isModel = (v: unknown): boolean => typeof v === "string" && !!v.trim() && v.length <= 200 && !/[\s\u0000-\u001f]/.test(v);
 /** The name of an environment variable (the OpenAlex key's). */
 export const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -158,7 +163,7 @@ export function researchConfigErrors(cfg: ResearchConfig, levels: TeamConfig["le
       errors.push("research.limits.shortlist must be between 1 and 5 (a question shows at most 6 options, one of them 'none')");
     }
     if (!Number.isInteger(cfg.limits.max_duels) || cfg.limits.max_duels < 0) errors.push("research.limits.max_duels must be a whole number, 0 or more");
-    if (!Number.isInteger(cfg.limits.max_fix_rounds) || cfg.limits.max_fix_rounds < 0) errors.push("research.limits.max_fix_rounds must be a whole number, 0 or more");
+    if (!isFixLimit(cfg.limits.max_fix_rounds)) errors.push(`research.limits.max_fix_rounds must be a whole number, 0 or more, or ${UNTIL_AGREED}`);
   }
   if (!isPlainObject(cfg.sources)) errors.push("research.sources must be a mapping");
   else {

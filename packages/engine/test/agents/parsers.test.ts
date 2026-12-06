@@ -2,7 +2,8 @@ import { mkdirSync, readFileSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { ClaudeParser } from "../../src/agents/claude.js";
-import { CodexParser, CodexThreadTotals, unwrapShell } from "../../src/agents/codex.js";
+import { CodexParser, unwrapShell } from "../../src/agents/codex.js";
+import { SessionTotals } from "../../src/agents/session-totals.js";
 import { extractJson, MAX_COMMAND_CHARS, type ParsedEvent, type StreamParser } from "../../src/agents/types.js";
 import { tempDir } from "../helpers/tmp.js";
 
@@ -290,7 +291,7 @@ describe("Codex thread totals", () => {
   it("counts a continued thread's call as the difference from the total its last call reported", () => {
     const dir = tempDir();
     try {
-      const totals = new CodexThreadTotals(dir.path);
+      const totals = new SessionTotals(dir.path);
       const fresh = new CodexParser(totals, { keep: true });
       feedAll(fresh, thread("t-1", 1000, 234));
       expect(fresh.tokens).toBe(1234);
@@ -298,7 +299,7 @@ describe("Codex thread totals", () => {
       const events = feedAll(continued, thread("t-1", 2500, 500));
       expect(continued.tokens).toBe(1766);
       expect(events.filter((e) => e.type === "usage")).toEqual([{ type: "usage", tokens: 1766 }]);
-      const again = new CodexParser(new CodexThreadTotals(dir.path), { keep: true, resume: "t-1" });
+      const again = new CodexParser(new SessionTotals(dir.path), { keep: true, resume: "t-1" });
       feedAll(again, thread("t-1", 3000, 600));
       expect(again.tokens).toBe(600);
     } finally {
@@ -309,7 +310,7 @@ describe("Codex thread totals", () => {
   it("counts the whole total of a thread it has no total for, and keeps none for a session nobody continues", () => {
     const dir = tempDir();
     try {
-      const totals = new CodexThreadTotals(dir.path);
+      const totals = new SessionTotals(dir.path);
       const unknown = new CodexParser(totals, { keep: true, resume: "t-old" });
       feedAll(unknown, thread("t-old", 5000, 100));
       expect(unknown.tokens).toBe(5100);
@@ -325,12 +326,65 @@ describe("Codex thread totals", () => {
   it("refuses a thread id that is not a plain name, and works without a data root", () => {
     const dir = tempDir();
     try {
-      const totals = new CodexThreadTotals(dir.path);
+      const totals = new SessionTotals(dir.path);
       totals.set("../escape", 10);
       expect(totals.get("../escape")).toBeUndefined();
-      const none = new CodexParser(new CodexThreadTotals(null), { keep: true, resume: "t-1" });
+      const none = new CodexParser(new SessionTotals(null), { keep: true, resume: "t-1" });
       expect(() => feedAll(none, thread("t-1", 1000, 234))).not.toThrow();
       expect(none.tokens).toBe(1234);
+    } finally {
+      dir.cleanup();
+    }
+  });
+});
+
+describe("Claude session costs", () => {
+  // Claude's result after --resume gives the session's running total_cost_usd, every earlier turn included.
+  const result = (session: string, total: number) => [
+    JSON.stringify({ type: "result", subtype: "success", is_error: false, result: "ok", session_id: session, total_cost_usd: total, usage: { input_tokens: 10, output_tokens: 5 } }),
+  ];
+
+  it("counts a continued session's call as what its running total grew since the session's last call", () => {
+    const dir = tempDir();
+    try {
+      const totals = new SessionTotals(dir.path);
+      const fresh = new ClaudeParser("/repo", totals, { keep: true });
+      expect(feedAll(fresh, result("s-1", 1.97)).find((e) => e.type === "usage")).toEqual({ type: "usage", costUsd: 1.97, tokens: 15 });
+      const continued = new ClaudeParser("/repo", totals, { keep: true, resume: "s-1" });
+      feedAll(continued, result("s-1", 4.36));
+      expect(continued.usage().costUsd).toBe(2.39);
+      // A new process reads the total the last one kept.
+      const again = new ClaudeParser("/repo", new SessionTotals(dir.path), { keep: true, resume: "s-1" });
+      feedAll(again, result("s-1", 4.71));
+      expect(again.usage().costUsd).toBe(0.35);
+      expect(totals.get("s-1")).toBe(4.71);
+    } finally {
+      dir.cleanup();
+    }
+  });
+
+  it("counts whole a session it has no total for and a total that shrank, and keeps none for a session nobody continues or no cost", () => {
+    const dir = tempDir();
+    try {
+      const totals = new SessionTotals(dir.path);
+      const unknown = new ClaudeParser("/repo", totals, { keep: true, resume: "s-old" });
+      feedAll(unknown, result("s-old", 31.27));
+      expect(unknown.usage().costUsd).toBe(31.27);
+      const shrank = new ClaudeParser("/repo", totals, { keep: true, resume: "s-old" });
+      feedAll(shrank, result("s-old", 2.5));
+      expect(shrank.usage().costUsd).toBe(2.5);
+      const ephemeral = new ClaudeParser("/repo", totals, { keep: false });
+      feedAll(ephemeral, result("s-2", 0.5));
+      expect(totals.get("s-2")).toBeUndefined();
+      // A session that could not be continued reports no cost: the total it had stays.
+      const lost = new ClaudeParser("/repo", totals, { keep: true, resume: "s-old" });
+      feedAll(lost, [JSON.stringify({ type: "result", subtype: "error_during_execution", is_error: true, session_id: "s-old", total_cost_usd: 0, errors: ["No conversation found"] })]);
+      expect(lost.usage().costUsd).toBe(0);
+      expect(totals.get("s-old")).toBe(2.5);
+      // Without a data root, every call counts whole, as before.
+      const none = new ClaudeParser("/repo", new SessionTotals(null), { keep: true, resume: "s-old" });
+      feedAll(none, result("s-old", 3));
+      expect(none.usage().costUsd).toBe(3);
     } finally {
       dir.cleanup();
     }

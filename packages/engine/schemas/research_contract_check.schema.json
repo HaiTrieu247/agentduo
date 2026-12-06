@@ -23,12 +23,15 @@
           "key",
           "severity",
           "kind",
-          "issue"
+          "issue",
+          "parts",
+          "unsettled",
+          "late_reason"
         ],
         "properties": {
           "key": {
             "type": "string",
-            "description": "Your own key; an issue you raised before keeps its id"
+            "description": "Your own key; an issue you raised before keeps its id while that same concern stands; a new concern takes a key no check used"
           },
           "severity": {
             "type": "string",
@@ -51,6 +54,38 @@
           },
           "issue": {
             "type": "string"
+          },
+          "parts": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "metrics",
+                "runs",
+                "seeds",
+                "aggregate",
+                "supports",
+                "refutes",
+                "eval",
+                "notes",
+                "evaluator"
+              ]
+            },
+            "description": "The parts the issue is about (evaluator: the files of eval/)"
+          },
+          "unsettled": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "An issue your previous review raised (its id kept): why the answer and change do not settle it as you raised it; null for a new issue"
+          },
+          "late_reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A new issue on parts the revision did not change, taken only when critical: why you did not raise it before; else null"
           }
         }
       }

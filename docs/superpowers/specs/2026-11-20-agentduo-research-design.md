@@ -255,6 +255,70 @@ its last answer says why and how to revise.
 Contested contracts in phase 2 are asked about the same way (`contracts`; the experiments design, step 2 of an
 experiment).
 
+### Dropped plans (added 2026-12-05)
+
+On the user's run, they told the advisor to drop every plan but one frozen; the advisor had no way to act on it, the
+board went on scheduling every drafting plan, and the PI went on revising one and started the next. Now:
+
+- **The action.** In a conversation turn, while a plan is `drafting` or `contested` (`droppablePlans`) and nothing but
+  the advisor's questions or the contested plans' question waits for the user, the advisor may take `drop_plans` with
+  the ideas the user named (`advisorActions`). agentduo refuses a frozen, unknown, already dropped or twice-named id
+  (`advisorProblems`). The prompt tells the advisor to say a drop is asked, never done.
+- **The confirmation.** agentduo asks **"Drop plans"** (`waiting.kind` `drop_plans`, the ideas as the request's
+  subject; *Drop them* or *Keep planning*), naming each plan's status and versions and the plans kept. A waiting
+  "Plans" question is closed first and asked again after it. The answer is a decision (`kind: drop_plans`), and the
+  user's words with it go to the advisor.
+- **The stop.** On *Drop them*, each named plan still drafting or contested becomes `dropped` (`plan.dropped`: its
+  versions then, and when), and its plan or critique call running now is aborted at once: every such call listens to
+  its plan's own stop (`planStops`, combined with the loop's signal by `AbortSignal.any`), and ends as a job
+  `stopped`, "dropped at your request", never a failure. A late answer of such a call is not taken (`planTurn`,
+  `critiqueTurn` act on a drafting plan only).
+- **After.** The board schedules drafting plans only, so PLAN ends once none is drafting. A dropped plan goes into the
+  dossier as it was (its last version, marked dropped), is counted apart in the outcome and the report, and passes no
+  gate: only a frozen plan goes on to the experiments.
+
+### Revisions (revised 2026-12-04)
+
+On the user's run, every revision of a plan rewrote all twelve parts (a few percent of its sentences kept), grew by
+half, and the critic kept an issue's id while it asked for something new each round, aimed at what the PI had just
+added. The user asked for a strict rule so the loop reaches a conclusion: the PI fixes only what is wrong, reports
+exactly what it changed, and the critic reviews that, not the whole plan again (`research/revisions.ts`):
+
+- **The PI.** A revision gives null for every part it keeps (agentduo keeps the version before's text, word for word;
+  `revisedPlan`) and gives a part whole only when an issue needs it, keeping in it every sentence the issue does not
+  need changed. Each answer names the parts it changed (`parts`). agentduo compares the versions part by part (white
+  space aside) and takes no revision that changed a part no answer names (`planProblems`); the user's words for a
+  version are answered as the issue `user`. The prompt asks for the smallest change that settles each issue, nothing no
+  issue asks for (no criterion loosened or tightened in passing), and says so when only a new design settles one. A
+  session that goes on is not sent its own last answer again (*As your last answer gave it*), or only the changes its
+  last answer made to the version it was given.
+- **What the critic is shown.** The changes, part by part and sentence by sentence (a list's items marked •; `diffUnits`,
+  `unitDiff`, `partsDiff`), under the answers that made them, with the parts left as they were named. A critic whose
+  session was given the version before is not sent the plan again (the plan part's `delta`, found by its digest); a
+  fresh session (another critic, a lost session) is given the whole plan for reference, and still reviews the changes.
+- **What the critic reviews.** The revision, not the plan anew: an issue the answer settles is dropped; a kept id stands
+  for the same concern and says why the answer does not settle it (`unsettled`); a change no issue asked for, or more
+  than its issue needs, is an issue that asks for it to be taken out; a problem a change brings is a new issue with a
+  new key (a settled id is never reused). Every issue names its parts, and a new issue must be about a part the
+  revision changed: one about the parts left alone is refused, unless it is critical and gives `late_reason`
+  (`reviewProblems`).
+- **Statements.** On the same run, every version gave again all the statements the plan rests on (some forty, a third
+  of each answer): the plan prompt never showed their ledger ids, so the PI could not cite them, and each version added
+  them once more (one sentence ten times in the ledger). A revision is now shown the plan's statements in force under
+  their ids (a list part: a session that goes on gets the new ones), cites them by id, and gives in `claims` only new
+  ones. A statement given again anyway, word for word at the same place once its markers are the ledger's ids (`kind`
+  and words, white space aside; `statementKey`), keeps its id and adds nothing (`addClaims` with `reuse`), and the next
+  prompt says which (`IdeaPlan.repeated`). agentduo takes it rather than refuse the answer: a refusal would cost a whole
+  new answer, in a fresh session, for words it can match itself.
+- **Contracts** follow the same rules (the experiments design, step 2): the parts are the contract's keys and
+  `evaluator`, the files of eval/, which agentduo compares by digest before and after the PI's turn
+  (`contractRevisionProblems`, `Experiment.evalChanges`) and shows the critic line by line (`filesDiff`,
+  `Experiment.evalDiffs`, at most 16,000 characters); the contract itself is diffed line by line as `contractText`
+  writes it. A failed evaluator check is answered as `evaluator_check`.
+
+The checks hold the form; whether a change is more than its issue needs is the critic's judgement, which sees the
+change. An older run's answers and issues without parts are shown as they were.
+
 `/research continue` on a finished run with contested plans whose dossier is still in the folder (and no gate passed)
 asks again: the run goes back to PLAN, and once the plans are settled agentduo writes the dossier's files that changed
 into the folder (`writeDossierFile`, so undo stays right; a file the user changed since is left, the run's copy updated,
@@ -373,7 +437,14 @@ research:
 A member is as a team's (`count`, `model`, `effort`, `args`). Identities are whole texts, resolved as a team's:
 `.agentduo/research/roles/<role>/IDENTITY.md`, else the user config's, else `research/defaults.ts`. The run keeps the
 configuration and identities it started with (its `config.json`, also on resume), so every `research.*` key is
-`next-run`, a member's model, effort and args included. The desktop's Settings → Configuration → Research sets
+`next-run`, but for a member's model, effort and args (revised 2026-12-06: the user changed the PI's model in Settings
+and the run went on with the old one): those follow the configuration in force from the member's next call, for a
+member of the run with the same name, role and CLI (`crew/profiles.ts`, shared with team mode). The run takes them
+when it starts or resumes, and while it goes on when the files' members change (`Chat.followCrew`, called by the
+host's `followFiles` after Settings saves and by `duo`'s `ConfigFiles.read` before new work); it keeps them in its
+state (`profiles`, applied over `config.json` when it opens), updates `state.members`' model, follows a configuration
+once (`followed`, its digest), and the chat says what changed and what of the makeup it kept (another CLI, a member
+added or gone: new runs only). A continued session goes on under the new model. The desktop's Settings → Configuration → Research sets
 `max_parallel`, the limits and the sources (`SETTING_KEYS`; the shortlist's field stops at 5), and its **Members**
 list edits `research.members` (added 2026-11-26): one row per entry (role, CLI, level, model and effort, the level's
 when the row has none, `count` for scouts, critics and engineers, a name of its own), checked as it is edited with
@@ -427,7 +498,7 @@ A phase ends when its gate (a pure function of the state) says so:
 | SURVEY | every topic is surveyed, every source went through `resolve`, every `reported` claim has a verdict |
 | GAPS | every gap has a verdict |
 | IDEAS | every idea has a novelty verdict, the rankings are in, the user chose |
-| PLAN | every chosen idea's plan is frozen or contested |
+| PLAN | every chosen idea's plan is frozen, contested or dropped |
 | DOSSIER | no reference dangles, the user signed |
 
 Sessions hold one unit (`<member>@<topic>`, `<member>@<idea>`…), and a critic's check is a session of its own
@@ -448,8 +519,8 @@ OpenAI-strict, in `packages/engine/schemas/`, listed in `SCHEMA_NAMES`:
 | `research_ideas` | scout, pi | ideas |
 | `research_novelty` | critic | novelty per idea, duplicates, closest sources |
 | `research_ranking` | critic | an order, a score per criterion and idea, notes (also a duel) |
-| `research_plan` | pi | a plan |
-| `research_critique` | critic | a verdict and issues |
+| `research_plan` | pi | a plan (in a revision, null for a part kept), answers with the parts each changed |
+| `research_critique` | critic | a verdict and issues, each with its parts, `unsettled` and `late_reason` (of a revision: only on what changed) |
 
 Every schema that can name a source carries the `sources` array, so a critic's counter-evidence enters the ledger and
 is resolved like a scout's.

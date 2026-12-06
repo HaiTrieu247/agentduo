@@ -9,7 +9,8 @@ import { HOME_NOTE, NOT_REPO_NOTE } from "@agentduo/engine/chat/chat";
 import { acquireWorkspaceLock, RunStore } from "@agentduo/engine/workflow/state";
 import type { Attachment } from "@agentduo/engine/inputs/attachment-types";
 import { approval, critique, finding, impl, plan, review } from "@agentduo/engine/testing/builders";
-import { type ConfigOverrides, userConfigEnv, userDataEnv } from "@agentduo/engine/testing/config";
+import { brief, task, teamCheck, teamPlan, teamPm, teamReview, teamTests, teamWork } from "@agentduo/engine/testing/team-builders";
+import { type ConfigOverrides, testConfig, userConfigEnv, userDataEnv } from "@agentduo/engine/testing/config";
 import { FakeClis } from "@agentduo/engine/testing/fake-clis";
 import { png } from "@agentduo/engine/testing/images";
 import { makeRepo } from "@agentduo/engine/testing/repo";
@@ -645,6 +646,48 @@ describe("vscode worker: configuration (the desktop's Settings)", () => {
     v = await h.client.request({ type: "clearConfiguration", workspace: repo, configPath: null, scope: "project", key: "claude.model" });
     expect(entry(v, "claude.model")).toMatchObject({ effective: null, source: "default", project: null });
     expect(await ask(5)).toBeNull();
+  });
+
+  it("has a team run going in a tab take a team saved in Settings: its members' next calls, and a line in the tab", async () => {
+    fake.setScenario({
+      team_pm_conversation: [{ output: teamPm.brief(brief()) }],
+      team_plan: [{ output: teamPlan([task("T1")]) }],
+      team_pm_plan_review: [{ output: teamPm.planReview(true) }],
+      team_pm_reports: [{ output: teamPm.none("Progress.") }],
+      team_pm_acceptance: [{ output: teamPm.acceptance() }],
+      team_work: [{ output: teamWork(), write: { "app.txt": "fixed\n" }, sleep: 1500 }],
+      team_tests: [{ output: teamTests(), write: { "test/qa.txt": "tests\n" } }],
+      team_review: [{ output: teamReview("approve") }],
+      team_check: [{ output: teamCheck("pass") }],
+    });
+    const { h } = await open({ overrides: { gates: [] } });
+    // You approve what the PM asks (the brief, the plan, the result) with its first option.
+    const answered = new Set<string>();
+    const approving = (async () => {
+      for (;;) {
+        const m = await h.waitFor((x) => x.kind === "event" &&
+          (x.event.type === "team.finished" || (x.event.type === "clarification.requested" && !answered.has(x.event.request.id))), 60_000);
+        if (m.kind !== "event" || m.event.type !== "clarification.requested") return;
+        const r = m.event.request;
+        answered.add(r.id);
+        await h.client.request({
+          type: "clarificationAnswer", conversation: C, requestId: r.id, callId: r.callId,
+          reply: { kind: "answered", answers: r.questions.map((q) => ({ questionId: q.id, optionIds: q.options.length ? [q.options[0]!.id] : [], otherText: q.options.length ? null : "ok" })) },
+        });
+      }
+    })();
+    await h.client.request({ type: "submit", conversation: C, text: "/team Make app.txt fixed", route: "message" });
+    await h.waitFor(isEvent("team.member", (e) => e.member === "dev-1" && e.job === "work"));
+    // Settings → Team saved the PM on another model; the host has the worker read the files again.
+    const members = testConfig(fake).team.members.map((e) => (e.role === "pm" ? { ...e, model: "gpt-next" } : e));
+    writeWorkspaceConfig(repo, fake, { gates: [], team: { members } });
+    await h.client.request({ type: "syncConfiguration", workspace: repo, configPath: null });
+    await h.waitFor((m) => m.kind === "ui" && m.conversation === C && m.update.type === "info" &&
+      m.update.text === "This team run takes the new configuration from each member's next call: pm: model the CLI's default → gpt-next.");
+    await approving;
+    expect(h.events().find((e) => e.type === "team.finished")).toMatchObject({ outcome: "done" });
+    const args = fake.calls("team_pm_acceptance").at(-1)!.args;
+    expect(args[args.indexOf("--model") + 1]).toBe("gpt-next");
   });
 });
 

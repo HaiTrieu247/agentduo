@@ -3,7 +3,7 @@
 // and engineers) and a name of its own; the list is checked as you edit it with the engine's own check
 // (`researchConfigErrors`), and saved whole, into the user config or the project's file, through main, which checks it
 // again before it writes. The page's scope ("Apply changes to") says where; a session holds no list of its own.
-import { CLAUDE_EFFORTS, CLAUDE_MODELS, CODEX_EFFORTS, type ModelChoice } from "@agentduo/engine/chat/commands";
+import { CLAUDE_EFFORTS, CLAUDE_MODELS, CODEX_EFFORTS, modelName, type ModelChoice } from "@agentduo/engine/chat/commands";
 import type { ConfigScope, ResearchInfo } from "@agentduo/engine/config/configuration";
 import { RESEARCH_DEFAULTS, RESEARCH_ROLES, researchConfigErrors, type ResearchMemberEntry } from "@agentduo/engine/research/config";
 import type { ResearchRole } from "@agentduo/engine/research/model";
@@ -165,7 +165,7 @@ export class ResearchMembersEditor {
     const fromLevel = levels[e.level]?.[e.cli] ?? {};
     const levelWord = `${e.level}'s`;
     const listed = this.listed(e.cli);
-    const labelOf = (id: string) => listed.find((m) => m.id === id)?.label ?? id;
+    const labelOf = (id: string) => listed.find((m) => m.id === id)?.label ?? modelName(id);
     const changed = (focus?: string) => {
       this.status.textContent = "";
       this.draw(focus ? { row: i, label: focus } : undefined);
@@ -199,8 +199,8 @@ export class ResearchMembersEditor {
 
     const typed = this.typed.has(i);
     const model = select([
-      ["", fromLevel.model ? `${labelOf(fromLevel.model)} (${levelWord})` : `${CLI_WORD[e.cli]}'s own model`],
-      ...(e.model && !typed && !listed.some((m) => m.id === e.model) ? [[e.model, e.model] as [string, string]] : []),
+      ["", fromLevel.model ? `${labelOf(fromLevel.model)} · ${levelWord}` : `${CLI_WORD[e.cli]}'s own model`],
+      ...(e.model && !typed && !listed.some((m) => m.id === e.model) ? [[e.model, modelName(e.model)] as [string, string]] : []),
       ...listed.map((m): [string, string] => [m.id, m.label]),
       [OTHER_MODEL, "Other model…"],
     ], typed ? OTHER_MODEL : e.model ?? "", (v) => {
@@ -212,12 +212,12 @@ export class ResearchMembersEditor {
       }
       changed(v === OTHER_MODEL ? "Model name" : "Model");
     }, "Model");
-    const modelName = typed ? input(e.model ?? "", (v) => {
+    const modelInput = typed ? input(e.model ?? "", (v) => {
       if (v.trim()) e.model = v.trim();
       else delete e.model;
       this.refreshChecks();
     }, "Model name", { placeholder: "as the CLI takes it" }) : null;
-    modelName?.addEventListener("change", () => this.draw({ row: i, label: "Model name" }));
+    modelInput?.addEventListener("change", () => this.draw({ row: i, label: "Model name" }));
 
     // Codex says which efforts each of its models takes; otherwise every effort the CLI takes.
     const picked = e.model || fromLevel.model || null;
@@ -268,7 +268,7 @@ export class ResearchMembersEditor {
         remove),
       el("p", { class: "rm-duty muted small", text: ROLE_DUTY[e.role] }),
       el("div", { class: "rm-fields" },
-        field("CLI", cli), field("Level", level), field("Model", model, modelName), field("Effort", effort),
+        field("CLI", cli), field("Level", level), field("Model", model, modelInput), field("Effort", effort),
         // An advisor or a PI is one: its How many cell stays empty, so the rows' columns line up.
         counted ? field("How many", count) : el("span", { class: "rm-field rm-none", attrs: { "aria-hidden": "true" } }), field("Name", name)),
       ...problems.map((p) => el("p", { class: "error small rm-error", text: p })));

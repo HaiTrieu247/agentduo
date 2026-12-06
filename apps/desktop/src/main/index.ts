@@ -1,7 +1,7 @@
 // The desktop app's main process: one window, the projects and their workers, the app's own protocol, the menu, the
 // app's own updates, and the requests of the renderer (checked in ipc.ts). The engine runs in a worker per project,
 // started with this very executable as Node (ELECTRON_RUN_AS_NODE), so the app needs no Node installed.
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, Notification, protocol, shell, type MenuItemConstructorOptions } from "electron";
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, Notification, powerSaveBlocker, protocol, shell, type MenuItemConstructorOptions } from "electron";
 import { AppImageUpdater, autoUpdater, type AppUpdater } from "electron-updater";
 import { readFileSync, rmSync, mkdirSync } from "node:fs";
 import { basename, join } from "node:path";
@@ -100,6 +100,20 @@ async function main(): Promise<void> {
   });
   let autoUpdate = prefs.prefs.autoUpdate;
 
+  // Research runs their autopilot drives keep the computer from sleeping (the screen may), so their runs and the paper
+  // go on while nobody is there.
+  const awake = new Set<string>();
+  let blocker: number | null = null;
+  const keepAwake = (key: string, on: boolean) => {
+    if (on) awake.add(key);
+    else awake.delete(key);
+    if (awake.size && blocker === null) blocker = powerSaveBlocker.start("prevent-app-suspension");
+    else if (!awake.size && blocker !== null) {
+      powerSaveBlocker.stop(blocker);
+      blocker = null;
+    }
+  };
+
   const projects = new ProjectManager({
     prefs, tokens, post, log, stagingDir: staging, workerScript: join(runtime, "worker.js"), env: () => env,
     resolveNode: () => (problems.length ? { ok: false, message: `AgentDuo's engine is missing from this build: ${problems.join("; ")}` } : bundledNode({ execPath: process.execPath, node: process.versions.node })),
@@ -112,6 +126,7 @@ async function main(): Promise<void> {
       notify: (title, body) => {
         if (Notification.isSupported() && !win?.isFocused()) new Notification({ title, body }).show();
       },
+      keepAwake,
     },
   });
 
@@ -157,6 +172,8 @@ async function main(): Promise<void> {
 
   const dispatcher = new Dispatcher({
     projects, prefs, logs, userData, logsDir, env: () => env, launcher: () => launcher, snapshot,
+    // A profile of its own (every test) looks the CLIs' latest versions up only in the registry it names.
+    npmRegistry: testProfile ? process.env.AGENTDUO_DESKTOP_NPM_REGISTRY || null : undefined,
     prefsChanged: () => {
       applyTheme();
       if (prefs.prefs.autoUpdate !== autoUpdate) {

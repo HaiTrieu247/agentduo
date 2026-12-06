@@ -28,13 +28,39 @@ const CODEX_WRITE_FLAGS = ["--sandbox", "-s", "--full-auto", "--dangerously-bypa
 /** "--permission-mode=acceptEdits" counts like "--permission-mode acceptEdits". */
 const flagName = (arg: string) => arg.split("=")[0]!;
 
-async function probe(bin: string, args: readonly string[], cwd: string): Promise<{ ok: boolean; out: string }> {
+/** Runs a CLI with some args and gives whether it exited with 0 and what it printed. */
+export type Probe = (bin: string, args: readonly string[], cwd: string, env: NodeJS.ProcessEnv) => Promise<{ ok: boolean; out: string }>;
+
+const probe: Probe = async (bin, args, cwd, env) => {
   try {
-    const r = await runProcess(bin, [...args], { cwd, timeoutMs: 60_000 });
+    const r = await runProcess(bin, [...args], { cwd, env, timeoutMs: 60_000 });
     return { ok: r.code === 0, out: r.stdout + r.stderr };
   } catch (e) {
     return { ok: false, out: (e as Error).message };
   }
+};
+
+/** Claude needs its host protocol when it relays permission prompts (claude.permission_prompts: ask) or its questions (clarification.enabled). */
+export const claudeHostNeeded = (promptsAsk: boolean, clarification: boolean): boolean => promptsAsk || clarification;
+
+/**
+ * One CLI's checks: found, its version, and the protocol flags agentduo passes it (with `hostFlags`, Claude's host
+ * protocol too). `duo doctor` and the desktop's Doctor button on a CLI's card share them. Never calls a model.
+ */
+export async function cliChecks(o: {
+  backend: "codex" | "claude"; bin: string; hostFlags: boolean; dir: string; env: NodeJS.ProcessEnv; probe?: Probe; platform?: NodeJS.Platform;
+}): Promise<Check[]> {
+  const run = o.probe ?? probe;
+  const bin = resolveBinary(o.bin, o.backend, o.env, o.platform);
+  if (!bin) return [{ ok: false, required: true, message: `${o.backend} CLI not found (bin: '${o.bin}')` }];
+  const version = await run(bin, ["--version"], o.dir, o.env);
+  const checks: Check[] = [{ ok: version.ok, required: true, message: `${o.backend} CLI: ${bin} (${version.out.trim().split("\n")[0] || "?"})` }];
+  const spec = PROTOCOL_FLAGS[o.backend];
+  const flags = [...spec.flags, ...(o.backend === "claude" && o.hostFlags ? CLAUDE_HOST_FLAGS : [])];
+  const help = await run(bin, spec.args, o.dir, o.env);
+  const missing = flags.filter((f) => !help.out.includes(f));
+  checks.push({ ok: help.ok && !missing.length, required: true, message: `${o.backend} supports ${flags.join(", ")}${missing.length ? ` — missing: ${missing.join(", ")}` : ""}` });
+  return checks;
 }
 
 function firstToken(command: string): string {
@@ -50,7 +76,7 @@ export async function runDoctor(o: { dir: string; cfg: ConfigData; sources: stri
 
   const [major = 0, minor = 0] = process.versions.node.split(".").map(Number);
   add(major > 22 || (major === 22 && minor >= 12), `node ${process.versions.node} (>= 22.12)`);
-  const gitVersion = await probe("git", ["--version"], o.dir);
+  const gitVersion = await probe("git", ["--version"], o.dir, env);
   add(gitVersion.ok, gitVersion.ok ? gitVersion.out.trim() : "git is not installed");
   if (gitVersion.ok) {
     // Team runs merge their members' work with `git merge-tree --write-tree` (packages/engine/src/team/worktrees.ts).
@@ -74,20 +100,10 @@ export async function runDoctor(o: { dir: string; cfg: ConfigData; sources: stri
     const problems = strictProblems(loadSchema(name));
     add(!problems.length, `schema ${name}${problems.length ? `: ${problems.join("; ")}` : ""}`);
   }
+  const hostFlags = claudeHostNeeded(o.cfg.claude.permission_prompts === "ask", o.cfg.clarification?.enabled !== false);
   for (const backend of ["codex", "claude"] as const) {
     if (!Object.values(o.cfg.agents).includes(backend)) continue;
-    const bin = resolveBinary(o.cfg[backend].bin, backend, env);
-    if (!bin) {
-      add(false, `${backend} CLI not found (bin: '${o.cfg[backend].bin}')`);
-      continue;
-    }
-    const version = await probe(bin, ["--version"], o.dir);
-    add(version.ok, `${backend} CLI: ${bin} (${version.out.trim().split("\n")[0] || "?"})`);
-    const spec = PROTOCOL_FLAGS[backend];
-    const flags = [...spec.flags, ...(backend === "claude" && (o.cfg.claude.permission_prompts === "ask" || o.cfg.clarification?.enabled !== false) ? CLAUDE_HOST_FLAGS : [])];
-    const help = await probe(bin, spec.args, o.dir);
-    const missing = flags.filter((f) => !help.out.includes(f));
-    add(help.ok && !missing.length, `${backend} supports ${flags.join(", ")}${missing.length ? ` — missing: ${missing.join(", ")}` : ""}`);
+    checks.push(...await cliChecks({ backend, bin: o.cfg[backend].bin, hostFlags, dir: o.dir, env }));
   }
   if (o.cfg.agents.implementer === "claude") {
     const args = [...o.cfg.claude.args, ...(o.cfg.claude.role_args.implementer ?? [])];

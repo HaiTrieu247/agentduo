@@ -229,6 +229,8 @@ export type SettingKind =
   | "bin" | "model" | "effort" | "args" | "budget" | "prompts" | "toggle" | "backend" | "profile" | "positive" | "count" | "limit"
   // A research loop a critic ends: a number of versions, or until_agreed.
   | "rounds"
+  // research.limits.max_fix_rounds: a number of fix rounds (0: none), or until_agreed.
+  | "fixes"
   // research.sources: the services agentduo looks sources up in, and the name of the variable holding OpenAlex's key.
   | "resolvers" | "env";
 
@@ -252,10 +254,10 @@ const LIMIT_KEYS: Array<[keyof ConfigData["limits"], "positive" | "count" | "lim
 ];
 
 // A question shows at most 6 options, one of them "none": the shortlist is 5 at most, as research: says.
-const RESEARCH_LIMIT_KEYS: Array<[keyof typeof RESEARCH_DEFAULTS.limits, "positive" | "count" | "rounds", number | null]> = [
+const RESEARCH_LIMIT_KEYS: Array<[keyof typeof RESEARCH_DEFAULTS.limits, "positive" | "count" | "rounds" | "fixes", number | null]> = [
   ["max_topics", "positive", null], ["max_ideas", "positive", null], ["shortlist", "positive", 5], ["max_idea_rounds", "positive", null],
   ["max_plan_rounds", "rounds", null], ["max_duels", "count", null],
-  ["max_contract_rounds", "rounds", null], ["max_fix_rounds", "count", null], ["max_parallel_runs", "positive", null], ["max_paper_rounds", "rounds", null],
+  ["max_contract_rounds", "rounds", null], ["max_fix_rounds", "fixes", null], ["max_parallel_runs", "positive", null], ["max_paper_rounds", "rounds", null],
   ["max_compute_hours", "positive", null],
 ];
 
@@ -285,7 +287,8 @@ export const SETTING_KEYS: SettingKey[] = [
   ...AGENT_ROLES.map((role): SettingKey => ({ key: `agents.${role}`, path: ["agents", role], kind: "backend", live: "next-run", removable: false })),
   ...LIMIT_KEYS.map(([name, kind]): SettingKey => ({ key: `limits.${name}`, path: ["limits", name], kind, live: "next-run", removable: false })),
   // Research mode: a run keeps the configuration it started with (its config.json, also on resume), so these reach the
-  // runs started after them. Who plays which role (research.members) is edited in the files only.
+  // runs started after them. Who plays which role (research.members) is edited in the files only; a member's model,
+  // effort and args reach a run going on too (crew/profiles.ts, Chat.followCrew).
   { key: "research.max_parallel", path: ["research", "max_parallel"], kind: "positive", live: "next-run", removable: false },
   ...RESEARCH_LIMIT_KEYS.map(([name, kind, max]): SettingKey => ({
     key: `research.limits.${name}`, path: ["research", "limits", name], kind, live: "next-run", removable: false, ...(max ? { max } : {}),
@@ -334,6 +337,8 @@ export function checkSettingValue(k: SettingKey, value: unknown): string | null 
       return value === null || (Number.isInteger(value) && (value as number) >= 1 && (value as number) <= 1e12) ? null : `${k.key} must be a positive integer or null`;
     case "rounds":
       return value === UNTIL_AGREED || (Number.isInteger(value) && (value as number) >= 1 && (value as number) <= 1e9) ? null : `${k.key} must be a positive integer or ${UNTIL_AGREED}`;
+    case "fixes":
+      return value === UNTIL_AGREED || (Number.isInteger(value) && (value as number) >= 0 && (value as number) <= 1e9) ? null : `${k.key} must be an integer >= 0 or ${UNTIL_AGREED}`;
     case "resolvers":
       return Array.isArray(value) && value.length <= RESOLVERS.length * 2 && value.every((r) => (RESOLVERS as readonly unknown[]).includes(r))
         ? null : `${k.key} must be a list of ${RESOLVERS.join(", ")}`;

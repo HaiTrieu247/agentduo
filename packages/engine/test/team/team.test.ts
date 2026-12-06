@@ -424,6 +424,35 @@ describe("a team run", () => {
     expect(readFileSync(join(repo, "app.txt"), "utf8")).toBe("fixed\n");
   });
 
+  it("a member's model and effort follow the configuration from its next call, and the run keeps its makeup", async () => {
+    fake.setScenario(happy({
+      team_plan: [{ output: teamPlan([task("T1", { criteria: ["AC1", "AC2"] })]) }],
+      "team_work:dev-1": [{ output: teamWork(), write: { "app.txt": "fixed\n" }, sleep: 3000 }],
+    }));
+    const first = teamRun({ decider: decider() });
+    bus.on((e) => {
+      if (e.type === "team.member" && e.member === "dev-1" && e.job === "work" && e.state === "busy") setTimeout(() => first.stop(), 300);
+    });
+    expect(await first.run()).toBe("stopped");
+    // Settings since: dev-1 on another model and effort, dev-2 on the other CLI.
+    const cfg = testConfig(fake, { gates: [] });
+    cfg.team.members = cfg.team.members.map((e, i) => (i === 2 ? { ...e, model: "fable", effort: "low" } : i === 3 ? { ...e, cli: "codex" as const } : e));
+    const again = TeamRun.resume({ runsDir: join(repo, ".agentduo", "runs"), id: "latest", workspace: repo, bus, decider: decider(), env: { ...process.env, ...userDataEnv(join(t.path, "data")) }, reportIntervalMs: 0 });
+    expect(again.followConfig(cfg)).toBe(
+      "This team run takes the new configuration from each member's next call: dev-1: model Newest Opus (opus) → Newest Fable (fable), effort high → low.\n" +
+      "It keeps its team as it started (new runs take the change): dev-2 stays dev on claude in this run (the configuration has it dev on codex).",
+    );
+    expect(again.followConfig(cfg)).toBeNull();
+    expect(await again.run()).toBe("done");
+    const flag = (args: string[], name: string) => args[args.indexOf(name) + 1];
+    const work = fake.calls("team_work").filter((c) => c.member === "dev-1");
+    expect(work.map((c) => [flag(c.args, "--model"), flag(c.args, "--effort")])).toEqual([["opus", "high"], ["fable", "low"]]);
+    expect(fake.calls("team_work").filter((c) => c.member === "dev-2").every((c) => c.backend === "claude")).toBe(true);
+    // A later process keeps what the run took.
+    const later = TeamRun.resume({ runsDir: join(repo, ".agentduo", "runs"), id: "latest", workspace: repo, bus, env: { ...process.env, ...userDataEnv(join(t.path, "data")) }, reportIntervalMs: 0 });
+    expect(later.members.find((m) => m.name === "dev-1")).toMatchObject({ model: "fable", effort: "low" });
+  });
+
   it("with display.usage_summary on, says what each stretch used by CLI, and the run's whole once an earlier stretch counted", async () => {
     fake.setScenario(happy({
       team_plan: [{ output: teamPlan([task("T1", { criteria: ["AC1", "AC2"] })]) }],

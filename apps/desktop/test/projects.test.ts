@@ -2,6 +2,7 @@
 // the fake CLIs: what main says is selected, Settings reaching every open project's chats, and the default recipient.
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import YAML from "yaml";
 import type { ConfigurationView } from "@agentduo/engine/config/configuration";
@@ -13,10 +14,11 @@ import { makeRepo } from "@agentduo/engine/testing/repo";
 import { tempDir } from "@agentduo/engine/testing/tmp";
 import { waitUntil } from "@agentduo/engine/testing/wait";
 import { buildWorker } from "@agentduo/host/testing/worker";
+import { PROTOCOL_VERSION } from "@agentduo/host/protocol";
 import { LogBuffer } from "../src/main/diagnostics.js";
 import { Dispatcher } from "../src/main/ipc.js";
 import { PreferencesStore } from "../src/main/preferences.js";
-import { ProjectManager } from "../src/main/projects.js";
+import { ProjectManager, type DesktopHost } from "../src/main/projects.js";
 import { ResourceTokens } from "../src/main/resources.js";
 import { CONVERSATIONS_PROJECT_ID } from "../src/shared/protocol.js";
 import type { Answer, ChangeFile, ChangeListView, DesktopEvent, DocumentBase, DocumentOpened, SenderInfo } from "../src/shared/protocol.js";
@@ -43,13 +45,13 @@ interface Harness {
   events: DesktopEvent[];
 }
 
-function harness(o: { worker?: string; env?: NodeJS.ProcessEnv } = {}): Harness {
+function harness(o: { worker?: string; env?: NodeJS.ProcessEnv; host?: Partial<DesktopHost> } = {}): Harness {
   const prefsFile = join(t.path, "prefs.json");
   const prefs = new PreferencesStore(prefsFile);
   const env = o.env ?? { HOME: t.path, ...userConfigEnv(join(t.path, "xdg")) };
   const events: DesktopEvent[] = [];
   const projects = new ProjectManager({
-    prefs, tokens: new ResourceTokens(), host: { pickFiles: async () => [], copy: () => undefined }, workerScript: o.worker ?? join(t.path, "none.js"), env: () => env,
+    prefs, tokens: new ResourceTokens(), host: { pickFiles: async () => [], copy: () => undefined, ...o.host }, workerScript: o.worker ?? join(t.path, "none.js"), env: () => env,
     resolveNode: () => (o.worker ? { ok: true, path: process.execPath, version: process.versions.node } : { ok: false, message: "no worker in this test" }),
     stagingDir: join(t.path, "staging"), post: (e) => events.push(e), log: () => undefined,
   });
@@ -152,6 +154,32 @@ describe("with real workers", () => {
       await new Promise((r) => setTimeout(r, 100));
     }
   }
+
+  it("keeps the computer awake while a research run its autopilot drives runs, and says when it ends", async () => {
+    // The real worker, which also sends one conversation's research events as soon as it is up.
+    const script = join(t.path, "autopilot-worker.mjs");
+    const events = [
+      { type: "research.started", runId: "R-x", request: "q", runDir: "/runs/x", members: [], autopilot: true },
+      { type: "research.finished", runId: "R-x", phase: "DONE", outcome: "done", summary: null, dossier: null, autopilot: true },
+    ];
+    writeFileSync(script, [
+      `const send = process.send.bind(process);`,
+      `process.on("message", (m) => {`,
+      `  if (m?.request?.type !== "initialize") return;`,
+      `  setTimeout(() => send({ kind: "event", protocol: ${PROTOCOL_VERSION}, generation: m.generation, conversation: "conv-x", event: ${JSON.stringify(events[0])} }), 200);`,
+      `  setTimeout(() => send({ kind: "event", protocol: ${PROTOCOL_VERSION}, generation: m.generation, conversation: "conv-x", event: ${JSON.stringify(events[1])} }), 600);`,
+      `});`,
+      `await import(${JSON.stringify(pathToFileURL(worker.script).href)});`,
+    ].join("\n"));
+    const awake: [string, boolean][] = [];
+    const notes: [string, string][] = [];
+    const h = harness({ worker: script, env: env(), host: { keepAwake: (key, on) => void awake.push([key, on]), notify: (title, body) => void notes.push([title, body]) } });
+    const p = await project(h, "a", null);
+    await h.projects.session(p.id).start();
+    await waitUntil(() => awake.length === 2, 10_000, "the run's start and end");
+    expect(awake).toEqual([[`${p.id}\nconv-x`, true], [`${p.id}\nconv-x`, false]]);
+    expect(notes).toEqual([["Research autopilot", "Research run R-x is done."]]);
+  });
 
   it("brings every open project's chats up to date with a user config change, keeping each project's and session's own values", async () => {
     writeYaml(userConfig(), { claude: { bin: fake.path("claude") }, codex: { bin: fake.path("codex") } });

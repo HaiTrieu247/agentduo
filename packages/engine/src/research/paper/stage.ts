@@ -2,7 +2,7 @@
 // main.tex, refs.bib, results.tex and data/), agentduo's checks and its compile, and review rounds by a critic on another
 // CLI in a fresh session each, keeping the best version. The paper's files go into paper/ of the dossier at the end.
 import { spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, isAbsolute, join } from "node:path";
 import { runProcess } from "../../agents/process.js";
 import type { ClarificationAnswer, ClarificationQuestion } from "../../clarification/clarification.js";
@@ -54,6 +54,25 @@ export class PaperStage {
     const text = p.status === "done" ? `paper: done${p.best ? ` (v${p.best} kept)` : ""}` : p.status === "reviewing" ? `paper: reviewing v${p.versions.length}`
       : `paper: writing v${p.versions.length + 1}${last ? ` (v${last.version} scored ${last.overall}/10)` : ""}`;
     this.h.bus.emit({ type: "research.progress", runId: this.s.id, text });
+  }
+
+  /**
+   * The paper written before /research continue reopened phase 2: set aside in paper-<n>/ of the dossier (its drafts too,
+   * in the run's folder), so the next one starts afresh beside it. Returns that folder.
+   */
+  setAside(): string {
+    const s = this.s;
+    const p = s.paper!;
+    const dossier = s.written ? join(this.h.workspace, s.written.dir) : null;
+    const taken = (name: string) => existsSync(join(this.h.storeDir, name)) || existsSync(join(this.h.storeDir, "dossier", name)) || (!!dossier && existsSync(join(dossier, name)));
+    let n = (s.earlierPapers?.length ?? 0) + 1;
+    while (taken(`paper-${n}`)) n++;
+    const folder = `paper-${n}`;
+    this.h.moveDossierFolder("paper", folder);
+    if (existsSync(join(this.h.storeDir, "paper"))) renameSync(join(this.h.storeDir, "paper"), join(this.h.storeDir, folder));
+    s.earlierPapers = [...(s.earlierPapers ?? []), { folder, at: nowIso(), ideas: [...p.ideas], best: p.best }];
+    s.paper = null;
+    return folder;
   }
 
   start(ideas: readonly string[]): void {

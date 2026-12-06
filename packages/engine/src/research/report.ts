@@ -1,6 +1,7 @@
 // The final report of a research run (REPORT.md in its dossier): after the dossier is signed, the advisor writes what was
 // done from agentduo's record of the run (`processRecord`), and agentduo appends its own numbers (`reportNumbers`), which
 // no agent writes. When the advisor's turn fails, the report holds the numbers alone and says the text is missing.
+import { autopilotText } from "./autopilot.js";
 import { checkTable } from "./dossier.js";
 import { experimentNumbers } from "./experiments/render.js";
 import { paperNumbers } from "./paper/review.js";
@@ -52,6 +53,19 @@ function ideaLines(s: ResearchState): string[] {
   ];
 }
 
+/** What the autopilot did (research/autopilot.ts): its settings, how it ended, and every decision it took. */
+function autopilotNumbers(s: ResearchState): string {
+  const ap = s.autopilot;
+  if (!ap) return "";
+  const taken = s.decisions.filter((d) => d.by === "autopilot");
+  const state = !ap.on ? " It was turned off." : ap.held ? ` It stopped: ${ap.held}.` : "";
+  return [
+    "### The autopilot",
+    `Turned on ${when(ap.at)}: ${autopilotText(ap)}.${state} It never granted a deviation, raised a limit or deleted a file.`,
+    taken.length ? taken.map((d) => `- ${when(d.at)} · ${d.kind}: ${cell(d.text)}`).join("\n") : "It took no decision.",
+  ].join("\n");
+}
+
 /** agentduo's record of the run, for the advisor's report: everything it may report, and nothing an agent wrote of itself. */
 export function processRecord(s: ResearchState, end: string): string {
   const phases = phaseRows(s, end);
@@ -67,7 +81,9 @@ export function processRecord(s: ResearchState, end: string): string {
     s.jobs.length ? s.jobs.map(jobLine).join("\n") : "- (not recorded: the run began before jobs were recorded)",
     !s.jobs.length ? "" : failed.length ? `Jobs that failed or stopped: ${failed.length}, which took ${duration(lost)} in all.` : "No job failed or stopped.",
     "### Your decisions",
-    s.decisions.length ? s.decisions.map((d) => `- ${when(d.at)} · ${d.kind}: ${d.text}`).join("\n") : "- (none)",
+    s.decisions.length ? s.decisions.map((d) => `- ${when(d.at)} · ${d.kind}: ${d.text}${d.by === "autopilot" ? " (by the autopilot)" : ""}`).join("\n") : "- (none)",
+    s.autopilot ? `The autopilot (turned on ${when(s.autopilot.at)}, ${s.autopilot.on ? "on" : "off"} at the end): ${autopilotText(s.autopilot)}.` +
+      `${s.autopilot.held ? ` It stopped: ${s.autopilot.held}.` : ""} The decisions it took are marked; it never granted a deviation or raised a limit.` : "",
     "### The ledgers",
     ...ledgerLines(s),
     "### Ideas and plans",
@@ -114,6 +130,7 @@ export function reportNumbers(s: ResearchState, end: string): string {
       ...usageRows(s).map((r) => `| ${cell(r.member)} | ${r.role} | ${r.cli} | ${r.calls} | ${r.tokens} | ${r.cost} |`),
       `| All | | | ${u.calls} | ${u.tokens} | ${money(u.costUsd)}${u.unpricedCalls ? ` + ${u.unpricedCalls} call(s) of unknown cost` : ""} |`].join("\n"),
     `Agent work: ${duration(u.workSec)}, waits for you left out.`,
+    autopilotNumbers(s),
     experimentNumbers(s),
     paperNumbers(s),
   ].filter(Boolean).join("\n\n");
@@ -149,6 +166,7 @@ export function revisionAnswer(s: ResearchState, changed: boolean): string {
   const lines = s.plans.map((p) => {
     const last = p.critiques.at(-1);
     const state = p.status === "frozen" ? `frozen at version ${p.frozen!.version}`
+      : p.status === "dropped" ? `dropped at your request after ${p.versions.length} version(s)`
       : `contested after ${p.versions.length} version(s)${last ? `; open: ${last.issues.map((x) => x.id).join(", ")}` : ""}`;
     return `- ${p.idea} · ${title(p.idea)}: ${state}`;
   });

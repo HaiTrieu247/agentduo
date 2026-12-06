@@ -55,12 +55,15 @@ const happy = () => ({
   code_reviewer: [{ output: review(true) }],
 });
 
-function session(o: { overrides?: ConfigOverrides; node?: boolean; script?: string; env?: NodeJS.ProcessEnv; onNewConversation?: () => void } = {}): WorkspaceSession {
+function session(o: {
+  overrides?: ConfigOverrides; node?: boolean; script?: string; env?: NodeJS.ProcessEnv; onNewConversation?: () => void;
+  onAutopilot?: (conversation: string, running: boolean, ended: string | null) => void;
+} = {}): WorkspaceSession {
   writeWorkspaceConfig(repo, fake, o.overrides);
   const s = new WorkspaceSession({
     workspace: repo, configPath: null, workerScript: o.script ?? worker.script, env: { ...process.env, ...userConfigEnv(join(t.path, "xdg")), ...o.env },
     resolveNode: () => (o.node === false ? { ok: false, message: "agentduo needs Node >= 22.12; found only /usr/bin/node (18.0.0)" } : { ok: true, path: process.execPath, version: process.versions.node }),
-    nextGeneration: () => ++generation, log: () => undefined, onNewConversation: o.onNewConversation,
+    nextGeneration: () => ++generation, log: () => undefined, onNewConversation: o.onNewConversation, onAutopilot: o.onAutopilot,
   });
   sessions.push(s);
   return s;
@@ -438,6 +441,48 @@ describe("WorkspaceSession", () => {
     sessions.splice(sessions.indexOf(s), 1);
     expect(RunStore.open(join(repo, ".agentduo", "runs")).loadState().inProgress?.phase).toBe("IMPLEMENT");
     expect(existsSync(join(repo, ".agentduo", "runs", ".lock"))).toBe(false);
+  });
+});
+
+describe("WorkspaceSession: a research run its autopilot drives", () => {
+  it("tells the host while one runs in a tab, and when it ends: done, or why it stopped; a stopped worker ends the rest", async () => {
+    // The real worker, which also sends a few tabs' research events as soon as it is up.
+    const script = join(t.path, "autopilot-events.mjs");
+    const started = (runId: string, autopilot: boolean) => ({ type: "research.started", runId, request: "q", runDir: "/runs/x", members: [], ...(autopilot ? { autopilot } : {}) });
+    const finished = (runId: string, outcome: string) => ({ type: "research.finished", runId, phase: "EXPERIMENTS", outcome, summary: null, dossier: null, autopilot: true });
+    const events: [string, unknown][] = [
+      ["tab-a", started("R-a", true)], ["tab-b", started("R-b", true)], ["tab-c", started("R-c", false)], ["tab-e", started("R-e", true)],
+      ["tab-a", finished("R-a", "done")], ["tab-c", finished("R-c", "done")],
+      ["tab-b", { type: "research.autopilot", runId: "R-b", text: "stopped: the token limit was reached.", on: true, held: "the token limit (20M) was reached" }],
+      ["tab-b", finished("R-b", "waiting")],
+      ["tab-e", { type: "research.autopilot", runId: "R-e", text: "stopped: you stopped it (Esc).", on: true, held: "you stopped it (Esc)" }],
+      ["tab-e", finished("R-e", "stopped")],
+      ["tab-d", started("R-d", true)],
+    ];
+    writeFileSync(script, [
+      `const send = process.send.bind(process);`,
+      `process.on("message", (m) => {`,
+      `  if (m?.request?.type !== "initialize") return;`,
+      `  setTimeout(() => {`,
+      `    for (const [conversation, event] of ${JSON.stringify(events)}) send({ kind: "event", protocol: ${PROTOCOL_VERSION}, generation: m.generation, conversation, event });`,
+      `  }, 200);`,
+      `});`,
+      `await import(${JSON.stringify(pathToFileURL(worker.script).href)});`,
+    ].join("\n"));
+    const told: [string, boolean, string | null][] = [];
+    const s = session({ script, onAutopilot: (conversation, running, ended) => void told.push([conversation, running, ended]) });
+    await s.start();
+    await waitUntil(() => told.length === 7, 10_000, "the autopilot's events");
+    expect(told).toEqual([
+      ["tab-a", true, null], ["tab-b", true, null], ["tab-e", true, null],
+      ["tab-a", false, "Research run R-a is done."],
+      ["tab-b", false, "Research run R-b stopped: the token limit (20M) was reached. /resume goes on."],
+      // You stopped it yourself: nothing to tell.
+      ["tab-e", false, null],
+      ["tab-d", true, null],
+    ]);
+    await s.dispose();
+    expect(told.at(-1)).toEqual(["tab-d", false, null]);
   });
 });
 

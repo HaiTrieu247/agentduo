@@ -522,7 +522,8 @@ export function markdownLinkRefs(text: string): LinkRef[] {
 
 /**
  * The Markdown the chat shows, by item and part (the renderer draws exactly these with its Markdown renderer, so only
- * their links can be clicked): the PM's message (`text`), an agent's answer (`answer`), a discussion's final answer
+ * their links can be clicked): the PM's message (`text`), a team or research document (`text`: a brief, a plan, a run
+ * setup, a batch…), an agent's answer (`answer`), a discussion's final answer
  * (`answer`) and each of its turns' answers (`turn.<n>`), and a finished step's hand-off message: its headline
  * (`message.headline`) and each of its items (`message.item.<n>`), each one line of inline Markdown (`inline`). The user's
  * own messages and the text drawn as plain text are not sources. A new source is one more case here and the same part
@@ -531,6 +532,7 @@ export function markdownLinkRefs(text: string): LinkRef[] {
 export function linkParts(item: TimelineItem): Array<{ part: string; text: string; inline?: true }> {
   switch (item.kind) {
     case "pm":
+    case "document":
       return [{ part: "text", text: item.text }];
     case "answer":
       return item.turn.status === "success" && typeof item.turn.answer === "string" ? [{ part: "answer", text: item.turn.answer }] : [];

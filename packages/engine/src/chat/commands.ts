@@ -48,20 +48,42 @@ export interface ModelChoice {
 }
 
 /**
- * The model aliases Claude Code accepts (2.1.31x lists them in its binary; `--help` names fable, opus and sonnet).
- * Each stands for the latest model of its family, so the list holds until Claude Code changes its aliases.
+ * The models a Claude picker offers: each model by its version first (what `--model` gets is that exact model), then
+ * the aliases, which follow the Claude Code installed. Verified in the binaries: Claude Code 2.1.318 knows
+ * claude-fable-5-1 (its `fable`), 2.1.337 knows claude-fable-5-2 as well; both take `[1m]` after a full name too.
  */
 export const CLAUDE_MODELS: ModelChoice[] = [
-  ["fable", "Fable", "the latest Fable model"],
-  ["opus", "Opus", "the latest Opus model"],
-  ["sonnet", "Sonnet", "the latest Sonnet model"],
-  ["haiku", "Haiku", "the latest Haiku model, the fastest"],
-  ["fable[1m]", "Fable (1M context)", "the latest Fable model with a 1M-token context"],
-  ["opus[1m]", "Opus (1M context)", "the latest Opus model with a 1M-token context"],
-  ["sonnet[1m]", "Sonnet (1M context)", "the latest Sonnet model with a 1M-token context"],
-  ["best", "Best", "the most capable model your account can use"],
-  ["opusplan", "Opus Plan", "Opus while planning, Sonnet otherwise"],
+  ["claude-fable-5-2", "Fable 5.2", "the newest Fable; Claude Code 2.1.337 knows it, 2.1.318 does not"],
+  ["claude-fable-5-1", "Fable 5.1", "what fable means up to Claude Code 2.1.318"],
+  ["claude-opus-5-5", "Opus 5.5", "the newest Opus"],
+  ["claude-sonnet-5-5", "Sonnet 5.5", "the newest Sonnet"],
+  ["claude-haiku-5-5", "Haiku 5.5", "the newest Haiku, the fastest"],
+  ["claude-fable-5-2[1m]", "Fable 5.2 (1M context)", "Fable 5.2 with a 1M-token context"],
+  ["claude-opus-5-5[1m]", "Opus 5.5 (1M context)", "Opus 5.5 with a 1M-token context"],
+  ["claude-sonnet-5-5[1m]", "Sonnet 5.5 (1M context)", "Sonnet 5.5 with a 1M-token context"],
+  ["fable", "Newest Fable (fable)", "an alias: the newest Fable your Claude Code knows (2.1.318: Fable 5.1)"],
+  ["opus", "Newest Opus (opus)", "an alias: the newest Opus your Claude Code knows"],
+  ["sonnet", "Newest Sonnet (sonnet)", "an alias: the newest Sonnet your Claude Code knows"],
+  ["haiku", "Newest Haiku (haiku)", "an alias: the newest Haiku your Claude Code knows"],
+  ["best", "Best (best)", "an alias: the most capable model your account can use"],
+  ["opusplan", "Opus Plan (opusplan)", "an alias: Opus while planning, Sonnet otherwise"],
 ].map(([id, label, description]) => ({ id: id!, label: label!, description: description!, efforts: null, defaultEffort: null }));
+
+const FAMILIES: Record<string, string> = { fable: "Fable", opus: "Opus", sonnet: "Sonnet", haiku: "Haiku" };
+
+/**
+ * A Claude model as people name it: "Opus 5.5" for claude-opus-5-5 (a dated id too), "Fable 5.2 (1M context)" for
+ * claude-fable-5-2[1m], "Newest Opus (opus)" for an alias, so a version is never left to guess; anything else as it is.
+ */
+export function modelName(id: string): string {
+  const listed = CLAUDE_MODELS.find((m) => m.id === id);
+  if (listed) return listed.label;
+  const m = /^claude-(fable|opus|sonnet|haiku)-(\d+)-(\d{1,2})(?:-\d{8})?(\[1m\])?$/i.exec(id);
+  if (m) return `${FAMILIES[m[1]!.toLowerCase()]} ${m[2]}.${m[3]}${m[4] ? " (1M context)" : ""}`;
+  const alias = /^(fable|opus|sonnet|haiku)(\[1m\])?$/i.exec(id);
+  if (alias) return `Newest ${FAMILIES[alias[1]!.toLowerCase()]}${alias[2] ? ", 1M context" : ""} (${id})`;
+  return id;
+}
 
 export const AGENT_NAMES: Record<Backend, string> = { claude: "Claude", codex: "Codex" };
 
@@ -102,10 +124,11 @@ export type ParsedInput =
    * /research <question>: a research run (packages/engine/src/research) whose advisor you talk to; /research status|abort,
    * /research undo [run] (the dossier written into the folder taken back out), and /research continue [run] (contested plans
    * asked about again, then the gate to the next phase asked again: the experiments after the dossier, the paper after the
-   * experiments).
+   * experiments), and /research autopilot on|off (research/autopilot.ts).
    */
   | { kind: "research"; action: "start"; question: string }
   | { kind: "research"; action: "status" | "abort" }
+  | { kind: "research"; action: "autopilot"; on: boolean }
   | { kind: "research"; action: "undo" | "continue"; runId: string | null }
   /** `save`: --save, into the workspace's config file; `global`: --global, into the user config file. */
   | { kind: "setting"; setting: SettingCommand; save: boolean; global: boolean; yes: boolean }
@@ -132,7 +155,7 @@ export const COMMANDS: CommandInfo[] = [
   { name: "/pipeline", usage: "/pipeline [--profile lightweight|standard|thorough] <task>", description: "run the full workflow: plan → critique → finalize → implement → verify → review", args: true },
   { name: "/discuss", usage: "/discuss <question>", description: "the recipient answers, the other agent reviews, they revise until they agree, then Codex sums it up", args: true },
   { name: "/team", usage: "/team <request> | status | members | abort | undo [run]", description: "hand the request to a team (PM, techlead, devs, testers): you talk to the PM only", args: true },
-  { name: "/research", usage: "/research <question> | status | abort | undo [run] | continue [run]", description: "hand a research question to a research team (advisor, PI, scouts, critics, engineers): you talk to the advisor only", args: true },
+  { name: "/research", usage: "/research <question> | status | abort | undo [run] | continue [run] | autopilot on|off", description: "hand a research question to a research team (advisor, PI, scouts, critics, engineers): you talk to the advisor only", args: true },
   { name: "/plan", usage: "/plan", description: "show the final plan of the current run", args: false },
   { name: "/diff", usage: "/diff", description: "show what the current run changed", args: false },
   { name: "/status", usage: "/status", description: "show where the current run is, and what it has cost", args: false },
@@ -334,7 +357,7 @@ function teamCommand(rest: string): ParsedInput {
   return { kind: "team", action: "start", request: rest };
 }
 
-const RESEARCH_USAGE = "usage: /research <question> (e.g. /research How can LLM judges be made robust to position bias?), or /research status|abort|undo [run]|continue [run]";
+const RESEARCH_USAGE = "usage: /research <question> (e.g. /research How can LLM judges be made robust to position bias?), or /research status|abort|undo [run]|continue [run]|autopilot on|off";
 
 /** /research <question>, or one of its words alone (so a question may start with one). */
 function researchCommand(rest: string): ParsedInput {
@@ -343,6 +366,7 @@ function researchCommand(rest: string): ParsedInput {
   const word = words[0]!.toLowerCase();
   if (words.length === 1 && (word === "status" || word === "abort")) return { kind: "research", action: word };
   if ((word === "undo" || word === "continue") && words.length <= 2) return { kind: "research", action: word, runId: words[1] ?? null };
+  if (word === "autopilot" && words.length === 2 && /^(on|off)$/i.test(words[1]!)) return { kind: "research", action: "autopilot", on: words[1]!.toLowerCase() === "on" };
   return { kind: "research", action: "start", question: rest };
 }
 

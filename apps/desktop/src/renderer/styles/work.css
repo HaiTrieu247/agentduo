@@ -118,7 +118,7 @@ body.agentduo-desktop .team-board .task-escalated, body.agentduo-desktop .team-b
 /* The PM's words, and the documents it shows (brief, plan, acceptance). */
 body.agentduo-desktop .pm-head { display: flex; align-items: center; gap: var(--space-1); margin-bottom: var(--space-1); font-size: var(--text-sm); color: var(--fg-muted); font-weight: var(--weight-medium); }
 body.agentduo-desktop .team-doc { padding: var(--space-2) var(--space-3); border-color: var(--line); border-radius: var(--r-lg); background: var(--bg-card); }
-body.agentduo-desktop .team-doc .text { max-height: 50vh; overflow: auto; font-size: var(--text-sm); line-height: 1.5; }
+body.agentduo-desktop .team-doc > .md { margin-top: var(--space-2); max-height: 50vh; overflow: auto; font-size: var(--text-sm); }
 
 @media (prefers-reduced-motion: reduce) {
   .tab { transition: none; }

@@ -5,9 +5,11 @@ import { implementerPermissionArgs } from "../config/settings.js";
 import type { Activity, PermissionAnswer } from "../events.js";
 import { resolveBinary } from "./resolve.js";
 import { loadSchema } from "./schema.js";
+import { SessionTotals } from "./session-totals.js";
 import {
   AgentFailure, BinaryNotFound, extractJson, firstLine, relPath, wholeCommand,
-  type AgentBackend, type AgentMeta, type BuildArgs, type ClarificationReply, type FinalOutput, type NativeImage, type ParsedEvent, type StreamParser,
+  type AgentBackend, type AgentMeta, type BuildArgs, type ClarificationReply, type FinalOutput, type NativeImage, type ParsedEvent, type SessionArgs,
+  type StreamParser,
 } from "./types.js";
 
 const DENIAL_RE = /permission|denied|haven't granted|not allowed/i;
@@ -30,11 +32,33 @@ export class ClaudeParser implements StreamParser {
 
   /** The result envelope's total; the streamed per-message usage undercounts output (it is reported as each message starts). */
   private resultTokens: number | undefined;
+  /** This call's cost: its share of the result's `total_cost_usd` (`costOf`). */
+  private cost: number | undefined;
+  /** The session's total as Claude last reported it, which this call's cost leaves out (see SessionTotals). */
+  private readonly before: number;
+
+  constructor(private readonly repo: string, private readonly totals: SessionTotals | null = null, private readonly session?: SessionArgs) {
+    this.before = session?.resume ? totals?.get(session.resume) ?? 0 : 0;
+  }
 
   usage(): { tokens?: number; costUsd?: number } {
     const tokens = this.resultTokens ?? [...this.messageTokens.values()].reduce((a, b) => a + b, 0);
-    const cost = this.result?.total_cost_usd;
-    return { tokens: tokens || undefined, costUsd: typeof cost === "number" ? cost : undefined };
+    return { tokens: tokens || undefined, costUsd: this.cost };
+  }
+
+  /**
+   * The call's share of a result's `total_cost_usd`. After `--resume` that is the session's running total, every earlier
+   * turn included (Claude Code 2.1.318), so a continued call costs what grew since the total its session's previous call
+   * reported; a total that shrank is not that session's, and counts whole. The total is kept for the session's next call
+   * (a session nobody continues keeps none, nor does a result that reports no cost).
+   */
+  costOf(envelope: Record<string, any>): number | undefined {
+    const total = envelope.total_cost_usd;
+    if (typeof total !== "number" || !Number.isFinite(total)) return undefined;
+    const id = typeof envelope.session_id === "string" && envelope.session_id ? envelope.session_id : this.session?.resume;
+    if (this.session?.keep && id && total > 0) this.totals?.set(id, total);
+    // Dollars to the nano: the difference of two totals is no exact decimal.
+    return total >= this.before ? Math.round((total - this.before) * 1e9) / 1e9 : total;
   }
 
   /** Assistant events repeat their message's usage once per content block; count each message once. */
@@ -46,8 +70,6 @@ export class ClaudeParser implements StreamParser {
     this.messageTokens.set(String(message.id), n);
     return [{ type: "usage", tokens: this.usage().tokens }];
   }
-
-  constructor(private readonly repo: string) {}
 
   feed(line: string): ParsedEvent[] {
     let event: Record<string, any>;
@@ -139,10 +161,11 @@ export class ClaudeParser implements StreamParser {
       }
     }
     if (event.usage && typeof event.usage === "object") this.resultTokens = sumUsage(event.usage) || undefined;
-    if (typeof event.total_cost_usd === "number" || this.resultTokens) {
+    this.cost = this.costOf(event);
+    if (this.cost !== undefined || this.resultTokens) {
       out.push({
         type: "usage",
-        ...(typeof event.total_cost_usd === "number" ? { costUsd: event.total_cost_usd } : {}),
+        ...(this.cost !== undefined ? { costUsd: this.cost } : {}),
         ...(this.resultTokens ? { tokens: this.resultTokens } : {}),
       });
     }
@@ -285,12 +308,13 @@ export class ClaudeBackend implements AgentBackend {
     return `${JSON.stringify({ type: "control_response", response: { subtype: "success", request_id: raw.request_id, response } })}\n`;
   }
 
-  createParser(): ClaudeParser {
-    return new ClaudeParser(this.repo);
+  createParser(session?: SessionArgs): ClaudeParser {
+    return new ClaudeParser(this.repo, SessionTotals.inDataRoot("claude-sessions"), session);
   }
 
   finalize(parser: StreamParser, stdout: string, _lastMessageFile = "", mode: "structured" | "text" = "structured"): FinalOutput {
-    let envelope = (parser as ClaudeParser).result;
+    const p = parser as ClaudeParser;
+    let envelope = p.result;
     if (!envelope) {
       try {
         const parsed = JSON.parse(stdout.trim().split("\n").at(-1) ?? "");
@@ -302,7 +326,8 @@ export class ClaudeBackend implements AgentBackend {
     // Without an envelope (a crash), the streamed usage is all we know of what the attempt cost.
     if (!envelope) throw new AgentFailure(`claude did not return a result envelope: ${stdout.trim().slice(0, 300)}`, { tokens: (parser as ClaudeParser).usage?.().tokens });
     const meta: AgentMeta = {
-      costUsd: typeof envelope.total_cost_usd === "number" ? envelope.total_cost_usd : undefined,
+      // The parser took the call's share as the result came in; an envelope only stdout had is taken here.
+      costUsd: envelope === p.result ? p.usage().costUsd : p.costOf(envelope),
       tokens: (parser as ClaudeParser).usage?.().tokens,
       sessionId: envelope.session_id, numTurns: envelope.num_turns,
       model: (parser as ClaudeParser).model ?? undefined,

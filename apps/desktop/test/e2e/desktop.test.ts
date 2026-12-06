@@ -154,6 +154,9 @@ beforeAll(async () => {
     // electron-updater adds ?noCache=… to each request.
     const path = new URL(req.url ?? "/", "http://feed").pathname;
     feedRequests.push(path);
+    // The CLIs' latest versions, as npm's registry gives them (a package's name with its / escaped).
+    const npm = /^\/npm\/(@anthropic-ai%2Fclaude-code|@openai%2Fcodex)\/latest$/.exec(path);
+    if (npm) return void res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ version: npm[1]!.includes("codex") ? "1.2.0" : "1.0.0" }));
     if (!path.endsWith(".yml")) return void res.writeHead(404).end();
     const file = "AgentDuo-99.0.0-test.zip";
     const sha512 = Buffer.alloc(64).toString("base64");
@@ -165,6 +168,7 @@ beforeAll(async () => {
   env = Object.fromEntries(Object.entries({
     ...process.env, AGENTDUO_DESKTOP_USER_DATA: join(scratch.path, "profile"), AGENTDUO_DESKTOP_TEST_FOLDER: repo, AGENTDUO_DESKTOP_LOG: "1",
     AGENTDUO_DESKTOP_UPDATE_CONFIG: updateConfig,
+    AGENTDUO_DESKTOP_NPM_REGISTRY: `http://127.0.0.1:${(feed.address() as { port: number }).port}/npm`,
     HOME: join(scratch.path, "home"), USERPROFILE: join(scratch.path, "home"), XDG_CONFIG_HOME: config, APPDATA: config,
     // Snapshot repositories of folders with no git repository: the test's own, never the user's.
     ...userDataEnv(join(scratch.path, "data")),
@@ -235,6 +239,20 @@ describe("agentduo desktop", () => {
     await expect.poll(() => cards.locator(".usage-label").allTextContents(), { timeout: 30_000 }).toEqual(["Current session", "5h limit", "Weekly limit"]);
     expect(await cards.locator(".cli-usage [role=meter]").evaluateAll((m) => m.map((e) => e.getAttribute("aria-valuenow")))).toEqual(["10", "5", "20"]);
     expect(await cards.locator(".facts dt:text-is('Plan') + dd").allTextContents()).toEqual(["Max", "ChatGPT Plus"]);
+    // npm's latest version (the test's registry), and how each was installed: the fake CLIs, in no way the app updates,
+    // so no Update button, only the page that says how.
+    await expect.poll(() => cards.locator(".facts dt:text-is('Latest') + dd").allTextContents(), { timeout: 30_000 }).toEqual(["1.0.0, up to date", "1.2.0, update available"]);
+    expect(await cards.locator(".facts dt:text-is('Installed with') + dd").allTextContents()).toEqual(["unknown", "unknown"]);
+    expect(await cards.getByRole("button", { name: /^Update/ }).count()).toBe(0);
+    expect(await cards.getByRole("button", { name: "How to update" }).count()).toBe(2);
+    // One CLI's Doctor: its checks at the foot of its card, no model call.
+    const claudeCard = page.locator(".settings .cli-card[data-backend=claude]");
+    await claudeCard.getByRole("button", { name: "Doctor" }).click();
+    await expect.poll(() => claudeCard.locator(".cli-result .checks li").allTextContents(), { timeout: 30_000 }).toEqual([
+      ` OK: claude CLI: ${fake.path("claude")} (claude-fake 1.0.0)`,
+      " OK: claude supports --output-format, --verbose, --json-schema, --permission-prompts, --no-session-persistence, --resume, --input-format, --permission-prompt-tool",
+    ]);
+    expect(feedRequests.filter((p) => p.startsWith("/npm/")).sort()).toEqual(["/npm/@anthropic-ai%2Fclaude-code/latest", "/npm/@openai%2Fcodex/latest"]);
     expect(fake.calls()).toHaveLength(0);
     await closeSettings();
 
@@ -913,7 +931,7 @@ describe("agentduo desktop", () => {
     await form.locator('select[aria-label="Level"]').selectOption("senior");
     // The model is picked from what the CLI takes, the level's first; another is typed in.
     const models = () => form.locator('select[aria-label="Model"] option').allTextContents();
-    expect(await models()).toEqual(expect.arrayContaining(["Opus (senior's)", "Sonnet", "Haiku", "Other model…"]));
+    expect(await models()).toEqual(expect.arrayContaining(["Newest Opus (opus) · senior's", "Opus 5.5", "Newest Sonnet (sonnet)", "Newest Haiku (haiku)", "Other model…"]));
     await form.locator('.segmented[aria-label="CLI"] button', { hasText: "Codex" }).click();
     await expect.poll(models).toEqual(expect.arrayContaining(["The CLI's own model", "Other model…"]));
     await form.locator('select[aria-label="Model"]').selectOption({ label: "Other model…" });
@@ -1011,7 +1029,7 @@ describe("agentduo desktop", () => {
     // and show again, as if the change were lost, so the page says so and the save asks to remove it.
     await settings.locator(".team-member", { hasText: "dev-1" }).locator('button[title^="Edit"]').click();
     const edit = settings.locator(".team-form");
-    await edit.locator('select[aria-label="Model"]').selectOption({ label: "Haiku" });
+    await edit.locator('select[aria-label="Model"]').selectOption({ label: "Newest Haiku (haiku)" });
     await edit.locator("button", { hasText: "Update the member" }).click();
     await settings.locator('select[aria-label="Where the team is saved"]').selectOption("global");
     await settings.locator(".warn-note").waitFor({ timeout: 5000 });
@@ -1094,7 +1112,7 @@ describe("agentduo desktop", () => {
     // The PI on Opus at max effort; the level's choice is offered first, named.
     const pi = editor.locator('.rm-row[data-role="pi"]');
     expect(await pi.locator('select[aria-label="Effort"] option').first().textContent()).toMatch(/\(senior's\)$|Claude's own effort/);
-    await pi.locator('select[aria-label="Model"]').selectOption({ label: "Opus" });
+    await pi.locator('select[aria-label="Model"]').selectOption({ label: "Newest Opus (opus)" });
     await pi.locator('select[aria-label="Effort"]').selectOption("max");
     // A third scout, on Codex.
     await editor.locator('select[aria-label="Role of the new member"]').selectOption("scout");
@@ -1203,9 +1221,11 @@ describe("agentduo desktop", () => {
       await answer("Brief", "Approve");
       await answer("Ideas", "I1 · Double swap");
       await answer("Dossier", "Sign");
-      // The gate to the experiments: the frozen plans to test, or stop here.
+      // The gate to the experiments: the frozen plans to test, the autopilot, or stop here.
       await card.filter({ hasText: "Next phase" }).waitFor({ timeout: 60_000 });
-      expect(await card.locator(".q-option").allTextContents()).toEqual([expect.stringContaining("I1 · Double swap"), expect.stringContaining("Stop here")]);
+      expect(await card.locator(".q-option").allTextContents()).toEqual([
+        expect.stringContaining("I1 · Double swap"), expect.stringContaining("Autopilot to the paper"), expect.stringContaining("Stop here"),
+      ]);
       await answer("Next phase", "I1 · Double swap");
       await answer("Run setup", "Approve");
       await answer("Evaluator check", "Run on this machine");
@@ -1224,6 +1244,11 @@ describe("agentduo desktop", () => {
       await answer("Next phase", "Stop here");
       await seeInChat("The experiments are done.", 60_000);
       expect(await page.locator(`${SHOWN} .team-doc summary`, { hasText: "Experiments" }).count()).toBeGreaterThan(0);
+      // A document's text is drawn as Markdown (its headings and lists), never as the raw text.
+      const batch = page.locator(`${SHOWN} .team-doc`, { has: page.locator("summary", { hasText: "B2" }) }).first();
+      expect(await batch.locator(".md .md-h").count()).toBeGreaterThan(0);
+      expect(await batch.locator(".md .md-list li").count()).toBeGreaterThan(0);
+      expect(await page.locator(`${SHOWN} .team-doc pre.text`).count()).toBe(0);
     } finally {
       await quit();
       writeFileSync(file, before);

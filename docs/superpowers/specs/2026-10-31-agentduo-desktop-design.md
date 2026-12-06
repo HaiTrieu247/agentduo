@@ -63,6 +63,13 @@ Process khác đang giữ lock vẫn cho lưu file; nó đọc lại file trư�
 
 Onboarding kiểm tra hai CLI (missing / installed / signed-in / signed-out / unknown / error), không gọi model, có link hướng dẫn cài, cách đăng nhập, chọn binary (ghi global `<backend>.bin`) và Recheck, rồi chọn project. Diagnostics gom version, PATH và nguồn, trạng thái CLI, kết quả `duo doctor`; bản xuất được xem trước, không chứa credential, prompt, base64 hay attachment.
 
+**Cập nhật và Doctor từng CLI (thêm 2026-12-06).** Thẻ mỗi CLI ở Settings → Claude & Codex có thêm:
+
+- *Installed with* (`CliStatus.setup`, `main/cli-setup.ts`): cách cài, suy từ nơi binary thật sự nằm (realpath): trình cài của Claude Code (`~/.local/share/claude/versions/…`, hay `~/.claude/local`) → `<bin> update`; npm global (`…/node_modules/<package>/…`, hay shim `.cmd` của Windows cạnh `node_modules`) → `npm install --global --prefix <prefix> <package>@latest`, npm cạnh CLI nếu có (nvm), không thì npm trên PATH; Homebrew (`<root>/Caskroom|Cellar/<tên>/…`, chỉ những tên app biết: cask `claude-code`, `claude-code@latest`, `codex`, formula `codex`) → `<root>/bin/brew upgrade [--cask] <tên>`. CLI chưa cài: `npm install --global <package>@latest` nếu có npm. Còn lại (extension của editor, winget, binary riêng): không có lệnh, chỉ `hint` và trang hướng dẫn.
+- *Latest*: `cli.latest`, main hỏi `registry.npmjs.org/<package>/latest` (chỉ gửi tên package, giữ 10 phút, lỗi thì không giữ). Profile test (`AGENTDUO_DESKTOP_USER_DATA`) không hỏi gì, trừ registry riêng của nó (`AGENTDUO_DESKTOP_NPM_REGISTRY`).
+- *Update* / *Install*: trang hỏi bằng `confirmDialog` với lệnh đầy đủ, rồi gửi `cli.update` / `cli.install` kèm lệnh nó đã hiện. Main tìm lại lệnh từ CLI như hiện giờ và chỉ chạy lệnh của chính nó, khi trùng từng từ; một lúc một lệnh cho mỗi CLI. Chạy không qua shell (execFile), thư mục của chương trình đứng đầu PATH (để `#!/usr/bin/env node` của npm gặp node cạnh nó), stdin đóng, tối đa 10 phút; `npm.cmd` của Windows phải qua cmd.exe nên một từ có `% ! ^ & | < > "` thì không có lệnh, chỉ bảo chạy trong terminal. Xong thì kiểm tra lại cả hai CLI và chạy Doctor của CLI đó; thẻ hiện kết quả, output (bỏ mã màu, phần đuôi 8000 ký tự) và các check. Call đang chạy giữ bản cũ; call sau dùng bản mới.
+- *Doctor*: `cli.doctor`, các check của `duo doctor` cho một CLI (`cliChecks` của engine: tìm thấy, version, cờ giao thức; cờ host của Claude khi config relay permission prompt hay câu hỏi), với `bin` của config đang hiệu lực, không cần project, không gọi model.
+
 ## 7. Đóng gói
 
 - electron-builder 26: macOS dmg+zip arm64/x64, Windows NSIS x64, Linux AppImage+deb x64; chỉ lấy `dist/main`, `dist/preload`, `dist/renderer`, `package.json`; `dist/runtime` nằm ngoài ASAR ở `resources/runtime`.

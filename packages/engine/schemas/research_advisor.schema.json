@@ -544,6 +544,38 @@
           "additionalProperties": false,
           "required": [
             "kind",
+            "drop_plans"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "drop_plans"
+              ]
+            },
+            "drop_plans": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "ideas"
+              ],
+              "properties": {
+                "ideas": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "The ideas (I3) whose plans the user asked to stop: plans not frozen. agentduo asks the user to confirm, then stops their work at once"
+                }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
             "paper_setup"
           ],
           "properties": {

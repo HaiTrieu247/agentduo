@@ -376,7 +376,15 @@ export class Chat {
     const team = hint ? null : conversationTeam(this.o.runsDir, this.conversation.id);
     if (team) this.o.ui.info(`Team run ${team.id} (${firstLine(team.request, 60)}) is ${team.waiting ? "waiting for you" : "stopped"} in ${team.phase}. Type /resume to continue it.`);
     const research = hint || team ? null : conversationResearch(this.o.runsDir, this.conversation.id);
-    if (research) this.o.ui.info(`Research run ${research.id} (${firstLine(research.request, 60)}) is ${research.waiting ? "waiting for you" : "stopped"} in ${research.phase}. Type /resume to continue it.`);
+    const ap = research?.autopilot;
+    // A run its autopilot drives goes on by itself when its conversation opens again (not after Esc or a limit: `held`).
+    if (research && ap?.on && !ap.held && !this.active) {
+      this.o.ui.info(`Research run ${research.id} (${firstLine(research.request, 60)}) goes on by itself: its autopilot drives. Esc stops it; /research autopilot off hands the decisions back to you.`);
+      this.resumeResearch(research.id, "", true);
+    } else if (research) {
+      const held = ap?.on && ap.held ? ` Its autopilot stopped: ${ap.held}.` : "";
+      this.o.ui.info(`Research run ${research.id} (${firstLine(research.request, 60)}) is ${research.waiting ? "waiting for you" : "stopped"} in ${research.phase}.${held} Type /resume to continue it.`);
+    }
   }
 
   /**
@@ -717,7 +725,8 @@ export class Chat {
     if (!a) return;
     if (a.kind === "team" || a.kind === "research") {
       this.escaped = true;
-      a.run.stop();
+      if (a.kind === "research") a.run.stop(true);
+      else a.run.stop();
       return;
     }
     if (a.kind !== "pipeline") {
@@ -1185,6 +1194,7 @@ export class Chat {
   }
 
   private runTeam(run: TeamRun, release: () => void, request: string): void {
+    this.crewFollows(run);
     const exec: Extract<Execution, { kind: "team" }> = { kind: "team", run, done: Promise.resolve(), release };
     const conversation = this.conversation;
     this.active = exec;
@@ -1237,13 +1247,15 @@ export class Chat {
           return;
         }
         // Its runs still running on this machine are stopped too.
-        abortResearch(this.o.runsDir, id);
+        abortResearch(this.o.runsDir, id, this.o.workspace);
         this.pausedResearch = null;
         ui.info(`Research run ${id} is aborted; nothing of it went into your folder.`);
         return;
       }
       case "continue":
         return this.continueResearch(input.runId);
+      case "autopilot":
+        return this.researchAutopilot(input.on);
       case "undo": {
         if (this.active) return this.busy();
         const id = input.runId ?? ResearchStore.list(this.o.runsDir).filter((s) => s.written).at(-1)?.id;
@@ -1389,7 +1401,47 @@ export class Chat {
     return conversationResearch(this.o.runsDir, this.conversation.id)?.id ?? null;
   }
 
-  private resumeResearch(id: string, note: string): void {
+  /**
+   * /research autopilot on|off: the running research run's autopilot, or this conversation's paused one's (which then goes
+   * on, driven, when it is turned on).
+   */
+  private researchAutopilot(on: boolean): void {
+    if (this.active?.kind === "research") {
+      this.o.ui.info(this.active.run.autopilot(on));
+      return;
+    }
+    if (this.active) return this.busy();
+    if (this.elsewhere()) return;
+    const id = this.pausedResearch ?? conversationResearch(this.o.runsDir, this.conversation.id)?.id ?? null;
+    if (!id) {
+      this.o.ui.info("No research run of this conversation is going on: the autopilot is chosen at the gate to the experiments.");
+      return;
+    }
+    const release = this.takeWorkspace();
+    if (!release) return;
+    try {
+      const run = ResearchRun.resume({
+        runsDir: this.o.runsDir, id, workspace: this.o.workspace, bus: this.o.bus, decider: this.o.clarifier, permissions: this.o.permissions, env: this.env,
+        ...(this.o.researchFetch ? { fetch: this.o.researchFetch } : {}),
+      });
+      this.o.ui.info(run.autopilot(on));
+      const st = run.state;
+      const problem = on && st.stage >= 2 && st.phase !== "DONE" && st.phase !== "ABORTED" ? missingCli(this.cfg, [...new Set(run.members.map((m) => m.backend))], this.env) : undefined;
+      if (problem === undefined || problem) {
+        release();
+        if (problem) this.o.ui.info(problem.message, "error");
+        return;
+      }
+      this.pausedResearch = null;
+      this.runResearch(run, release, st.request);
+    } catch (e) {
+      if (!this.runsWith(release)) release();
+      throw e;
+    }
+  }
+
+  /** /resume of a research run (`auto`: its autopilot's, when its conversation opens: no limit is raised). */
+  private resumeResearch(id: string, note: string, auto = false): void {
     if (this.elsewhere()) return;
     const release = this.takeWorkspace();
     if (!release) return;
@@ -1404,11 +1456,11 @@ export class Chat {
         this.o.ui.info(problem.message, "error");
         return;
       }
-      const raised = run.raiseBudget();
+      const raised = auto ? [] : run.raiseBudget();
       if (raised.length) this.o.ui.info(`Budget: ${raised.join("; ")}.`);
       if (note) run.message(note);
       this.pausedResearch = null;
-      this.o.ui.info(`Research run ${id} goes on. Your messages go to the advisor.`);
+      if (!auto) this.o.ui.info(`Research run ${id} goes on. Your messages go to the advisor.`);
       this.runResearch(run, release, run.state.request);
     } catch (e) {
       if (!this.runsWith(release)) release();
@@ -1417,6 +1469,7 @@ export class Chat {
   }
 
   private runResearch(run: ResearchRun, release: () => void, question: string): void {
+    this.crewFollows(run);
     const exec: Extract<Execution, { kind: "research" }> = { kind: "research", run, done: Promise.resolve(), release };
     const conversation = this.conversation;
     this.active = exec;
@@ -1722,6 +1775,26 @@ export class Chat {
       : this.active?.kind === "discussion" && !now ? " Applies to the next discussion." : this.active ? " Applies from the next question." : "";
     this.o.ui.info(`${text()}${when}${saved.text}`);
     this.o.changed?.(change, saved.wrote);
+  }
+
+  /**
+   * A team or research run going on (or about to) takes its members' models, efforts and args from this chat's
+   * configuration (`followConfig`, crew/profiles.ts), and says so.
+   */
+  private crewFollows(run: { followConfig(cfg: ConfigData): string | null }): void {
+    const text = run.followConfig(this.cfg);
+    if (text) this.o.ui.info(text);
+  }
+
+  /**
+   * The team and the research members the config files give now (`files`), saved elsewhere (Settings, another window):
+   * new runs take them, and a team or research run going on takes each member's model, effort and args from its next
+   * call (its makeup stays). They are edited in the files only, so this chat has no value of its own to keep.
+   */
+  followCrew(files: ConfigData): void {
+    this.cfg.team = structuredClone(files.team);
+    this.cfg.research.members = structuredClone(files.research.members);
+    if (this.active?.kind === "team" || this.active?.kind === "research") this.crewFollows(this.active.run);
   }
 
   /**

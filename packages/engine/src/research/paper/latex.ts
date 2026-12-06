@@ -1,6 +1,6 @@
 // The paper's files agentduo writes itself (pure): refs.bib from the source ledger (keys S12), results.tex from the run
 // ledger (\res{I1.idea.acc.mean}, \res{I1.verdict}…), data/<idea>.csv for plots, and main.tex around the PI's sections.
-import { aggregated } from "../experiments/contract.js";
+import { aggregated, batchRuns } from "../experiments/contract.js";
 import type { PaperBody, PaperSetup, ResearchState, Source } from "../model.js";
 
 /** A source the paper may cite: agentduo found it, or could not look it up; never one it found missing or another work. */
@@ -40,7 +40,7 @@ export function resultValues(s: ResearchState, ideas: readonly string[]): Record
     out[`${idea}.verdict`] = e.verdict.result;
     const c = e.frozen ? e.contracts[e.frozen.version - 1] : null;
     if (!c) continue;
-    const runs = s.runs.filter((r) => r.batch === e.verdict!.batch);
+    const runs = batchRuns(s, e.verdict!.batch ?? "");
     out[`${idea}.seeds`] = String(c.seeds);
     out[`${idea}.runs`] = String(runs.length);
     for (const [run, ms] of Object.entries(aggregated(c, runs))) {
@@ -75,7 +75,7 @@ export function dataCsv(s: ResearchState, idea: string): string | null {
   const e = s.experiments.find((x) => x.idea === idea);
   const c = e?.frozen ? e.contracts[e.frozen.version - 1] : null;
   if (!e?.verdict?.batch || !c) return null;
-  const runs = s.runs.filter((r) => r.batch === e.verdict!.batch);
+  const runs = batchRuns(s, e.verdict!.batch ?? "");
   const keys = c.metrics.map((m) => m.key);
   return `${[["run", "name", "seed", ...keys].join(","), ...runs.map((r) => [r.id, r.name, r.seed, ...keys.map((k) => r.metrics?.[k] ?? null)].map(csvCell).join(","))].join("\n")}\n`;
 }

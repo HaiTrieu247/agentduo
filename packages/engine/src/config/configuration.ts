@@ -182,6 +182,13 @@ export function fileChanges(before: ConfigData, after: ConfigData, session: Conf
   return out;
 }
 
+/**
+ * Whether the team or the research members changed between two readings of the files. They are no settings (Settings
+ * → Team and → Research edit them whole in the files), so a chat follows them whole (`Chat.followCrew`).
+ */
+export const crewChanged = (before: ConfigData, after: ConfigData): boolean =>
+  !isDeepStrictEqual(before.team, after.team) || !isDeepStrictEqual(before.research.members, after.research.members);
+
 /** A session's view of the config files: what it last read, and what changed there since. */
 export class ConfigFiles {
   private seen: ConfigData;
@@ -190,12 +197,16 @@ export class ConfigFiles {
     this.seen = filesConfiguration(o);
   }
 
-  /** The changes `session` follows since the files were last read here (fileChanges); they count as read now. */
-  changes(session: ConfigData): SettingChange[] {
+  /**
+   * The changes `session` follows since the files were last read here (fileChanges), and the files' configuration when
+   * the team or the research members changed there (`crew`, else null); they count as read now.
+   */
+  read(session: ConfigData): { changes: SettingChange[]; crew: ConfigData | null } {
     const after = filesConfiguration(this.o);
-    const out = fileChanges(this.seen, after, session);
+    const changes = fileChanges(this.seen, after, session);
+    const crew = crewChanged(this.seen, after) ? after : null;
     this.seen = after;
-    return out;
+    return { changes, crew };
   }
 }
 

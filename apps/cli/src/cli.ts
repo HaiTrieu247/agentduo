@@ -488,7 +488,9 @@ async function chatCommand(io: CliIO, opts: ChatCommandOptions, wanted?: string,
     cfg: env.cfg, workspace: env.workspace, runsDir: env.runsDir, configFile: env.configFile, userConfigFile: env.userConfigFile, bus, decider: session.decider, permissions: session.permissions, clarifier: session.clarifier, ui: session.ui,
     env: io.env, lease: new WorkspaceLease(env.runsDir), conversationId,
     beforeWork: () => {
-      for (const change of files.changes(chat!.config)) chat!.follow(change);
+      const { changes, crew } = files.read(chat!.config);
+      for (const change of changes) chat!.follow(change);
+      if (crew) chat!.followCrew(crew);
     },
   });
   const offSignal = io.onSignal?.(() => session.ui.exit());

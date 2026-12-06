@@ -281,7 +281,6 @@ describe("links in the chat's text", () => {
     const items: TimelineItem[] = [
       { id: "user-1", kind: "user", text: "open [x](/a/user.md)" },
       pm("pm-2", "Here: [brief](/a/brief.md), [site](https://example.com), [code](/a/main.ts), [plan](docs/plan.md#L3)."),
-      { id: "document-3", kind: "document", docKind: "plan", title: "Plan", text: "[nope](/a/doc.md)" },
       { id: "info-4", kind: "info", text: "[nope](/a/info.md)", tone: "info" },
     ];
     expect(documentLinkSites(items)).toEqual([
@@ -291,6 +290,12 @@ describe("links in the chat's text", () => {
       { itemId: "pm-2", part: "text", ordinal: 3, href: "docs/plan.md#L3" },
     ]);
     expect(linkParts(items[0]!)).toEqual([]);
+  });
+
+  it("takes a team or research document's links too: the chat draws its text as Markdown", () => {
+    const doc: TimelineItem = { id: "document-3", kind: "document", docKind: "batch", title: "B1: I6's evaluator check", text: "## B1\n\n- R1 writes [out](runs/R1/out.json)" };
+    expect(linkParts(doc)).toEqual([{ part: "text", text: doc.text }]);
+    expect(documentLinkSites([doc])).toEqual([{ itemId: "document-3", part: "text", ordinal: 0, href: "runs/R1/out.json" }]);
   });
 
   it("names the parts of answers and discussions", () => {

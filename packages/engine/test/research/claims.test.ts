@@ -93,6 +93,33 @@ describe("addClaims", () => {
     expect(ledger[0]!.sources[0]!.inAbstract).toBe(false);
     expect(ledger[0]!.mechanical).toEqual([]);
   });
+
+  it("with reuse, takes a statement the ledger holds at the same place word for word as that one, an inference once what it rests on is", () => {
+    const ledger: Claim[] = [];
+    const sources = [src("S1", "verified")];
+    const at = { by: "pi", in: "plan:I1", sources, reuse: true };
+    addClaims(ledger, [reported("c1", "Tournaments remove bias [s1].", "s1"), inference("c2", "So twice may do [c1].", ["c1"])], { ...at, sourceMap: { s1: "S1" } });
+    // Elsewhere in the ledger, the same words are another statement.
+    addClaims(ledger, [reported("c1", "Judges agree [S1].", "S1")], { ...at, in: "survey:T1", sourceMap: {} });
+    const r = addClaims(ledger, [
+      // White space aside, as the ledger has it once the result's keys are its ids.
+      reported("c1", "Tournaments  remove bias [S1].", "S1"),
+      inference("c2", "So twice may do [c1].", ["c1"]),
+      reported("c3", "Judges agree [S1].", "S1"),
+      inference("c4", "So twice may do [C1].", ["C1"]),
+    ], { ...at, sourceMap: {} });
+    expect(r.map).toEqual({ c1: "C1", c2: "C2", c3: "C4", c4: "C2" });
+    expect(r.reused).toEqual(["C1", "C2"]);
+    expect(r.added).toEqual(["C4"]);
+    expect(ledger.map((c) => `${c.id} ${c.in}: ${c.text}`)).toEqual([
+      "C1 plan:I1: Tournaments remove bias [S1].", "C2 plan:I1: So twice may do [C1].", "C3 survey:T1: Judges agree [S1].", "C4 plan:I1: Judges agree [S1].",
+    ]);
+    // A withdrawn statement is no longer the ledger's: given again, it is new.
+    ledger[0]!.withdrawn = true;
+    expect(addClaims(ledger, [reported("c1", "Tournaments remove bias [S1].", "S1")], { ...at, sourceMap: {} })).toMatchObject({ map: { c1: "C5" }, reused: [] });
+    // Without reuse, as before: every statement is added.
+    expect(addClaims(ledger, [reported("c1", "Judges agree [S1].", "S1")], { by: "pi", in: "plan:I1", sources, sourceMap: {} })).toMatchObject({ added: ["C6"], reused: [] });
+  });
 });
 
 describe("recheckClaims", () => {

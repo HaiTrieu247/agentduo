@@ -4,8 +4,10 @@ import { CONVERSATIONS_PROJECT_ID, TEAM_SPLIT } from "../shared/protocol.js";
 // a change applies, where data lives (read-only), diagnostics, and what the app is (About). Every change goes through main, which uses the
 // same configuration code as the CLI; nothing here writes a file.
 import type { ConfigEntry, ConfigurationView } from "@agentduo/engine/config/configuration";
-import { CLAUDE_EFFORTS, CLAUDE_MODELS, CODEX_EFFORTS, type ModelChoice } from "@agentduo/engine/chat/commands";
-import type { AppSnapshot, CliStatus, ConfigScope, LauncherInfo, LinkName, Preferences, UpdateState } from "../shared/protocol.js";
+import { CLAUDE_EFFORTS, CLAUDE_MODELS, CODEX_EFFORTS, modelName, type ModelChoice } from "@agentduo/engine/chat/commands";
+import type { AppSnapshot, CliRun, CliStatus, ConfigScope, LatestVersion, LauncherInfo, LinkName, Preferences, UpdateState } from "../shared/protocol.js";
+import type { Check } from "@agentduo/engine/system/doctor";
+import { updateAvailable } from "../shared/cli-versions.js";
 import { busy, button, call, el, errorText, icon, meter } from "./bridge.js";
 import { FONT_RANGE } from "./theme.js";
 import { commitOnChange, optionsEditor } from "./argumentOptions.js";
@@ -15,7 +17,7 @@ import type { Resolver } from "@agentduo/engine/research/model";
 import { limitRows, updatedText, type AccountRow } from "@agentduo/webview/account";
 import { providerMark } from "@agentduo/webview/dom";
 import type { UsageState } from "@agentduo/engine/system/usage";
-import { rememberFocus } from "./dialog.js";
+import { confirmDialog, rememberFocus } from "./dialog.js";
 import { teamPage } from "./team.js";
 import { ResearchMembersEditor } from "./research-members.js";
 import { updateAction, updateLine } from "./update.js";
@@ -108,11 +110,93 @@ function usageRow(r: AccountRow): HTMLElement {
 
 export interface CliCardOptions {
   pick(): void;
+  /** Opens the CLI's install page (How to install, How to update). */
   install(): void;
   /** The usage lookup's answer for this CLI; absent: not looked up, so the card shows only what the check said. */
   usage?: UsageState;
   /** Its limits too (Settings), not only who it signs in as (the first run). */
   limits?: boolean;
+  /** Settings: npm's latest version ("loading" while it is looked up); absent: no Latest line and no Update or Doctor. */
+  latest?: LatestVersion | "loading";
+  /** Runs the update (the install, when the CLI is missing): the caller asks the user first. */
+  setUp?(): void;
+  /** This CLI's Doctor. */
+  doctor?(): void;
+  /** What the last update, install or Doctor of this CLI said, at the card's foot. */
+  result?: CliCardResult;
+}
+
+/** The foot of a CLI's card: an update or a Doctor running, what it said, or why it could not run. */
+export type CliCardResult =
+  | { kind: "running"; text: string }
+  | { kind: "ran"; ran: CliRun; checks: Check[] }
+  | { kind: "doctor"; checks: Check[] }
+  | { kind: "error"; text: string };
+
+const CLI_NAMES = { claude: "Claude Code", codex: "Codex" } as const;
+
+/** The Latest line: npm's version and whether it is newer than the one found. */
+export function latestText(c: CliStatus, latest: LatestVersion | "loading"): string {
+  if (latest === "loading") return "Looking up…";
+  if (!latest.version) return `Not known${latest.error ? ` (${latest.error})` : ""}`;
+  const newer = c.state === "missing" ? null : updateAvailable(c.version, latest.version);
+  return newer === null ? latest.version : newer ? `${latest.version}, update available` : `${latest.version}, up to date`;
+}
+
+/** The card's Install or Update button, if it has one: none without a command, none once it has npm's latest. */
+export function setupAction(c: CliStatus, latest: LatestVersion | "loading" | undefined): { label: string; icon: string } | null {
+  if (!c.setup.command) return null;
+  if (c.state === "missing") return { label: "Install", icon: "cloud-download" };
+  const version = latest && latest !== "loading" ? latest.version : null;
+  const newer = updateAvailable(c.version, version);
+  if (newer === false) return null;
+  return { label: newer ? `Update to ${version}` : "Update", icon: "arrow-circle-up" };
+}
+
+/** A command as the user would type it: a word with a space in quotes. */
+export function commandText(words: readonly string[]): string {
+  return words.map((w) => (/\s/.test(w) ? `"${w}"` : w)).join(" ");
+}
+
+/** The question before an update or install: the exact command, and what it means for calls already running. */
+export function setupQuestion(c: CliStatus): { title: string; message: string; confirm: string } {
+  const name = CLI_NAMES[c.backend];
+  const missing = c.state === "missing";
+  return {
+    title: missing ? `Install ${name}?` : `Update ${name}?`,
+    message: `AgentDuo runs:\n${commandText(c.setup.command ?? [])}\n\n${missing ? "" : "Calls already running keep the version they started with; the next call uses the new one. "}` +
+      `It can take a few minutes. Afterwards AgentDuo checks ${name} again (Doctor).`,
+    confirm: missing ? "Install" : "Update",
+  };
+}
+
+/** How an update or install ended, in a sentence; a file in use (Windows, a call still running) says what to do. */
+export function runLine(ran: CliRun): string {
+  if (ran.timedOut) return "Stopped: it did not end within 10 minutes.";
+  if (ran.code === 0) return "Done.";
+  const busy = /\b(EBUSY|EPERM)\b|resource busy/i.test(ran.output) ? " A file of the CLI is in use: try again once no call runs." : "";
+  return `Failed: it exited with ${ran.code ?? "no code"}.${busy}`;
+}
+
+export function checkList(checks: readonly Check[]): HTMLElement {
+  return el("ul", { class: "checks", attrs: { role: "list" } }, ...checks.map((c) => el("li", { class: c.ok ? "ok-text" : c.required ? "error" : "warn-text" },
+    icon(c.ok ? "pass" : c.required ? "error" : "warning"), el("span", { text: ` ${c.ok ? "OK" : c.required ? "Failed" : "Warning"}: ${c.message}` }))));
+}
+
+function resultFoot(r: CliCardResult): HTMLElement {
+  switch (r.kind) {
+    case "running":
+      return el("div", { class: "cli-result" }, el("p", { class: "small muted", text: r.text, attrs: { role: "status" } }));
+    case "error":
+      return el("div", { class: "cli-result" }, el("p", { class: "small error", text: r.text, attrs: { role: "status" } }));
+    case "doctor":
+      return el("div", { class: "cli-result" }, checkList(r.checks));
+    default:
+      return el("div", { class: "cli-result" },
+        el("p", { class: `small ${r.ran.code === 0 && !r.ran.timedOut ? "ok-text" : "error"}`, text: runLine(r.ran), attrs: { role: "status" } }),
+        r.ran.output ? el("details", {}, el("summary", { class: "small", text: "Output" }), el("pre", { class: "doc cli-output", text: r.ran.output })) : null,
+        checkList(r.checks));
+  }
 }
 
 export function cliCard(c: CliStatus, o: CliCardOptions): HTMLElement {
@@ -129,12 +213,27 @@ export function cliCard(c: CliStatus, o: CliCardOptions): HTMLElement {
       plan ? el("dt", { text: c.auth?.kind === "api" ? "Signs in with" : "Plan" }) : null, plan ? el("dd", { text: plan }) : null,
       el("dt", { text: "Binary" }), el("dd", {}, el("code", { text: c.configured }), el("span", { class: "muted", text: ` (${c.source})` })),
       el("dt", { text: "Found at" }), el("dd", {}, c.path ? el("code", { text: c.path }) : el("span", { class: "muted", text: "not found" })),
-      el("dt", { text: "Version" }), el("dd", { text: c.version ?? "—" })),
+      c.path && o.latest ? el("dt", { text: "Installed with" }) : null, c.path && o.latest ? el("dd", { text: c.setup.how }) : null,
+      el("dt", { text: "Version" }), el("dd", { text: c.version ?? "—" }),
+      o.latest ? el("dt", { text: "Latest" }) : null, o.latest ? el("dd", { text: latestText(c, o.latest) }) : null),
     c.detail ? el("p", { class: `small ${STATE_CLASS[c.state]}-text`, text: c.detail }) : null,
+    o.latest && c.setup.hint ? el("p", { class: "small muted", text: c.setup.hint }) : null,
     signedIn && o.limits && o.usage ? usageSection(o.usage) : null,
-    el("div", { class: "row-actions" },
-      button("Choose binary…", o.pick, { class: "small", icon: "file-binary" }),
-      c.state === "missing" ? button("How to install", o.install, { class: "small", icon: "link-external" }) : null));
+    el("div", { class: "row-actions" }, ...cliButtons(c, o)),
+    o.result ? resultFoot(o.result) : null);
+}
+
+function cliButtons(c: CliStatus, o: CliCardOptions): Array<HTMLElement | null> {
+  const running = o.result?.kind === "running";
+  const action = o.setUp ? setupAction(c, o.latest) : null;
+  // A CLI found but installed in a way the app cannot update: its install page says how.
+  const page = c.state === "missing" ? "How to install" : o.latest && !c.setup.command ? "How to update" : null;
+  return [
+    action ? button(action.label, o.setUp!, { class: "small primary", icon: action.icon, disabled: running }) : null,
+    o.doctor && c.state !== "missing" ? button("Doctor", o.doctor, { class: "small", icon: "checklist", disabled: running }) : null,
+    button("Choose binary…", o.pick, { class: "small", icon: "file-binary", disabled: running }),
+    page ? button(page, o.install, { class: "small", icon: "link-external" }) : null,
+  ];
 }
 
 export function launcherNote(l: LauncherInfo): HTMLElement {
@@ -191,6 +290,7 @@ export function editorKind(e: Pick<ConfigEntry, "kind">): EditorKind {
     case "resolvers":
       return "checks";
     case "rounds":
+    case "fixes":
       return "rounds";
   }
 }
@@ -303,7 +403,8 @@ export function settingHelp(key: string): string {
     "research.limits.max_duels": "Pairs near the shortlist's cut that the critics judge once more. 0: none.",
     "research.limits.max_contract_rounds": "Versions of an experiment's contract, the first included. One a critic still blocks at the last, or whose evaluator " +
       "check fails, ends that experiment without runs. Until agreed: versions go on until one passes, and stop once two in a row leave no fewer problems.",
-    "research.limits.max_fix_rounds": "Times the engineer fixes an experiment a review of its runs sent back. 0: none.",
+    "research.limits.max_fix_rounds": "Times the engineer fixes an experiment a review of its runs sent back, 0 for none. At the last, you are asked " +
+      "whether the fixes go on. Until agreed: rounds go on until the critic passes it, and stop once two reviews in a row leave no fewer blocking findings.",
     "research.limits.max_parallel_runs": "Approved runs that run at once on this machine.",
     "research.limits.max_compute_hours": "Hours of runs on this machine in all, when the run setup you approve names none. Reaching it stops the run; " +
       "/resume goes on, with as many hours more.",
@@ -358,7 +459,7 @@ export function sourceText(e: Pick<ConfigEntry, "source" | "projectOverridesGlob
 export function modelChoices(listed: readonly ModelChoice[], current: string | null, defaultLabel = "Default"): Array<{ value: string; label: string }> {
   return [
     { value: DEFAULT_MODEL, label: defaultLabel },
-    ...(current && !listed.some((m) => m.id === current) ? [{ value: current, label: current }] : []),
+    ...(current && !listed.some((m) => m.id === current) ? [{ value: current, label: modelName(current) }] : []),
     ...listed.map((m) => ({ value: m.id, label: m.label })),
     { value: OTHER_MODEL, label: "Other model…" },
   ];
@@ -392,8 +493,6 @@ export function stepRows(entries: readonly ConfigEntry[], role: string, scope: C
   const backend = shownValue(who, scope) === "codex" ? "codex" : "claude";
   return [who.key, `${backend}.role_models.${role}`, `${backend}.role_efforts.${role}`];
 }
-
-const CLI_NAMES = { claude: "Claude Code", codex: "Codex" } as const;
 
 function words(value: string): string {
   const text = value.replaceAll("_", " ");
@@ -658,6 +757,8 @@ export class SettingsPanel {
     const status = el("p", { class: "small status-line", attrs: { role: "status" } });
     const updated = el("span", { class: "muted small" });
     let r: { clis: CliStatus[]; launcher: LauncherInfo } | null = null;
+    let latest: Record<CliStatus["backend"], LatestVersion> | "loading" = "loading";
+    const results = new Map<CliStatus["backend"], CliCardResult>();
     const draw = () => {
       if (!r) return;
       const usage = store.of(projectId);
@@ -670,10 +771,32 @@ export class SettingsPanel {
         }),
         install: () => void call({ method: "link.open", link: c.backend === "claude" ? "claude-install" : "codex-install" }).catch(() => undefined),
         usage: usage?.value[c.backend] ?? { status: "loading" }, limits: true,
+        latest: latest === "loading" ? "loading" : latest[c.backend],
+        setUp: () => void this.setUpCli(c, projectId, results, (next) => {
+          if (next) r = next;
+          draw();
+        }),
+        doctor: () => void (async () => {
+          results.set(c.backend, { kind: "running", text: "Checking…" });
+          draw();
+          try {
+            results.set(c.backend, { kind: "doctor", checks: (await call({ method: "cli.doctor", projectId, backend: c.backend })).checks });
+          } catch (e) {
+            results.set(c.backend, { kind: "error", text: errorText(e) });
+          }
+          draw();
+        })(),
+        result: results.get(c.backend),
       })), launcherNote(r.launcher));
       updated.textContent = looking ? (usage ? "Updating usage…" : "Looking up usage…") : usage ? updatedText(usage.at, Date.now()) : "";
     };
     r = await call({ method: "cli.status", projectId });
+    void call({ method: "cli.latest" }).then((v) => (latest = v), (e: unknown) => {
+      const missing = { version: null, error: errorText(e) };
+      latest = { claude: missing, codex: missing };
+    }).then(() => {
+      if (out.isConnected) draw();
+    });
     // A lookup from here or from the sidebar draws the cards again while they are in the page.
     const off = store.subscribe(() => {
       if (out.isConnected) draw();
@@ -698,6 +821,28 @@ export class SettingsPanel {
       el("p", { class: "muted", text: "AgentDuo runs both CLIs you installed and signed in to. Signing in happens in a terminal: run `claude` and type /login, and run `codex login`." }),
       out, el("div", { class: "row-actions" }, recheck, updated), status,
     ];
+  }
+
+  /**
+   * A CLI's update (its install, when it is missing), once the user confirmed the exact command: the card says it runs,
+   * then how it ended, its output and the Doctor main ran after it; `done` gets both CLIs as main checked them again.
+   */
+  private async setUpCli(c: CliStatus, projectId: string | null, results: Map<CliStatus["backend"], CliCardResult>,
+    done: (next: { clis: CliStatus[]; launcher: LauncherInfo } | null) => void): Promise<void> {
+    const command = c.setup.command;
+    if (!command || results.get(c.backend)?.kind === "running") return;
+    if (!(await confirmDialog(setupQuestion(c)))) return;
+    const missing = c.state === "missing";
+    results.set(c.backend, { kind: "running", text: `${missing ? "Installing" : "Updating"} ${CLI_NAMES[c.backend]}… this can take a few minutes.` });
+    done(null);
+    try {
+      const r = await call({ method: missing ? "cli.install" : "cli.update", projectId, backend: c.backend, command });
+      results.set(c.backend, { kind: "ran", ran: r.ran, checks: r.checks });
+      done({ clis: r.clis, launcher: r.launcher });
+    } catch (e) {
+      results.set(c.backend, { kind: "error", text: errorText(e) });
+      done(null);
+    }
   }
 
   // ------------------------------------------------------------------ configuration
@@ -892,12 +1037,13 @@ export class SettingsPanel {
   }
 
   /**
-   * A loop a critic ends: a number of versions, or Until agreed. While it goes until agreed the number waits, greyed,
-   * for when you untick it.
+   * A loop a critic ends: a number of versions (of fix rounds, 0 included), or Until agreed. While it goes until agreed
+   * the number waits, greyed, for when you untick it.
    */
   private roundsControl(e: ConfigEntry, id: string, current: unknown, save: (value: unknown) => void, fail: (x: unknown) => void): HTMLElement {
     const shown = roundsShown(e, current);
-    const input = el("input", { class: "num", attrs: { id, type: "number", step: "1", min: "1", spellcheck: "false" } });
+    const fixes = e.kind === "fixes";
+    const input = el("input", { class: "num", attrs: { id, type: "number", step: "1", min: fixes ? "0" : "1", spellcheck: "false" } });
     input.value = String(shown.versions);
     input.disabled = shown.untilAgreed;
     const number = () => parseEditorValue("number", input.value, false);
@@ -917,7 +1063,7 @@ export class SettingsPanel {
       }
     }, `${settingLabel(e.key)}: until the critic agrees`, "Until agreed");
     agreed.querySelector("input")!.id = `${id}-until`;
-    return el("span", { class: "inline" }, input, el("span", { class: "muted small", text: "versions" }), agreed);
+    return el("span", { class: "inline" }, input, el("span", { class: "muted small", text: fixes ? "rounds" : "versions" }), agreed);
   }
 
   private modelControl(e: ConfigEntry, id: string, current: string | null, save: (value: unknown) => void): HTMLElement {
@@ -1067,8 +1213,7 @@ export class SettingsPanel {
     const doctor = button("Run checks", () => void busy(doctor, status, async () => {
       if (!projectId) throw new Error("Open a project to check it.");
       const r = await call({ method: "doctor.run", projectId });
-      checks.replaceChildren(...r.checks.map((c) => el("li", { class: c.ok ? "ok-text" : c.required ? "error" : "warn-text" },
-        icon(c.ok ? "pass" : c.required ? "error" : "warning"), el("span", { text: ` ${c.ok ? "OK" : c.required ? "Failed" : "Warning"}: ${c.message}` }))));
+      checks.replaceChildren(...checkList(r.checks).childNodes);
     }), { class: "small", icon: "checklist", disabled: !projectId });
     const usage = el("div", { class: "usage-box small" });
     const usageBtn = button("Account & usage", () => void busy(usageBtn, status, async () => {

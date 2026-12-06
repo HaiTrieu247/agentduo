@@ -21,7 +21,7 @@ function experimentsSection(p: ResearchParts, ideas: readonly string[]): string 
     if (i) out.push(`Hypothesis: ${i.hypothesis}`);
     if (e.verdict) out.push(...e.verdict.reasons.map((r) => `- ${r}`));
     if (c) out.push(contractText(c));
-    const runs = s.runs.filter((r) => r.idea === idea && r.kind !== "eval");
+    const runs = s.runs.filter((r) => r.idea === idea && r.kind !== "eval" && r.kind !== "env");
     if (runs.length) out.push(`Runs: ${runs.map((r) => `${r.id} ${r.name}${r.seed !== null ? ` seed ${r.seed}` : ""} (${r.state}, ${r.batch})`).join("; ")}.`);
     out.push(`Its folder: ${posix(e.dir)} (code/, eval/, runs/); its reviews: ${e.reviews.map((r) => `${r.kind} ${r.batch} ${r.verdict}`).join(", ") || "none"}.`);
   }

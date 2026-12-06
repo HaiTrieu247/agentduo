@@ -8,7 +8,7 @@ import { AttachmentError } from "@agentduo/engine/inputs/attachments";
 import { parseInput, type Backend } from "@agentduo/engine/chat/commands";
 import { ConfigError, type ConfigData } from "@agentduo/engine/config/config";
 import {
-  ConfigurationError, fileChanges, filesConfiguration, readConfiguration, clearConfiguration, updateConfiguration, type ConfigScope, type ConfigurationView,
+  ConfigurationError, crewChanged, fileChanges, filesConfiguration, readConfiguration, clearConfiguration, updateConfiguration, type ConfigScope, type ConfigurationView,
 } from "@agentduo/engine/config/configuration";
 import { Conversation } from "@agentduo/engine/chat/conversation";
 import type { Check } from "@agentduo/engine/system/doctor";
@@ -526,6 +526,9 @@ export class RuntimeSession {
     const after = filesConfiguration(this.configurationOptions(null));
     this.seen = after;
     for (const change of fileChanges(before, after, session)) this.follow(null, change);
+    // The team and the research members (Settings → Team, → Research): every tab takes them whole, and a run going on
+    // takes its members' models, efforts and args from them.
+    if (crewChanged(before, after)) for (const tab of this.tabs.values()) tab.chat.followCrew(after);
   }
 
   /** The configuration as it is now; the tabs (also those with no chat yet) show its settings, mode and pipeline. */

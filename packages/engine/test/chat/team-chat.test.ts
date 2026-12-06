@@ -3,12 +3,13 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { Chat, type ChatUi } from "../../src/chat/chat.js";
+import { ConfigFiles } from "../../src/config/configuration.js";
 import { parseInput } from "../../src/chat/commands.js";
 import { EventBus, type DuoEvent, type ModelMap } from "../../src/events.js";
 import type { Attachment } from "../../src/inputs/attachment-types.js";
 import { TeamRules, teamRulesDir } from "../../src/team/rules.js";
 import { TeamStore } from "../../src/team/state.js";
-import { testConfig } from "../helpers/config.js";
+import { testConfig, userConfigEnv } from "../helpers/config.js";
 import { FakeClis } from "../helpers/fake-clis.js";
 import { pickFirst, ScriptedClarifier, ScriptedDecider } from "../helpers/harness.js";
 import { png } from "../helpers/images.js";
@@ -177,6 +178,60 @@ describe("/team in the chat", () => {
     await again.submit("/resume");
     await again.idle();
     expect(readFileSync(join(repo, "app.txt"), "utf8")).toBe("fixed\n");
+    expect(TeamStore.open(runsDir, "latest").load().phase).toBe("DONE");
+  });
+
+  it("a team saved in Settings while the team works reaches it: each member's next call runs with its new model, and the chat says so", async () => {
+    fake.setScenario(scenario({ output: teamWork(), write: { "app.txt": "fixed\n" }, sleep: 1500 }));
+    const chat = newChat();
+    await chat.submit("/team Make app.txt fixed");
+    await waitUntil(() => events.some((e) => e.type === "team.member" && e.member === "dev-1" && e.job === "work"));
+    // What the host does once Settings → Team wrote the files: the PM on another model.
+    const files = testConfig(fake, { gates: [] });
+    files.team.members = files.team.members.map((e) => (e.role === "pm" ? { ...e, model: "gpt-next" } : e));
+    chat.followCrew(files);
+    expect(ui.lines.at(-1)).toBe("This team run takes the new configuration from each member's next call: pm: model the CLI's default → gpt-next.");
+    await chat.idle();
+    const model = (args: string[]) => (args.includes("--model") ? args[args.indexOf("--model") + 1] : null);
+    expect(model(fake.calls("team_pm_acceptance").at(-1)!.args)).toBe("gpt-next");
+    expect(TeamStore.open(runsDir, "latest").load()).toMatchObject({ phase: "DONE", profiles: { pm: { model: "gpt-next" } } });
+  });
+
+  it("/resume takes the team the config files give now: a member's new model, and its makeup kept", { timeout: 20_000 }, async () => {
+    const done = { output: teamWork(), write: { "app.txt": "fixed\n" } };
+    fake.setScenario({ ...scenario(), team_work: [{ ...done, sleep: 3000 }, done] });
+    const env = { ...process.env, ...userConfigEnv(join(t.path, "xdg")) };
+    const files = new ConfigFiles({ workspace: repo, configPath: null, env });
+    let chat: Chat | null = null;
+    chat = new Chat({
+      cfg: testConfig(fake, { gates: [] }), workspace: repo, runsDir, configFile: join(repo, ".agentduo", "config.yaml"), userConfigFile: join(t.path, "xdg", "agentduo", "config.yaml"),
+      bus, decider: new ScriptedDecider(), ui, clarifier: new ScriptedClarifier([pickFirst]),
+      beforeWork: () => {
+        const { changes, crew } = files.read(chat!.config);
+        for (const change of changes) chat!.follow(change);
+        if (crew) chat!.followCrew(crew);
+      },
+    });
+    chats.push(chat);
+    await chat.submit("/team Make app.txt fixed");
+    await waitUntil(() => events.some((e) => e.type === "team.member" && e.member === "dev-1" && e.job === "work"));
+    chat.escape();
+    await chat.idle();
+    // Another window's Settings: dev-1 on another model, and a third dev.
+    mkdirSync(join(repo, ".agentduo"), { recursive: true });
+    writeFileSync(join(repo, ".agentduo", "config.yaml"), [
+      "team:", "  members:", "    - { role: pm, level: senior, cli: codex }", "    - { role: techlead, level: senior, cli: codex }",
+      "    - { role: dev, level: senior, cli: claude, model: fable }", "    - { role: dev, level: mid, cli: claude, count: 2 }", "    - { role: qa, level: mid, cli: claude }", "",
+    ].join("\n"));
+    await chat.submit("/resume");
+    expect(ui.lines).toContain(
+      "This team run takes the new configuration from each member's next call: dev-1: model Newest Opus (opus) → Newest Fable (fable).\n" +
+      "It keeps its team as it started (new runs take the change): dev-3 joins new runs only.",
+    );
+    await chat.idle();
+    const work = fake.calls("team_work").filter((c) => c.member === "dev-1");
+    // dev-1's work after the resume (the one Esc stopped may have ended before its CLI started).
+    expect(work.at(-1)!.args[work.at(-1)!.args.indexOf("--model") + 1]).toBe("fable");
     expect(TeamStore.open(runsDir, "latest").load().phase).toBe("DONE");
   });
 

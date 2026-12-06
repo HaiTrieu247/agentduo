@@ -14,6 +14,7 @@ import { configFromSaved, type ConfigData } from "../config/config.js";
 import { Approvals } from "../crew/approvals.js";
 import { Interrupted, JobLoop } from "../crew/loop.js";
 import { callMember, type CrewHost } from "../crew/member-call.js";
+import { applyProfiles, followConfiguration } from "../crew/profiles.js";
 import type { ClarificationDecider, EventBus, PermissionDecider } from "../events.js";
 import { hasUsage, stretchOf } from "../cli-usage.js";
 import type { Git } from "../git/git.js";
@@ -27,7 +28,7 @@ import { relativeInside } from "../workflow/workflow.js";
 import {
   blocks, boardJobs, checksComplete, failureKey, finished, jobKey, leadOf, madeProgress, newTask, ownJob, planProblems, testsWritten, type Job,
 } from "./board.js";
-import { headPm, memberProfile, teamGroups, teamId, teamMembers, type Member, type TeamGroup } from "./config.js";
+import { headPm, memberProfile, teamConfigErrors, teamGroups, teamId, teamMembers, type Member, type TeamGroup } from "./config.js";
 import { identityDirs, memberIdentity, teamIdentities, type TeamIdentities } from "./identity.js";
 import type { TeamTaskView } from "./model.js";
 import {
@@ -168,6 +169,8 @@ export class TeamRun {
     // A run from before the rules takes the team its configuration names (saved with the run's next write).
     o.state.rulesStore ??= rulesIdentity(o.cfg, o.workspace);
     this.members = teamMembers(o.cfg.team);
+    // The models, efforts and args the run took from a configuration since it started (followConfig).
+    applyProfiles(this.members, o.state);
     this.groups = teamGroups(this.members);
     this.head = headPm(this.members);
     this.runner = o.runner ?? new AgentRunner(o.cfg, o.workspace, join(o.store.dir, "logs"), o.bus, { permissions: o.permissions, runsDir: o.store.runsDir });
@@ -258,6 +261,18 @@ export class TeamRun {
   /** Ends the run for good. */
   abortRun(): void {
     this.loop.abortRun();
+  }
+
+  /**
+   * The configuration in force (`cfg`: Settings, the files) for the members: each takes its model, effort and args from
+   * it from its next call on, while the run keeps who plays which role on which CLI, its groups and levels
+   * (crew/profiles.ts). Once per configuration; returns what to tell the user, or null.
+   */
+  followConfig(cfg: ConfigData): string | null {
+    if (teamConfigErrors(cfg.team).length) return null;
+    const { text, changed } = followConfiguration(this.members, teamMembers(cfg.team), this.state, "This team run");
+    if (changed) this.save();
+    return text;
   }
 
   /** A reached budget limit raised by one more allowance (the user decided to go on). */

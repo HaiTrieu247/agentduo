@@ -14,7 +14,7 @@ import { CLAUDE_MODELS } from "@agentduo/engine/chat/commands";
 import { addableOptions, argumentRows, argumentTokens } from "../src/renderer/argumentOptions.js";
 import {
   ABOUT_LINKS, aboutFacts, CHOICES, cliAccount, cliStateWord, CONFIG_GROUPS, editorKind, effortChoices, formatValue, groupOf, modelChoices, parseEditorValue, RESOLVER_NAMES,
-  globalSwitch, resolversAfter, roundsShown, settingHelp, settingLabel, settingUnit, sourceText, stepRows,
+  globalSwitch, resolversAfter, roundsShown, settingHelp, settingLabel, settingUnit, sourceText, stepRows, latestText, setupAction, setupQuestion, commandText, runLine,
 } from "../src/renderer/settings.js";
 import { accountRefreshTitle, projectBusy } from "../src/renderer/sidebar.js";
 import { turnEnded, UsageStore } from "../src/renderer/usage.js";
@@ -145,7 +145,9 @@ describe("settings editors", () => {
     expect(group.cards.find((c) => c.title === "Experiments")?.keys).toEqual(["research.limits.max_contract_rounds", "research.limits.max_fix_rounds",
       "research.limits.max_parallel_runs", "research.limits.max_compute_hours"]);
     expect(group.cards.find((c) => c.title === "Paper")?.keys).toEqual(["research.limits.max_paper_rounds"]);
-    expect(editorKind(research.find((e) => e.key === "research.limits.max_fix_rounds")!)).toBe("number");
+    // Fix rounds too (0 included); at the last, you are asked whether they go on.
+    expect(editorKind(research.find((e) => e.key === "research.limits.max_fix_rounds")!)).toBe("rounds");
+    expect(settingHelp("research.limits.max_fix_rounds")).toMatch(/you are asked whether the fixes go on\. Until agreed: rounds go on until/);
     // The loops a critic ends take a number of versions or Until agreed; the number shown while it goes until agreed is the default's.
     for (const key of ["research.limits.max_plan_rounds", "research.limits.max_contract_rounds", "research.limits.max_paper_rounds"]) {
       expect(editorKind(research.find((e) => e.key === key)!), key).toBe("rounds");
@@ -270,7 +272,7 @@ describe("configuration rows", () => {
 
 describe("onboarding", () => {
   const cli = (state: CliStatus["state"], auth: CliStatus["auth"] = null, backend: CliStatus["backend"] = "claude"): CliStatus =>
-    ({ backend, configured: backend, path: null, version: null, state, auth, detail: null, source: "default" });
+    ({ backend, configured: backend, path: null, version: null, state, auth, detail: null, source: "default", setup: { method: "none", how: "not installed", command: null, hint: null } });
   it("asks to sign in only when a CLI may be signed out", () => {
     expect(needsSignIn(cli("signed-out"))).toBe(true);
     expect(needsSignIn(cli("signed-in"))).toBe(false);
@@ -292,6 +294,49 @@ describe("onboarding", () => {
     expect(cliStateWord(cli("signed-in", { kind: "api", plan: "API key", email: null }, "codex"))).toBe("API");
     expect(cliStateWord(cli("signed-in"))).toBe("Signed in");
     expect(cliStateWord(cli("signed-out", { kind: "account", plan: null, email: "me@example.com" }))).toBe("Signed out");
+  });
+});
+
+describe("a CLI's card: its latest version, Update, Install", () => {
+  const found = (version: string | null, command: string[] | null, backend: CliStatus["backend"] = "claude"): CliStatus => ({
+    backend, configured: backend, path: "/Users/u/.local/bin/claude", version, state: "signed-in", auth: null, detail: null, source: "default",
+    setup: { method: command ? "native" : "unknown", how: "Claude Code's installer", command, hint: null },
+  });
+  const missing: CliStatus = { ...found(null, ["/usr/local/bin/npm", "install", "--global", "@openai/codex@latest"], "codex"), path: null, state: "missing" };
+
+  it("says whether npm's latest is newer than the version found", () => {
+    expect(latestText(found("2.1.318 (Claude Code)", null), { version: "2.1.340", error: null })).toBe("2.1.340, update available");
+    expect(latestText(found("2.1.340 (Claude Code)", null), { version: "2.1.340", error: null })).toBe("2.1.340, up to date");
+    expect(latestText(found("dev", null), { version: "2.1.340", error: null })).toBe("2.1.340");
+    expect(latestText(missing, { version: "0.170.0", error: null })).toBe("0.170.0");
+    expect(latestText(found("2.1.318", null), "loading")).toBe("Looking up…");
+    expect(latestText(found("2.1.318", null), { version: null, error: "npm answered 503" })).toBe("Not known (npm answered 503)");
+  });
+
+  it("offers Update only with a command and something newer (or nothing known), Install for a missing CLI", () => {
+    const command = ["/Users/u/.local/bin/claude", "update"];
+    expect(setupAction(found("2.1.318", command), { version: "2.1.340", error: null })).toEqual({ label: "Update to 2.1.340", icon: "arrow-circle-up" });
+    expect(setupAction(found("2.1.340", command), { version: "2.1.340", error: null })).toBeNull();
+    expect(setupAction(found("2.1.318", command), "loading")).toEqual({ label: "Update", icon: "arrow-circle-up" });
+    expect(setupAction(found("2.1.318", command), { version: null, error: "offline" })).toEqual({ label: "Update", icon: "arrow-circle-up" });
+    expect(setupAction(found("2.1.318", null), { version: "2.1.340", error: null })).toBeNull();
+    expect(setupAction(missing, { version: "0.170.0", error: null })).toEqual({ label: "Install", icon: "cloud-download" });
+  });
+
+  it("asks with the exact command, and says how it ended", () => {
+    expect(commandText(["C:\\Program Files\\nodejs\\npm.cmd", "install", "--global", "@openai/codex@latest"])).toBe('"C:\\Program Files\\nodejs\\npm.cmd" install --global @openai/codex@latest');
+    const update = setupQuestion(found("2.1.318", ["/Users/u/.local/bin/claude", "update"]));
+    expect(update).toMatchObject({ title: "Update Claude Code?", confirm: "Update" });
+    expect(update.message).toContain("AgentDuo runs:\n/Users/u/.local/bin/claude update\n");
+    expect(update.message).toContain("Calls already running keep the version they started with");
+    const install = setupQuestion(missing);
+    expect(install).toMatchObject({ title: "Install Codex?", confirm: "Install" });
+    expect(install.message).not.toContain("Calls already running");
+    const ran = { command: ["npm"], output: "", timedOut: false };
+    expect(runLine({ ...ran, code: 0 })).toBe("Done.");
+    expect(runLine({ ...ran, code: null, timedOut: true })).toBe("Stopped: it did not end within 10 minutes.");
+    expect(runLine({ ...ran, code: 1, output: "npm error code EBUSY" })).toBe("Failed: it exited with 1. A file of the CLI is in use: try again once no call runs.");
+    expect(runLine({ ...ran, code: 1 })).toBe("Failed: it exited with 1.");
   });
 });
 

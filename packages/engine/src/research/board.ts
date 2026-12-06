@@ -28,7 +28,10 @@ export type ResearchJob =
   | { kind: "paper_review"; member: string; unit: string }
   /** agentduo's own: waits for a run on this machine to end, and scores a run's outputs. */
   | { kind: "watch" }
-  | { kind: "score"; unit: string };
+  | { kind: "score"; unit: string }
+  /** agentduo's own, for the autopilot's server (experiments/remote.ts): checks it once, and starts, watches and fetches its runs. */
+  | { kind: "server" }
+  | { kind: "remote" };
 
 export interface BoardContext {
   members: readonly ResearchMember[];

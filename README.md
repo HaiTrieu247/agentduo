@@ -223,7 +223,12 @@ agentduo 0.5.0 · chat
   something doctor takes, so the model then shows as unresolved, with the reason), Claude's from `--model`,
   `ANTHROPIC_MODEL` and Claude Code's settings files. A settings alias shows as `default → sonnet (configured alias)`
   until Claude's first answer names the exact model. Each question and run looks again, so an edited
-  `~/.codex/config.toml` or Claude settings file shows from the next one.
+  `~/.codex/config.toml` or Claude settings file shows from the next one. A Claude model is shown with its version
+  (`opus → Opus 5.5`, `default → Fable 5.1`), and so is the model of each research or team call. The model pickers
+  list Claude's models by version (Fable 5.2, Fable 5.1, Opus 5.5, Sonnet 5.5, Haiku 5.5, and their 1M-context
+  forms), which pass that exact model, then the aliases (`fable`, `opus`, …), which follow the newest model your
+  Claude Code knows: with Claude Code 2.1.318 `fable` is Fable 5.1, and Fable 5.2 needs a newer Claude Code (2.1.337
+  knows it).
 - **Typing `/`** opens a list of the commands and their words, each with what it does, filtered as you type: Up/Down
   picks, Tab or Enter fills it in, Enter again sends, Esc closes the list.
 - **Permission prompts and decisions** appear in place of the input line.
@@ -400,7 +405,9 @@ you remove is written `null`, which drops it from the defaults). In Team, "Add a
 level or group), and the list says what the team still needs before it can start. Until you save a team, `/team` runs agentduo's own (a PM, a techlead, two devs and a
 QA); "Start from agentduo's team" puts it in the list to change. Each row opens its role's, level's and own identity
 text, edited in place (saved for every project or this one, or back to the default), and the page can write the default
-files into the project. Team runs live in
+files into the project. A member's model, effort and args, saved here or in the files, reach a team run that is going
+or resumed from that member's next call (the chat says which changed); the team's makeup (its roles, members, CLIs,
+levels and groups) stays as the run started, and new runs take it. Team runs live in
 `<runs>/teams/<id>/`; they need git 2.38 or later (`duo doctor` checks). The design is in
 [docs/superpowers/specs/2026-11-12-agentduo-team-design.md](docs/superpowers/specs/2026-11-12-agentduo-team-design.md).
 
@@ -437,6 +444,17 @@ ends with a dossier in your folder. Two more phases can follow, each only when y
   or *Until agreed*: versions go on until the critic passes one, and stop once two in a row leave no fewer blocking
   issues) or it stays contested; with several, which of them. Your own words go to the PI with its next version. Only a
   frozen plan can go on to the experiments: a run that froze none ends with the dossier and says so.
+  A revision fixes only what the issues (and your words) find wrong: the PI leaves every other part as it was, word for
+  word, and names in each answer the parts it changed; agentduo refuses a revision that changed a part no answer names.
+  The critic is shown only the changes, sentence by sentence (the whole plan only when its session never saw the
+  version before), and reviews them, not the plan anew: it asks for anything no issue asked for to be taken out, keeps
+  an issue's id only while the concern it raised stands (saying why the answer does not settle it), gives a problem a
+  change brings a new id, and raises nothing on the parts left alone unless it is critical, saying why it was not
+  raised before. The PI is shown its plan's statements under their ledger ids and gives only new ones: a statement
+  an earlier version gave, given again word for word, keeps its id and is not added twice.
+  To stop planning ideas, say so to the advisor ("drop I4, go on with I6 only"): you are asked **"Drop plans"** to
+  confirm, and the plans you named stop at once, a call running for them included. A dropped plan is planned no
+  further, stays in the dossier as it was, and goes on to no experiment. A frozen plan cannot be dropped.
 - **The dossier.** The advisor sums it up, you sign it, and it is written into `research/<slug>/` in your folder:
   `README.md` (the outcome, the table of what was checked and how far, who did what), `brief.md`, `survey.md`,
   `gaps.md`, `ideas.md`, `plans/<idea>.md`, `sources.md`, and the two ledgers as JSON. `/research undo` takes it back out
@@ -456,7 +474,9 @@ ends the run and keeps everything. Every gate between two phases asks the same w
 for this conversation's run (also one that ended phase 1 before these phases existed). On a run with contested plans it
 first asks "Plans" again: the revised plans are written into the dossier in your folder (a file you changed since is
 left as you made it) and into `REPORT.md`'s numbers, then the gate is asked when a plan is frozen. On a run whose
-experiments ended with a contested contract, it asks "Contracts" again, and the experiments end anew.
+experiments ended with a contested contract, it asks "Contracts" again, and the experiments end anew. On a run with an
+experiment stopped at the fix limit, it asks "Fixes" again, also once the paper is written: phase 2 goes on, then the
+gate to the paper is asked again, and a new paper is written beside the earlier one (moved to `paper-1/`).
 
 - **Run setup.** The advisor first asks where the runs go (this machine, Colab, a server or a cluster of yours), and you
   can write the hardware there with your choice ("64 cores, 128 GB"). Then it asks only what your answer leaves open,
@@ -472,7 +492,8 @@ experiments ended with a contested contract, it asks "Contracts" again, and the 
   satisfy the rule. Every run is scored with that frozen copy. A contract still not
   passed at its last version (`max_contract_rounds`) is contested: you are asked **"Contracts"**, whether the PI revises
   it (*One more version*, or *Until agreed*), or the experiment ends without a verdict; your own words go to the PI with
-  the next version.
+  the next version. A contract's revision follows the plans' rules: only what the issues find wrong, every change named
+  (the files of `eval/` too), and the critic reviews the changes, shown line by line.
 - **Code and batches.** An engineer writes the code (`code/`) and proposes a pilot batch on a subset, then the full
   batch (every run, once per seed). Each batch is a question that lists what every run is for and its command exactly
   as it runs, and asks you to approve it where the run setup put it: *I'll run them on the server* (or the colab, the
@@ -491,9 +512,22 @@ experiments ended with a contested contract, it asks "Contracts" again, and the 
   Nothing else runs. A run on this machine runs
   detached under a small wrapper of agentduo's (its `stdout.log`, `stderr.log` and `exit.json` in `runs/R…/`), stops
   after its time limit, and outlives Esc and a closed app: the next `/resume` reads how it ended.
+- **The environment.** With each batch the engineer lists what its code needs (`code/requirements.txt` or the like),
+  a command that checks it is all there, and one that installs what is missing (into `code/.venv`); the batch's
+  question shows them. On this machine or the server, agentduo first runs the check there; when it fails, the install,
+  then the check once more. The batch's runs start only once the check passes, and each step is a run of its own in
+  `runs/R…/` with its logs. When the install fails, or the check still fails after it, the runs do not start: the
+  engineer gets the logs, mends the environment and proposes the batch again, without a review and without using a
+  fix round. A `.venv` is never copied between this machine and the server. Run elsewhere, `run_all.sh` does the same
+  before each batch's runs.
 - **Reviews and the verdict.** A critic reviews the pilot (go on, fix, or it cannot test the plan) and audits the full
-  batch against the code, the logs and the outputs. agentduo computes the verdict itself from the contract's rule on the
-  runs' metrics: *supported*, *refuted* or *inconclusive*. `EXPERIMENTS.md` in the dossier lists every batch, command,
+  batch against the code, the logs and the outputs. Each fix goes back to the engineer, up to `max_fix_rounds`. A pilot
+  or audit the critic still sends back at the last round stops the experiment without a verdict (a pilot that needs a
+  fix tests nothing yet), and you are asked **"Fixes"**: *One more round*, *Until agreed* (rounds go on until the critic
+  passes it, and stop once two reviews in a row leave no fewer blocking findings), or *Leave without a verdict*; your own
+  words go to the engineer. The contract and the evaluator stay frozen through every round, so a fix makes the code follow
+  the contract and never changes what counts as a result. agentduo computes the verdict itself from the contract's rule
+  on the runs' metrics: *supported*, *refuted* or *inconclusive*. `EXPERIMENTS.md` in the dossier lists every batch, command,
   run, metric, review and verdict. The phase ends with the advisor's message in your language (what came of each
   experiment and what it means), then agentduo's verdict lines and the links, then the gate to the paper.
 - **The paper**, after a second gate (the experiments with a verdict, a refuted one too): the advisor asks for the venue's
@@ -506,6 +540,61 @@ experiments ended with a contested contract, it asks "Contracts" again, and the 
   into the dossier; agentduo never writes an author's name. The run ends with a short message: everything is done, read
   the paper (a link to it); the abstract, the files and what to check yourself are in `REPORT.md`.
 
+### The autopilot
+
+At the gate to the experiments, *Autopilot to the paper* (with the plans you choose; alone, every frozen plan) runs
+phases 2 and 3 without asking you anything after one form:
+
+- **Where to run**: *This machine*, or *A server over SSH*, written `host:folder; setup` (`gpu1:~/runs; conda activate
+  exp`): the folder defaults to `~/agentduo-runs`, and the setup is one line run before every command.
+- **Hours**: the hours of runs in all (12, 24 or 72, or your words: "30 h, 3 h per run, 2 at once").
+- **Budget**: the tokens (or dollars: "$40") the rest of the run may use, on top of what it has used.
+- **Paper**: as the plans suggest, or anonymous for review; your words add the venue, the language, the pages.
+
+From then on agentduo answers every stop by fixed rules, through the same path as your answer, marks each decision as
+the autopilot's and says it in a line of the chat. It approves the run setup (every batch at the place you chose, with
+your hours), runs every evaluator check on this machine and every batch at that place, sends a contested contract back
+until the checks agree (or ends it when that was already tried), lets an experiment stopped at the fix limit go on until
+the critic agrees (or leaves it without a verdict when that was already tried), goes on to the paper with every experiment that has a
+verdict, approves the paper setup, and leaves the advisor's questions unanswered (the advisor is told to ask none). It
+never grants a deviation, raises a limit or deletes a file.
+
+On a server, agentduo logs in with your SSH key only (`BatchMode`: it never types a password). Right after the form it
+asks one question, **SSH key**: can `ssh <host>` log in from this machine without a password?
+
+- *Yes, it's set up*: agentduo checks it at once (it logs in, finds `timeout` and `rsync` there, makes the folder), and
+  the autopilot goes on.
+- *Not yet, show me how*: a guide in the chat for this machine's system (macOS, Windows or Linux), with your host in
+  every command: look for a key, make one (`ssh-keygen -t ed25519`), put it on the server (`ssh-copy-id`; on Windows,
+  a PowerShell line that does the same), have its passphrase remembered (macOS's Keychain, Windows' `ssh-agent`
+  service, or an agent on Linux), an optional `Host` in your SSH config, and the check agentduo itself runs
+  (`ssh -o BatchMode=yes <host> "command -v rsync timeout"`) with what each answer means. Then *Done, check it*, *Run on
+  this machine instead* or *Turn the autopilot off*.
+
+A check that fails shows the guide with what it got (`Permission denied`, an unknown name, no answer…) and the step that
+fixes it, and asks again; your words in that answer may name another server (`host:folder; setup`). Until agentduo has
+logged in, the autopilot decides nothing and nothing runs there. agentduo never makes a key or changes `~/.ssh`.
+
+It copies the experiments folder into `<folder>/<run id>/` (the runs' folders left out) with `rsync` from macOS and
+Linux, and from Windows with Windows' own `tar` through `ssh` (the server then needs `tar` instead of `rsync`). It starts
+each run detached under a wrapper of its own (`run.sh`: `timeout`, `stdout.log`, `stderr.log`, `exit.json`), looks at
+them once a minute with one ssh call, and brings each ended run's folder back to score it here with the frozen evaluator.
+You never copy a file or say a run ended. A server out of reach for 30 minutes stops the run (its runs there go on, and
+`/resume` looks at them again); `/research abort` stops them too. Slurm and Colab are not driven.
+
+A job that fails twice is started again after 5, 15 and 45 minutes. After that, at a limit (tokens, cost, hours of
+runs) or on Esc, the run stops, says why, and hands the decisions back until `/resume` (which raises a limit reached):
+then the autopilot drives again. An experiment whose environment could not be installed in 3 batches in a row hands
+the decisions back too (something there may need you, such as a package only `sudo` installs); `/resume` gives it 3
+more. `/research autopilot off` hands them back to you at any time; `/research autopilot on`
+gives them back to it (a stopped run then goes on). Turned on later in phase 2 (its form is asked first), it writes its
+own version of the run setup you approved, with every batch at its place and its hours, and approves it: the batches
+that have not run yet (a pilot you handed over to Colab with nothing brought back, too) are asked again under it, and it
+runs them there; runs already done or running stay as they are. A conversation whose run the autopilot drives goes on by itself
+when it opens again. The desktop app keeps the computer from sleeping while such a run runs, and a notification says
+when it is done or why it stopped. `REPORT.md` lists the autopilot's settings and every decision it took. The design is
+in [docs/superpowers/specs/2026-12-01-agentduo-research-autopilot-design.md](docs/superpowers/specs/2026-12-01-agentduo-research-autopilot-design.md).
+
 Every call of a member is a **job**, a row in the chat: open it for who runs it, on which CLI and model, whether it is
 running, retrying, done, failed or stopped, since when and when it last showed output, its attempts and why each was
 made again, its searches, pages and files, its tokens and cost, and a line of agentduo's on what came of it. The research
@@ -516,18 +605,20 @@ own retries of its API show in a job as failed steps. When a job fails twice the
 first tells you what failed and what you can do (`/resume` tries it again). When the advisor cannot write one of the
 messages above (a hand-over, a phase's end), agentduo says it in its own words and the run goes on.
 
-While it works the advisor answers you, `/research status` shows where it stands, and Esc stops it (`/resume` goes on).
+While it works the advisor answers you, `/research status` shows where it stands, `/research autopilot on|off` hands the decisions to the [autopilot](#the-autopilot) or back, and Esc stops it (`/resume` goes on).
 The team is `research:` in config.yaml (members on `team.levels`; `max_parallel`; `limits`: `max_topics`, `max_ideas`,
 `shortlist`, `max_idea_rounds`, `max_plan_rounds`, `max_duels`, and for phases 2 and 3 `max_contract_rounds`,
-`max_fix_rounds`, `max_parallel_runs`, `max_compute_hours`, `max_paper_rounds`; `sources`). The three loops a critic
-ends (`max_plan_rounds`, `max_contract_rounds`, `max_paper_rounds`) also take `until_agreed`: versions go on until the
-critic passes one, and stop once two in a row leave no fewer blocking issues (in Settings, the *Until agreed* box). The desktop app's Settings → Configuration →
+`max_fix_rounds`, `max_parallel_runs`, `max_compute_hours`, `max_paper_rounds`; `sources`). The loops a critic ends
+(`max_plan_rounds`, `max_contract_rounds`, `max_paper_rounds`, and `max_fix_rounds`, which may also be 0) also take
+`until_agreed`: versions go on until the critic passes one, and stop once two in a row leave no fewer blocking issues
+(in Settings, the *Until agreed* box). The desktop app's Settings → Configuration →
 Research sets all of it, for every project, this project or until the app closes; a change reaches the research runs
 started after it (a run that is going or resumed keeps its own). Its **Members** list edits who plays each role, one row
 each: the role, the CLI, the level, the model and effort (its own, else its level's), how many (scouts, critics,
 engineers) and a name of its own. The list is checked as you edit it (one advisor and one PI, at least a scout and a
 critic, efforts the CLI takes) and saved whole, for every project or this project, with Save; Reset takes it out of
-that file again. Each role's identity is
+that file again. A member's model, effort and args reach a run that is going or resumed too, from that member's next
+call (the chat says which changed); who plays which role, on which CLI, stays as the run started. Each role's identity is
 `.agentduo/research/roles/<role>/IDENTITY.md` (else the user config's `research/roles/…`, else agentduo's). Research runs
 live in `<runs>/research/<id>/` and need no git repository. The design is in
 [docs/superpowers/specs/2026-11-20-agentduo-research-design.md](docs/superpowers/specs/2026-11-20-agentduo-research-design.md),
@@ -551,7 +642,9 @@ See [apps/vscode/README.md](apps/vscode/README.md) for requirements, usage and c
 
 `apps/desktop` is AgentDuo, agentduo as an Electron app for macOS, Windows and Linux, on the same engine as `duo` and
 the extension: a sidebar of projects and conversations, the three-way chat, an inspector for the plan, the changes as a
-diff and the checks, Settings with global/project/session scopes, a first-run check of both CLIs, and *Mở*: a link to a
+diff and the checks, Settings with global/project/session scopes, a first-run check of both CLIs (and in Settings, an
+Update, Install and Doctor button on each CLI's card, which run the command for how it was installed once you confirm it),
+and *Mở*: a link to a
 file in the chat (or Open on a changed file of a run) opens it in a tab of the right-hand panel beside the chat, a
 `.md` file formatted and any other text file in a code editor (Monaco) with the lines changed since Git HEAD (or since
 the run started) marked, to edit in place and save on purpose; a link to a web page opens in your browser. Every link

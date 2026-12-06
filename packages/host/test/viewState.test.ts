@@ -323,10 +323,12 @@ describe("view state", () => {
   };
 
   it("lists the models each agent offers for the settings' picker, and the one set even when it is not among them", () => {
-    const s = run(initialState("active"), settings({ claudeModel: "claude-opus-5-5", codexModel: "gpt-two" }), { type: "ui", update: { type: "models", models: { claude: { ...model, backend: "claude" }, codex: model } } });
+    const s = run(initialState("active"), settings({ claudeModel: "claude-opus-4-8", codexModel: "gpt-two" }), { type: "ui", update: { type: "models", models: { claude: { ...model, backend: "claude" }, codex: model } } });
     const claude = modelOptions(s, "claude");
-    expect(claude.value).toBe("claude-opus-5-5");
-    expect(claude.options.map((o) => o.value)).toEqual(["default", "claude-opus-5-5", ...CLAUDE_MODELS.map((m) => m.id)]);
+    expect(claude.value).toBe("claude-opus-4-8");
+    expect(claude.options.map((o) => o.value)).toEqual(["default", "claude-opus-4-8", ...CLAUDE_MODELS.map((m) => m.id)]);
+    // A model the list does not hold is still named with its version.
+    expect(claude.options[1]).toMatchObject({ label: "Opus 4.8", detail: "claude-opus-4-8, set in the configuration" });
     expect(claude.options[0]!.detail).toContain("gpt-fake");
     // Codex's own list comes from its catalog; until then the picker says so and keeps what is set.
     expect(modelOptions(s, "codex")).toMatchObject({ value: "gpt-two", note: expect.stringContaining("Reading") });

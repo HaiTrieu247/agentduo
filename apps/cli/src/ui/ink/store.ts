@@ -3,7 +3,7 @@ import type {
   UsageByCli, Verdict,
 } from "@agentduo/engine/events";
 import { answerSummary, type ClarificationAnswer, type ClarificationRequest, type ClarificationStatus } from "@agentduo/engine/clarification/clarification";
-import type { PipelineProfile } from "@agentduo/engine/chat/commands";
+import { modelName, type PipelineProfile } from "@agentduo/engine/chat/commands";
 import { answerActivities, PROVIDERS, withObserved } from "@agentduo/engine/format";
 import { addCliAmount, cliTokensText, usageSummaryText, type CliAmounts } from "@agentduo/engine/cli-usage";
 import { duration, jobSeconds } from "@agentduo/engine/research/jobs";
@@ -367,7 +367,7 @@ function onEvent(s: ViewState, e: DuoEvent, now: number): ViewState {
       const jobs = { ...s.jobs, [j.id]: j.state };
       const took = duration(jobSeconds(j));
       const attempts = j.attempt > 1 ? `, ${j.attempt} attempts` : "";
-      const text = j.state === "running" ? `▸ ${j.member} (${j.cli === "claude" ? "Claude Code" : "Codex"}${j.model ? ` · ${j.model}` : ""}): ${j.title}`
+      const text = j.state === "running" ? `▸ ${j.member} (${j.cli === "claude" ? "Claude Code" : "Codex"}${j.model ? ` · ${modelName(j.model)}` : ""}): ${j.title}`
         : j.state === "done" ? `✓ ${j.member}: ${j.title}: ${j.result ?? "done"} (${[took + attempts, cliTokensText(j.cli, j.costUsd, j.tokens)].filter(Boolean).join(", ")})`
           : j.state === "failed" ? `✗ ${j.member}: ${j.title} failed (${took}${attempts}): ${j.error ?? "no reason given"}`
             : `■ ${j.member}: ${j.title} stopped (${took})`;
@@ -393,6 +393,8 @@ function onEvent(s: ViewState, e: DuoEvent, now: number): ViewState {
       return e.from === "advisor" ? push(s, { kind: "pm", text: e.text, who: "Advisor" }) : s;
     case "research.document":
       return push(s, { kind: "artifact", title: e.title, body: e.text });
+    case "research.autopilot":
+      return push(s, { kind: "info", text: `Autopilot: ${e.text}` });
     case "research.finished":
       return {
         // Where the dossier went is the advisor's last answer, just above.

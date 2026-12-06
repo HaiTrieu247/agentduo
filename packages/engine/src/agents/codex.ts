@@ -1,10 +1,9 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
 import { roleEffort, roleModel, type AgentRole, type ConfigData } from "../config/config.js";
 import type { Activity } from "../events.js";
-import { dataRoot } from "../paths.js";
 import { resolveBinary } from "./resolve.js";
 import { schemaPath } from "./schema.js";
+import { SessionTotals } from "./session-totals.js";
 import {
   AgentFailure, BinaryNotFound, extractJson, firstLine, wholeCommand,
   type AgentBackend, type AgentMeta, type BuildArgs, type FinalOutput, type ParsedEvent, type SessionArgs, type StreamParser,
@@ -25,52 +24,6 @@ type Item = Record<string, unknown> & { id?: unknown; type?: unknown };
 /** Codex's flag for a session that is not written to disk (and so cannot be resumed). */
 export const CODEX_EPHEMERAL = "--ephemeral";
 
-/**
- * The usage Codex last reported for each thread agentduo keeps, one file per thread under the data root
- * (`codex-threads/<thread id>`). `codex exec resume` reports in turn.completed the thread's running total, every
- * earlier turn included (codex-cli 0.167), so a continued call's own tokens are that total less the one its thread's
- * previous call reported. A thread with no total here (one from before agentduo kept them, or with no data root) counts
- * whole, as before. Reads and writes never throw: a total that cannot be kept only makes the thread's next call count whole.
- */
-export class CodexThreadTotals {
-  /** Under the data root of `env`; with none, nothing is kept. */
-  static inDataRoot(env: NodeJS.ProcessEnv = process.env): CodexThreadTotals {
-    const root = dataRoot(env);
-    return new CodexThreadTotals(root ? join(root, "codex-threads") : null);
-  }
-
-  constructor(private readonly dir: string | null) {}
-
-  get(threadId: string): number | undefined {
-    const file = this.file(threadId);
-    if (!file) return undefined;
-    try {
-      const total = Number(readFileSync(file, "utf8").trim());
-      return Number.isFinite(total) && total >= 0 ? total : undefined;
-    } catch {
-      return undefined;
-    }
-  }
-
-  set(threadId: string, total: number): void {
-    const file = this.file(threadId);
-    if (!file) return;
-    try {
-      mkdirSync(this.dir!, { recursive: true });
-      const tmp = `${file}.${process.pid}.tmp`;
-      writeFileSync(tmp, `${total}\n`);
-      renameSync(tmp, file);
-    } catch {
-      // See the class: the thread's next call counts whole.
-    }
-  }
-
-  /** A thread id is Codex's (a UUID): anything else names no file. */
-  private file(threadId: string): string | null {
-    return this.dir && /^[A-Za-z0-9_-]{1,128}$/.test(threadId) ? join(this.dir, threadId) : null;
-  }
-}
-
 export class CodexParser implements StreamParser {
   tokens = 0;
   lastAgentMessage: string | null = null;
@@ -79,10 +32,10 @@ export class CodexParser implements StreamParser {
   failed = false;
   /** The thread (session) the call ran in, which `codex exec resume` continues. */
   threadId: string | null = null;
-  /** The thread's total as Codex last reported it, which this call's tokens leave out (see CodexThreadTotals). */
+  /** The thread's total as Codex last reported it, which this call's tokens leave out (see SessionTotals). */
   private reported: number;
 
-  constructor(private readonly totals: CodexThreadTotals | null = null, private readonly session?: SessionArgs) {
+  constructor(private readonly totals: SessionTotals | null = null, private readonly session?: SessionArgs) {
     this.reported = session?.resume ? totals?.get(session.resume) ?? 0 : 0;
   }
 
@@ -217,7 +170,7 @@ export class CodexBackend implements AgentBackend {
   }
 
   createParser(session?: SessionArgs): CodexParser {
-    return new CodexParser(CodexThreadTotals.inDataRoot(), session);
+    return new CodexParser(SessionTotals.inDataRoot("codex-threads"), session);
   }
 
   finalize(parser: StreamParser, _stdout: string, lastMessageFile: string, mode: "structured" | "text" = "structured"): FinalOutput {

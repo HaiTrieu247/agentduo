@@ -117,12 +117,14 @@ async function main() {
   }
   const session = resumed ?? randomUUID();
   const persisted = !args.includes(backend === "codex" ? "--ephemeral" : "--no-session-persistence") && !scenario.sessions?.lost;
-  // Codex's turn.completed reports a continued thread's usage as the thread's running total, every earlier turn
-  // included (codex-cli 0.167): each turn here is 1000 in and 234 out, so the fake keeps each thread's total.
-  const earlier = backend === "codex" ? sessions[session]?.usage : undefined;
-  const threadUsage = { input_tokens: (earlier?.input_tokens ?? 0) + 1000, output_tokens: (earlier?.output_tokens ?? 0) + 234 };
+  // Both CLIs report a continued session's usage as the session's running total, every earlier turn included: Codex's
+  // turn.completed its tokens (codex-cli 0.167), each turn here 1000 in and 234 out; Claude's result its
+  // total_cost_usd (Claude Code 2.1.318), each turn here $0.01. So the fake keeps each session's total.
+  const earlier = sessions[session];
+  const threadUsage = { input_tokens: (earlier?.usage?.input_tokens ?? 0) + 1000, output_tokens: (earlier?.usage?.output_tokens ?? 0) + 234 };
+  const sessionCost = Math.round(((earlier?.cost ?? 0) + 0.01) * 100) / 100;
   if (persisted) {
-    sessions[session] = { backend, role, ...(backend === "codex" ? { usage: threadUsage } : {}) };
+    sessions[session] = { backend, role, ...(backend === "codex" ? { usage: threadUsage } : { cost: sessionCost }) };
     writeFileSync(`${sessionsFile}.${process.pid}.tmp`, JSON.stringify(sessions));
     renameSync(`${sessionsFile}.${process.pid}.tmp`, sessionsFile);
   }
@@ -262,7 +264,7 @@ async function main() {
         total_cost_usd: 0, session_id: session, num_turns: 1, permission_denials: [] });
       return resp.exit ?? 1;
     }
-    const envelope = { type: "result", subtype: "success", is_error: false, result: text, total_cost_usd: 0.01, session_id: session, num_turns: 1, permission_denials: denials };
+    const envelope = { type: "result", subtype: "success", is_error: false, result: text, total_cost_usd: sessionCost, session_id: session, num_turns: 1, permission_denials: denials };
     if (!prose) envelope.structured_output = JSON.parse(text);
     emit(envelope);
     // Real Claude keeps reading stdin in host mode until the host closes it.

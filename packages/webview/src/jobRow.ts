@@ -5,6 +5,7 @@ import type { TimelineItem } from "@agentduo/host/viewState";
 import { duration, jobSeconds } from "@agentduo/engine/research/jobs";
 import type { ResearchJobRecord } from "@agentduo/engine/research/model";
 import { formatClock } from "@agentduo/engine/format";
+import { modelName } from "@agentduo/engine/chat/commands";
 import { cliTokensText } from "@agentduo/engine/cli-usage";
 
 export type JobItem = Extract<TimelineItem, { kind: "job" }>;
@@ -51,7 +52,7 @@ export function jobFacts(item: JobItem, now: number): Array<[string, string]> {
   const j = item.job;
   const facts: Array<[string, string]> = [
     ["Member", j.member],
-    ["Runs on", `${CLI_NAMES[j.cli]}${j.model ? ` · ${j.model}` : " · its default model"}`],
+    ["Runs on", `${CLI_NAMES[j.cli]}${j.model ? ` · ${modelName(j.model)}` : " · its default model"}`],
     ["State", jobStateText(j)],
     ["Started", clockTime(j.startedAt)],
     [j.state === "running" ? "Running for" : "Took", duration(jobSeconds(j, now))],

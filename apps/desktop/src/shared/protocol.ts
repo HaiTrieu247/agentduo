@@ -159,6 +159,42 @@ export interface CliStatus {
   detail: string | null;
   /** Where its bin setting comes from: the default name, the user config, or a project. */
   source: "default" | "global" | "project" | "session";
+  /** How it was installed, and what Update (Install, when it is missing) runs. */
+  setup: CliSetup;
+}
+
+/** How a CLI was installed (from where its binary really is), and what the app runs to update or install it. */
+export interface CliSetup {
+  /** `native`: Claude Code's own installer; `npm`: a global npm install; `brew`: Homebrew; `none`: not installed. */
+  method: "native" | "npm" | "brew" | "unknown" | "none";
+  /** In words, for the card: "Claude Code's installer", "npm, in /Users/…/node/v24.20.0", "Homebrew (cask codex)". */
+  how: string;
+  /** What Update (Install, when the CLI is missing) runs, program first, without a shell; null: nothing to offer, see `hint`. */
+  command: string[] | null;
+  /** What to do when there is no command (how to update it by hand), or what to know about the one there is. */
+  hint: string | null;
+}
+
+/** The latest version of a CLI on npm, or why it is not known. */
+export interface LatestVersion {
+  version: string | null;
+  error: string | null;
+}
+
+/** An update or install the app ran: its command, how it ended and the tail of what it printed. */
+export interface CliRun {
+  command: string[];
+  code: number | null;
+  timedOut: boolean;
+  output: string;
+}
+
+/** After an update or install: the run, both CLIs checked again, and the Doctor of the one that changed. */
+export interface CliRunResult {
+  ran: CliRun;
+  clis: CliStatus[];
+  launcher: LauncherInfo;
+  checks: Check[];
 }
 
 export interface LauncherInfo {
@@ -264,6 +300,15 @@ export type DesktopRequest =
   | { method: "cli.status"; projectId: string | null }
   /** A binary picked with the native file dialog becomes `<backend>.bin` in the user config. */
   | { method: "cli.pick"; backend: Backend }
+  /** The latest version of each CLI on npm: only the package names go out. */
+  | { method: "cli.latest" }
+  /**
+   * Updates a CLI (installs it with `cli.install`, when it is missing): main finds the command again from the CLI's
+   * install and runs it only when it is the `command` the page showed and the user confirmed.
+   */
+  | { method: "cli.update" | "cli.install"; projectId: string | null; backend: Backend; command: string[] }
+  /** One CLI's checks (found, version, the flags agentduo passes it), with the bin this project's config gives it: no model call. */
+  | { method: "cli.doctor"; projectId: string | null; backend: Backend }
   | { method: "doctor.run"; projectId: string }
   | { method: "account.usage"; projectId: string | null }
   | { method: "diagnostics.collect"; projectId: string | null }
@@ -349,6 +394,10 @@ export interface DesktopResults {
   "folder.open": { opened: string };
   "cli.status": { clis: CliStatus[]; launcher: LauncherInfo };
   "cli.pick": { clis: CliStatus[]; launcher: LauncherInfo } | null;
+  "cli.latest": Record<Backend, LatestVersion>;
+  "cli.update": CliRunResult;
+  "cli.install": CliRunResult;
+  "cli.doctor": { checks: Check[] };
   "doctor.run": { checks: Check[] };
   "account.usage": AccountUsage;
   "diagnostics.collect": Diagnostics;
@@ -508,7 +557,7 @@ const METHODS: readonly DesktopMethod[] = [
   "app.state", "prefs.set", "project.open", "project.select", "project.forget", "project.restart", "project.runs", "conversation.new", "conversation.open",
   "conversation.select", "conversation.archive", "conversation.archived", "conversation.restore", "conversation.delete", "chat.message", "chat.draft", "run.inspect", "artifact.read", "changes.list", "changes.file", "settings.read", "settings.update",
   "settings.clear", "settings.openFile", "team.read", "team.openIdentity", "team.save", "team.reset", "team.identity.read", "team.identity.write", "team.identity.reset",
-  "team.identity.defaults", "research.read", "research.save", "research.reset", "folder.open", "cli.status", "cli.pick", "doctor.run", "account.usage", "diagnostics.collect", "diagnostics.export",
+  "team.identity.defaults", "research.read", "research.save", "research.reset", "folder.open", "cli.status", "cli.pick", "cli.latest", "cli.update", "cli.install", "cli.doctor", "doctor.run", "account.usage", "diagnostics.collect", "diagnostics.export",
   "link.open", "document.open", "document.openWeb", "document.follow", "document.followWeb", "document.openChange", "document.base", "document.reload", "document.save", "document.dirty", "document.close", "document.closeResponse", "update.check", "update.install",
 ];
 
@@ -517,6 +566,14 @@ function chatMessage(v: unknown): WebviewMessage {
   const m = parseWebviewMessage(v);
   if (m.type === "ready" || m.type === "readyToReload") throw new ProtocolError(`${m.type} is not a chat message here`);
   return m;
+}
+
+/** The command a CLI's card showed (main compares it with its own and runs only its own): a few bounded words. */
+function shownCommand(v: unknown): string[] {
+  if (!Array.isArray(v) || !v.length || v.length > 8 || !v.every((w) => typeof w === "string" && w && w.length <= 4096 && !/[\u0000-\u001f\u007f]/.test(w))) {
+    throw new ProtocolError("command is not the command the card showed");
+  }
+  return v as string[];
 }
 
 const MAX_DRAFT = 100_000;
@@ -710,6 +767,13 @@ export function parseDesktopRequest(v: unknown): DesktopRequest {
       return { method, projectId: maybeProject(o.projectId), folder: oneOf(o.folder, ["runs", "userData", "logs", "project"] as const, "folder") };
     case "cli.pick":
       return { method, backend: oneOf(o.backend, BACKENDS, "backend") };
+    case "cli.latest":
+      return { method };
+    case "cli.update":
+    case "cli.install":
+      return { method, projectId: maybeProject(o.projectId), backend: oneOf(o.backend, BACKENDS, "backend"), command: shownCommand(o.command) };
+    case "cli.doctor":
+      return { method, projectId: maybeProject(o.projectId), backend: oneOf(o.backend, BACKENDS, "backend") };
     case "doctor.run":
       return { method, projectId: projectId(o.projectId) };
     case "link.open":

@@ -10,6 +10,7 @@ import type { RunBudget, RunGit } from "../workflow/state.js";
 import { atomicWrite } from "../workflow/state.js";
 import type { Snapshot } from "../git/git.js";
 import type { TeamBackend } from "./config.js";
+import type { CrewProfiles } from "../crew/profiles.js";
 import type { TaskStatus, TeamPhase } from "./model.js";
 import { emptyGovernance, type RuleGovernance } from "./rule-governance.js";
 
@@ -253,7 +254,8 @@ export interface TeamUsage {
   byCli?: UsageByCli;
 }
 
-export interface TeamState {
+/** `profiles`, `followed`: the members' models, efforts and args taken from the configuration in force (crew/profiles.ts). */
+export interface TeamState extends CrewProfiles {
   version: number;
   kind: "team";
   id: string;

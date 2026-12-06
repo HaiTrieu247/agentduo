@@ -3,10 +3,13 @@
 // the member's identity; one that goes on gets only what changed (`render`, `MemberSession.seen`). Text that comes from
 // a source (a title, an abstract, a quote) is quoted material: the prompts say so.
 import { QUESTION_FORM } from "../clarification/clarification.js";
-import { goesOn, render, type Part, type SessionPrompt } from "../crew/parts.js";
+import { digest, goesOn, render, type Part, type SessionPrompt } from "../crew/parts.js";
+import { awaitsServer } from "./autopilot.js";
+import { statementKey } from "./claims.js";
 import type { ResearchMember } from "./config.js";
 import type { Claim, Gap, Idea, IdeaPlan, PlanBody, PlanIssue, ResearchBrief, ResearchMessage, ResearchState, Source, Topic } from "./model.js";
-import { PITCH_MAX } from "./turns.js";
+import { answerLine, changedParts, changesText, nextKey, partsDiff, PLAN_PARTS, reviewContext, reviewIssueLine, USER_REQUEST } from "./revisions.js";
+import { droppablePlans, PITCH_MAX } from "./turns.js";
 
 export interface ResearchParts extends SessionPrompt {
   member: ResearchMember;
@@ -121,8 +124,31 @@ export const MILESTONES = ["handover", "experiments_done", "paper_done"] as cons
 export const isMilestone = (o: AdvisorOccasion): o is Extract<AdvisorOccasion, { kind: (typeof MILESTONES)[number] }> =>
   (MILESTONES as readonly string[]).includes(o.kind);
 
+/**
+ * Whether the autopilot drives the run now, so the advisor asks the user nothing (research/autopilot.ts): on, not handed
+ * back, from phase 2, and not waiting for its server (the SSH key, then the check).
+ */
+export const autopiloted = (s: ResearchState): boolean => !!s.autopilot?.on && !s.autopilot.held && s.stage >= 2 && !awaitsServer(s);
+
 /** The actions the advisor may take now. */
 export function advisorActions(s: ResearchState, occasion: AdvisorOccasion): string[] {
+  // Your words can stop a plan not frozen yet (agentduo asks you to confirm), unless the run waits on you for something else:
+  // the run asks one thing at a time, and the advisor's questions or the contested plans' are asked again after it.
+  const free = !s.waiting || s.waiting.kind === "questions" || s.waiting.kind === "plans";
+  const drop = occasion.kind === "conversation" && s.approvedBrief !== null && free && droppablePlans(s).length > 0;
+  const actions = [...actionsOf(s, occasion), ...(drop ? ["drop_plans"] : [])];
+  return autopiloted(s) ? actions.filter((a) => a !== "questions") : actions;
+}
+
+/** What the advisor is told of drop_plans, when it may take it. */
+const dropHow = (s: ResearchState): string => {
+  const open = droppablePlans(s).map((p) => `${p.idea} (${p.status}, ${p.versions.length} version(s))`);
+  return ` When the user asks to stop planning ideas (to drop their plans, or to go on with some ideas only), take drop_plans with exactly ` +
+    `the ideas they named or clearly meant, among the plans not frozen: ${open.join(", ")}. agentduo asks the user to confirm, then stops their ` +
+    "work at once; a dropped plan is planned no further and goes on to no experiment. Never say a plan is stopped before that: say it is asked.";
+};
+
+function actionsOf(s: ResearchState, occasion: AdvisorOccasion): string[] {
   if (occasion.kind === "summary") return ["summary"];
   if (occasion.kind === "report") return ["report"];
   if (occasion.kind === "ideas" || occasion.kind === "search" || occasion.kind === "failure" || isMilestone(occasion)) return ["none"];
@@ -139,21 +165,32 @@ const SETUP_HOW = "Find out what the conversation does not say yet, in this orde
   "question of its own: this machine, Colab, a server or a cluster of theirs (several may apply: a pilot here, the full runs on a server); let " +
   "each option's description ask for the hardware there (the CPU and its cores, the memory, the GPU's model and memory), which the user can " +
   "write with their choice. Once you have that answer, ask only what it leaves open, about the places chosen: their hardware, as far as the runs " +
-  "need it (this machine's CPU and memory are below, as agentduo reads them); the environment (an existing conda env, or a venv the engineer " +
-  "makes); where the data comes from; the code's form (scripts, a notebook, Slurm jobs); when runs go elsewhere, how they reach the user " +
+  "need it (this machine's CPU and memory are below, as agentduo reads them); the environment (an existing conda env, or the one each " +
+  "engineer declares with its code, which agentduo checks and installs on the machine before the runs); where the data comes from; the code's form (scripts, a notebook, Slurm jobs); when runs go elsewhere, how they reach the user " +
   "(handover: each batch as soon as it is ready, or together: every experiment's pilots at once, then every full batch, with one runbook of " +
   "every command; together when they want all the commands at once); and, only when a run is on this machine, how long one " +
   "run here may take (max_run_minutes; null when the user sets no limit) and how many hours of runs here in all (max_compute_hours counts this " +
   "machine only). With no run on this machine, local.hardware is null: ask nothing about it. Then write the run setup (action run_setup), one " +
   "entry per experiment's idea; agentduo asks the user to approve it, and shows every batch of runs, command by command, before anything runs.";
 
+const AUTO_SETUP = "The user went on to the experiments with the autopilot (its section below): ask nothing. Write the run setup now (action " +
+  "run_setup), one entry per experiment's idea, from what the conversation and the autopilot's section say: every batch's place is the autopilot's " +
+  "(agentduo sets it, with its hours and its time per run); local.hardware is this machine's as agentduo reads it below, the environment to run in " +
+  "(an existing environment the user named, else the one each engineer declares with its code, which agentduo checks and installs on the machine " +
+  "before the runs) and where the data comes from, as the user said or as a careful researcher " +
+  "would choose; the code's form: scripts. agentduo approves it as you write it.";
+
+const AUTO_PAPER = "The autopilot drives (its section below): ask nothing. Write the paper setup now (action paper_setup) from what the user " +
+  "said of the paper: LaTeX's article unless they named a template; the language they asked for, else English; their page limit, else none; " +
+  "anonymous when they said so; compiled here with latexmk when this machine has it. agentduo approves it as you write it.";
+
 const PAPER_HOW = "Ask (action questions) what you need to know first, unless the user's words already say it: a venue's template (a folder " +
   "or a .cls file of theirs), else LaTeX's article; the language; the page limit; anonymous authors or none written (agentduo never writes a name); " +
   "and whether agentduo compiles it here with latexmk. Then write the paper setup (action paper_setup); agentduo asks the user to approve it.";
 
 const OCCASION_TASK: { [K in AdvisorOccasion["kind"]]: (s: ResearchState, o: Extract<AdvisorOccasion, { kind: K }>) => string } = {
-  run_setup: () => `The user chose to go on to the experiments (above). Find out how and where to run them. ${SETUP_HOW}`,
-  paper_setup: () => `The user chose to go on to the paper, on the results above. Find out how to write it. ${PAPER_HOW}`,
+  run_setup: (s) => (autopiloted(s) ? AUTO_SETUP : `The user chose to go on to the experiments (above). Find out how and where to run them. ${SETUP_HOW}`),
+  paper_setup: (s) => (autopiloted(s) ? AUTO_PAPER : `The user chose to go on to the paper, on the results above. Find out how to write it. ${PAPER_HOW}`),
   conversation: (s) => (s.stage === 2
     ? s.approvedRunSetup === null
       ? `The user wrote about the experiments' run setup (their words are above). ${SETUP_HOW}`
@@ -185,7 +222,7 @@ const OCCASION_TASK: { [K in AdvisorOccasion["kind"]]: (s: ResearchState, o: Ext
     "at all): mark each of these sentences with the ids of the statements it rests on, as the ledger writes them (for example [C12], or [C3, C7] for " +
     "two), and add no new claim of your own. Then a short paragraph for each frozen plan (above): the idea in a sentence or two; what the plan does " +
     "(its main steps); the data it uses and where that comes from; the baselines it compares with and the metrics it reports. These sentences say " +
-    "what the plan is, so they need no ids. A plan the critic did not pass: one sentence on why it is not frozen. The chat ends phase 1 with this " +
+    "what the plan is, so they need no ids. A plan the critic did not pass: one sentence on why it is not frozen; one the user dropped: say so. The chat ends phase 1 with this " +
     "summary, so it is what the user reads first.",
   search: () => "The scouts could not search the web, so the survey cannot go on. Tell the user what was seen (above) and what they can do: allow " +
     "web search (and page fetching) in the CLI's own configuration, or answer with the sources to survey (the brief can name them as seeds).",
@@ -226,7 +263,8 @@ export function advisorPrompt(p: ResearchParts & { occasion: AdvisorOccasion; se
     fresh.length ? `## ${p.seenMessages ? "New in the conversation" : "The conversation"}\n${fresh.map(messageLine).join("\n")}` : "",
     `## Where the run stands\n${p.status}`,
     p.extra,
-    `## What to do now\n${(OCCASION_TASK[p.occasion.kind] as (s: ResearchState, o: AdvisorOccasion) => string)(s, p.occasion)}\nActions you may take now: ${actions.join(", ")}. ` +
+    `## What to do now\n${(OCCASION_TASK[p.occasion.kind] as (s: ResearchState, o: AdvisorOccasion) => string)(s, p.occasion)}` +
+      `${actions.includes("drop_plans") ? dropHow(s) : ""}\nActions you may take now: ${actions.join(", ")}. ` +
       "message is what the user reads (null: nothing); write it in the user's language, plainly." + (actions.includes("questions") ? ` ${QUESTION_FORM}` : ""),
     json,
   ], p);
@@ -442,37 +480,127 @@ export function planBodyText(b: PlanBody): string {
   ].join("\n");
 }
 
+const PART_TITLES: Record<string, string> = {
+  hypothesis: "Hypothesis", predictions: "Predictions", supports: "Supports it", refutes: "Refutes it", baselines: "Baselines", data: "Data", metrics: "Metrics",
+  ablations: "Ablations", threats: "Threats to validity", steps: "Steps", compute: "Compute", risks: "Risks",
+};
+
 export const issueLine = (x: PlanIssue) => `- ${x.id} [${x.severity}, ${x.kind}] ${x.issue}`;
+
+const planDigest = (b: PlanBody): string => digest(planBodyText(b));
+const partTitle = (k: string): string => PART_TITLES[k] ?? k;
+
+/** The version of a plan a session was given, found by the digest its view kept (0: none of them). */
+const versionSeen = (plan: IdeaPlan, seen: string): number => plan.versions.findIndex((v) => planDigest(v) === seen) + 1;
+
+/** The changes from version k to version n, part by part, sentence by sentence, under the answers that made them. */
+function planChanges(plan: IdeaPlan, k: number, n: number): string {
+  const from = plan.versions[k - 1]!;
+  const to = plan.versions[n - 1]!;
+  return partsDiff(from, to, changedParts(from, to, PLAN_PARTS), k === n - 1 ? plan.answers?.[n - 1] ?? [] : [], partTitle) || "(no change)";
+}
+
+/**
+ * The plan's statements in the ledger, each under its id and once (an older run may hold one several times): what the PI
+ * cites by id in a revision instead of giving it again. A session that goes on is given the ones new since its last turn.
+ */
+function planClaimsPart(s: ResearchState, idea: string): Part {
+  const seen = new Set<string>();
+  const claims = s.claims.filter((c) => {
+    if (c.withdrawn || c.in !== `plan:${idea}`) return false;
+    const key = statementKey(c.kind, c.text);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  return {
+    key: `plan-claims:${idea}`, items: claims.map((c) => ({ id: c.id, text: `- ${c.id} (${c.kind}): ${c.text}` })),
+    heading: "## Your plan's statements in the ledger\nThe statements earlier versions gave, under their ledger ids. Cite one by its id ([C12]); never give it again in `claims`.",
+    changed: "## Your plan's statements new in the ledger since your last turn",
+  };
+}
 
 export function planPrompt(p: ResearchParts & { brief: ResearchBrief; idea: Idea; plan: IdeaPlan; gap: Gap | null }): string {
   const last = p.plan.critiques.at(-1);
+  const n = p.plan.versions.length;
+  const current = p.plan.versions.at(-1);
   return render([
     ...frame("plan", p, p.brief), sourcesPart(p.state.sources),
     { key: `idea:${p.idea.id}`, text: `## The idea to plan\n${ideaLine(p.idea, false)}${p.gap ? `\n\nIts gap:\n${gapLine(p.gap)}` : ""}` },
-    p.plan.versions.length ? `## Your plan v${p.plan.versions.length}\n${planBodyText(p.plan.versions.at(-1)!)}` : "",
-    last ? `## The critique of v${last.version} (${last.verdict})\n${last.issues.map(issueLine).join("\n")}\nAnswer every issue in \`answers\`: what you changed, or why not.` : "",
-    p.plan.note ? `## What the user asked for this version\n${p.plan.note}` : "",
-    "## What to do now\n" + (p.plan.versions.length ? "Revise the plan." : "Write the plan to test this idea.") +
-      " Fix its success and failure criteria now, before any result exists: what result would support the hypothesis, what would refute it, " +
-      "against which baselines, with which data and metrics, which ablations. Name the threats to validity and how the plan meets them, and estimate the compute. " +
-      "Cite works the plan relies on (sources, claims) as in a survey.",
+    // A session that goes on wrote the latest version: the first whole (it was given none), a later one as the changes its
+    // last answer made to the version it was given.
+    current ? {
+      key: `plan:${p.idea.id}`, digest: planDigest(current),
+      text: goesOn(p) && p.since[`plan:${p.idea.id}`] === undefined ? `## Your plan v${n}\nAs your last answer gave it.` : `## Your plan v${n}\n${planBodyText(current)}`,
+      delta: (seen) => {
+        const k = versionSeen(p.plan, seen);
+        if (k === n) return `## Your plan v${n}\nAs in your last turn.`;
+        return k && k === n - 1 ? `## Your plan v${n}\nv${k} as you were given it, with what your last answer changed:\n${planChanges(p.plan, k, n)}` : null;
+      },
+    } : "",
+    n ? planClaimsPart(p.state, p.idea.id) : "",
+    p.plan.repeated?.length
+      ? `## Statements your last answer gave again\nThe ledger already held ${p.plan.repeated.length} of the statements in your last answer, word for ` +
+        `word (${p.plan.repeated.join(", ")}): agentduo kept them under those ids and added nothing. Give in \`claims\` only statements new in this version.`
+      : "",
+    last ? `## The critique of v${last.version} (${last.verdict})\n${last.issues.map(reviewIssueLine).join("\n")}\nAnswer every issue in \`answers\`: what you ` +
+      "changed, or why not, and in `parts` the parts you changed for it (none when you changed nothing)." : "",
+    p.plan.note ? `## What the user asked for this version\n${p.plan.note}\nAnswer it too, as the issue \`${USER_REQUEST}\`.` : "",
+    "## What to do now\n" + (n
+      ? `Revise the plan: fix only what the issues${p.plan.note ? " and the user's request" : ""} find wrong, with the smallest change that settles ` +
+        `each. Give null for every part you leave as v${n} has it; give a part only when an issue needs it changed, whole, and name it in that ` +
+        `issue's answer (\`parts\`): agentduo keeps v${n}'s text of every part given null, and takes no revision that changes a part no answer ` +
+        "names. In a part you give, keep every sentence the issue does not need changed word for word. Add nothing no issue asks for: no new " +
+        "prediction, baseline, dataset, metric, ablation, analysis or step beyond what settles an issue, and no criterion loosened or tightened " +
+        "unless an issue asks for it. When an issue can be settled only by a new design rather than a change to what is there, say so in its " +
+        "answer and why a smaller change would not do. An issue you think is wrong: change nothing for it, and say why not. The critic is shown only " +
+        "your changes, sentence by sentence, under the answers that made them; it reviews them, not the plan anew, and asks for anything no issue " +
+        "asked for to be taken out. Cite works the plan relies on as in a survey: a source or a statement of the ledger by its id ([S12], [C31]). " +
+        "In `claims` give only statements new in this version: those of earlier versions stay in the ledger under their ids, and agentduo adds " +
+        "none of them again."
+      : "Write the plan to test this idea. Fix its success and failure criteria now, before any result exists: what result would support the " +
+        "hypothesis, what would refute it, against which baselines, with which data and metrics, which ablations. Name the threats to validity and " +
+        "how the plan meets them, and estimate the compute. Give every part. Cite works the plan relies on (sources, claims) as in a survey."),
     json,
   ], p);
 }
 
 export function critiquePrompt(p: ResearchParts & { brief: ResearchBrief; idea: Idea; plan: IdeaPlan; blocking: readonly string[] }): string {
   const version = p.plan.versions.length;
+  const current = p.plan.versions.at(-1)!;
   const previous = p.plan.critiques.at(-1);
   const answers = p.plan.answers?.[version - 1] ?? [];
+  const review = reviewContext(p.plan.versions, p.plan.critiques, PLAN_PARTS, p.blocking);
+  const revision = version >= 2;
+  const next = nextKey(review.used) ?? "p1";
   return render([
     ...frame("critique", p, p.brief), sourcesPart(p.state.sources),
     { key: `idea:${p.idea.id}`, text: `## The idea\n${ideaLine(p.idea, false)}` },
-    `## The plan, v${version}\n${planBodyText(p.plan.versions.at(-1)!)}`,
-    previous ? `## Your critique of v${previous.version}\n${previous.issues.map(issueLine).join("\n")}` : "",
-    answers.length ? `## The PI's answers\n${answers.map((a) => `- ${a.issue}: ${a.answer}`).join("\n")}` : "",
-    "## What to do now\nCriticise the plan: validity first (confounds, missing baselines, metrics that do not measure the claim, success " +
-      "criteria that could be met by chance), then feasibility and scope. An issue your earlier critique raised keeps its id; drop it when the " +
-      `revision settles it. pass when nothing of severity ${p.blocking.join(" or ")} is left, else revise.`,
+    // The whole plan only to a session that was not given the version before; to one that was, only the changes below.
+    {
+      key: `plan:${p.idea.id}`, digest: planDigest(current),
+      text: revision ? `## The plan as it stands, v${version}, for reference (review what changed, below)\n${planBodyText(current)}` : `## The plan, v${version}\n${planBodyText(current)}`,
+      delta: (seen) => {
+        const k = versionSeen(p.plan, seen);
+        if (k === version) return `## The plan, v${version}\nAs in your last turn.`;
+        return revision && k === version - 1 ? `## The plan, v${version}\nThe plan of your last review (v${k}), changed as shown below.` : null;
+      },
+    },
+    previous ? `## Your critique of v${previous.version}\n${previous.issues.map(reviewIssueLine).join("\n") || "(no issue)"}` : "",
+    answers.length ? `## The PI's answers\n${answers.map(answerLine).join("\n")}` : "",
+    revision ? changesText(version, review.changed, PLAN_PARTS, answers, planChanges(p.plan, version - 1, version)) : "",
+    "## What to do now\n" + (revision
+      ? `Review the revision, not the plan anew: you reviewed v${version - 1}, and what v${version} did not change stands as you reviewed it. ` +
+        `First, for each issue of your critique of v${version - 1}: drop it when the PI's answer and change settle it as you raised it; keep its id ` +
+        "only while that same concern stands, and say in `unsettled` why the answer does not settle it. Then check each change shown above: a " +
+        "change no issue (or the user's request) asked for, or more than its issue needs (a new prediction, baseline, dataset, metric, ablation, " +
+        "analysis or design no issue called for, or a criterion loosened or tightened), is an issue of kind scope that asks for it to be taken out, " +
+        "of severity high when it changes what the plan tests or claims. A problem a change brings (validity first) is a new issue with a new key " +
+        `(${next} or above), never an old id with a new demand. Raise nothing on the parts v${version} did not change: agentduo refuses it, unless ` +
+        `it is critical (the plan cannot test its hypothesis as it stands) and says in \`late_reason\` why you did not raise it on v${version - 1}. `
+      : "Criticise the plan: validity first (confounds, missing baselines, metrics that do not measure the claim, success criteria that could be " +
+        "met by chance), then feasibility and scope. ") +
+      `Name in \`parts\` the parts each issue is about. pass when nothing of severity ${p.blocking.join(" or ")} is left, else revise.`,
     json,
   ], p);
 }

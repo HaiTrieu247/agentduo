@@ -14,7 +14,7 @@ import { conversationFile, readConversation } from "@agentduo/engine/chat/conver
 import type { PathEntry } from "@agentduo/engine/inputs/mention-text";
 import { atomicWrite, workspaceLockHolder } from "@agentduo/engine/workflow/state";
 import { conversationHolder } from "@agentduo/engine/workflow/lease";
-import type { PermissionAnswer } from "@agentduo/engine/events";
+import type { DuoEvent, PermissionAnswer } from "@agentduo/engine/events";
 import { hasPending, initialState, reduce, showsAllOf, uploading, withRecord, type ViewAction, type ViewState } from "./viewState.js";
 import type { ClarificationReplyPayload, DecisionChoice, HostMessage, Problem, Route, SettingRequest, WorkerRequest, WorkerResults } from "./protocol.js";
 import { WorkerClient, WorkerError, type NodeLookup } from "./workerClient.js";
@@ -147,6 +147,12 @@ export interface WorkspaceSessionOptions {
   onConversationsChanged?(): void;
   /** A question arrived in a tab; the host may tell the user when that tab is not visible. */
   onQuestion?(conversation: string, kind: "decision" | "permission" | "question", text: string): void;
+  /**
+   * A research run its autopilot drives (research/autopilot.ts) runs in a tab (`running`), or no longer does: it ended
+   * (`ended`: what to tell the user: done, or why it stopped), was handed back, or its worker stopped (`ended` null). The
+   * host keeps the computer awake while one runs.
+   */
+  onAutopilot?(conversation: string, running: boolean, ended: string | null): void;
   /** /new in a tab: the host opens a new tab with a new conversation; the old one keeps its own. */
   onNewConversation?(): void;
   /** A chat command wrote the user config (--global); a host with other workspaces' sessions has them read it again. */
@@ -158,6 +164,8 @@ export class WorkspaceSession {
   private base: ViewState;
   private readonly views = new Map<string, TabView>();
   private readonly handles = new Map<string, ConversationHandle>();
+  /** Tabs whose research run its autopilot drives, with the reason it last stopped (its line), for `onAutopilot`. */
+  private readonly autopiloted = new Map<string, string | null>();
   /** Where conversations live, once the worker has said: each tab's view.json goes beside its conversation. */
   private runsDir: string | null = null;
   /**
@@ -480,6 +488,40 @@ export class WorkspaceSession {
     if (this.client?.running) await this.send({ type: "closeConversation", conversation: id }, null);
   }
 
+  /**
+   * A tab's research run its autopilot drives: told to the host when it starts driving, and when it stops (done, or why:
+   * the reason its last line gave). A stop you made yourself (Esc, /research abort) is not told.
+   */
+  private autopilotEvent(conversation: string, e: DuoEvent): void {
+    if (e.type === "research.started" && e.autopilot) return this.autopilotOn(conversation);
+    if (e.type === "research.autopilot") {
+      if (!e.on) return this.autopilotOff(conversation, null);
+      if (!e.held) return this.autopilotOn(conversation);
+      if (this.autopiloted.has(conversation)) this.autopiloted.set(conversation, e.held);
+      return;
+    }
+    if (e.type !== "research.finished" || !this.autopiloted.has(conversation)) return;
+    const held = this.autopiloted.get(conversation);
+    this.autopilotOff(conversation, e.outcome === "done" ? `Research run ${e.runId} is done.`
+      : e.outcome === "waiting" || e.outcome === "error" ? `Research run ${e.runId} stopped${held ? `: ${held}` : ""}. /resume goes on.` : null);
+  }
+
+  private autopilotOn(conversation: string): void {
+    if (this.autopiloted.has(conversation)) return;
+    this.autopiloted.set(conversation, null);
+    this.o.onAutopilot?.(conversation, true, null);
+  }
+
+  private autopilotOff(conversation: string, ended: string | null): void {
+    if (!this.autopiloted.delete(conversation)) return;
+    this.o.onAutopilot?.(conversation, false, ended);
+  }
+
+  /** The worker is gone: no run of it goes on. */
+  private autopilotsGone(): void {
+    for (const conversation of [...this.autopiloted.keys()]) this.autopilotOff(conversation, null);
+  }
+
   /** An action for one tab, or with `to` null for the whole workspace: every tab, and the state new tabs start from. */
   private dispatch(action: ViewAction, to: string | null): void {
     if (to !== null) return this.apply(to, this.view(to), action);
@@ -563,6 +605,7 @@ export class WorkspaceSession {
           this.dispatch({ type: "event", event: m.event, now: Date.now() }, m.conversation);
           if (m.event.type === "permission.requested") this.o.onQuestion?.(m.conversation, "permission", `${m.event.request.tool}: ${m.event.request.label}`);
           else if (m.event.type === "clarification.requested") this.o.onQuestion?.(m.conversation, "question", m.event.request.questions[0]?.question ?? "");
+          else if (m.conversation) this.autopilotEvent(m.conversation, m.event);
           break;
         case "ui":
           this.dispatch({ type: "ui", update: m.update }, m.conversation);
@@ -585,6 +628,7 @@ export class WorkspaceSession {
       if (this.spawned !== client) return;
       this.spawned = null;
       this.client = null;
+      this.autopilotsGone();
       if (this.disposed) return;
       this.dispatch({ type: "workspace", session: "stopped", workspace: this.o.workspace, generation }, null);
       this.note(`The agentduo worker stopped (${signal ?? `exit code ${code}`}). A run that was going stays resumable: send a message or /resume to start again.`, "error");
@@ -800,6 +844,7 @@ export class WorkspaceSession {
    * start gives up. Resolves once every worker this session let go of has exited.
    */
   private stop(): Promise<void> {
+    this.autopilotsGone();
     const client = this.spawned ?? this.launching;
     this.launching = null;
     this.spawned = null;

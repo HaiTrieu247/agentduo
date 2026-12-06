@@ -74,6 +74,8 @@ describe("researchConfigErrors", () => {
     cfg.limits.max_plan_rounds = "until_agreed";
     cfg.limits.max_paper_rounds = "until agreed" as never;
     cfg.limits.max_idea_rounds = "until_agreed" as never;
+    // Fix rounds too, and they may be none.
+    cfg.limits.max_fix_rounds = "until_agreed";
     expect(researchConfigErrors(cfg, levels)).toEqual([
       "research.max_parallel must be a positive integer",
       "research.limits.max_topics must be a positive integer",

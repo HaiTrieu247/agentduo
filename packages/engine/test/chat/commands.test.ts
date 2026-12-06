@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { COMMANDS, complete, helpText, parseInput, parsePathArg, tokenize } from "../../src/chat/commands.js";
+import { CLAUDE_MODELS, COMMANDS, complete, helpText, modelName, parseInput, parsePathArg, tokenize } from "../../src/chat/commands.js";
+import { modelText } from "../../src/format.js";
 
 describe("commands: reading a line", () => {
   it("sends plain text to the recipient, and /claude or /codex with words to that agent", () => {
@@ -205,5 +206,32 @@ describe("/attach, /attachments, /detach", () => {
       '/attach "C:\\Users\\me\\My notes.pdf"': { kind: "attach", path: "C:\\Users\\me\\My notes.pdf", home: false },
       '/attach "C:\\Users\\me\\Ghi chú.pdf"': { kind: "attach", path: "C:\\Users\\me\\Ghi chú.pdf", home: false },
     });
+  });
+});
+
+describe("Claude's models by version", () => {
+  it("lists each model by its version first, then the aliases, saying what each follows", () => {
+    expect(CLAUDE_MODELS.slice(0, 5).map((m) => [m.id, m.label])).toEqual([
+      ["claude-fable-5-2", "Fable 5.2"], ["claude-fable-5-1", "Fable 5.1"], ["claude-opus-5-5", "Opus 5.5"], ["claude-sonnet-5-5", "Sonnet 5.5"], ["claude-haiku-5-5", "Haiku 5.5"],
+    ]);
+    expect(CLAUDE_MODELS.find((m) => m.id === "fable")).toMatchObject({ label: "Newest Fable (fable)", description: expect.stringContaining("2.1.318: Fable 5.1") });
+    expect(new Set(CLAUDE_MODELS.map((m) => m.id)).size).toBe(CLAUDE_MODELS.length);
+  });
+
+  it("names a model with its version wherever it is shown, an alias with what it follows, anything else as it is", () => {
+    expect(modelName("claude-opus-5-5")).toBe("Opus 5.5");
+    expect(modelName("claude-fable-5-1")).toBe("Fable 5.1");
+    expect(modelName("claude-opus-4-8")).toBe("Opus 4.8");
+    expect(modelName("claude-haiku-4-5-20251001")).toBe("Haiku 4.5");
+    expect(modelName("claude-sonnet-4-6[1m]")).toBe("Sonnet 4.6 (1M context)");
+    expect(modelName("opus")).toBe("Newest Opus (opus)");
+    expect(modelName("sonnet[1m]")).toBe("Newest Sonnet, 1M context (sonnet[1m])");
+    expect(modelName("gpt-6.2-sol")).toBe("gpt-6.2-sol");
+    expect(modelName("claude-opus-4-20250514")).toBe("claude-opus-4-20250514");
+    // What a call ran on, as the chat and `duo` say it.
+    const base = { backend: "claude" as const, configured: null, source: "observed" as const, reason: null };
+    expect(modelText({ ...base, requested: "opus", resolved: "claude-opus-5-5", isDefault: false, status: "resolved" })).toBe("opus → Opus 5.5");
+    expect(modelText({ ...base, requested: "claude-fable-5-2", resolved: "claude-fable-5-2", isDefault: false, status: "resolved" })).toBe("Fable 5.2");
+    expect(modelText({ ...base, requested: null, resolved: "claude-fable-5-1", isDefault: true, status: "resolved" })).toBe("default → Fable 5.1");
   });
 });

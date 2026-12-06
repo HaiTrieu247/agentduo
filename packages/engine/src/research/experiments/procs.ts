@@ -202,6 +202,30 @@ export function filesUnder(dir: string, skip: (rel: string) => boolean = () => f
   return out;
 }
 
+/** Each file under `dir` with the digest of its contents. */
+export function fileDigests(dir: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const rel of filesUnder(dir)) out[rel] = createHash("sha256").update(readFileSync(join(dir, rel))).digest("hex").slice(0, 16);
+  return out;
+}
+
+/** Each file under `dir` with its text, or null when it is binary or over `max` bytes. */
+export function textFiles(dir: string, max = 200_000): Record<string, string | null> {
+  const out: Record<string, string | null> = {};
+  for (const rel of filesUnder(dir)) {
+    const path = join(dir, rel);
+    const text = statSync(path).size > max ? null : readFileSync(path, "utf8");
+    out[rel] = text === null || text.includes("\0") ? null : text;
+  }
+  return out;
+}
+
+/** The files that differ between two `fileDigests` of a folder: changed, new, or removed. */
+export function filesChanged(before: Record<string, string>, after: Record<string, string>): string[] {
+  const names = [...new Set([...Object.keys(before), ...Object.keys(after)])].sort();
+  return names.filter((f) => before[f] !== after[f]).map((f) => (!(f in before) ? `${f} (new)` : !(f in after) ? `${f} (removed)` : f));
+}
+
 /** The digest of a folder's files, names and contents (null: no such folder). */
 export function treeDigest(dir: string, skip?: (rel: string) => boolean): string | null {
   if (!existsSync(dir)) return null;

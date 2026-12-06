@@ -12,18 +12,21 @@ import type { SessionPrompt } from "../../crew/parts.js";
 import { digest } from "../../crew/parts.js";
 import type { EventBus } from "../../events.js";
 import { chooseCritic, researchJobKey, type ResearchJob } from "../board.js";
-import { engineersOf, UNTIL_AGREED, type ResearchMember } from "../config.js";
-import type { Batch, Experiment, ExpRun, Handover, ResearchState, ResearchWaiting, RunPlace, RunSetup } from "../model.js";
-import type { ResearchParts } from "../prompts.js";
-import { outOfRounds } from "../rounds.js";
+import { engineersOf, UNTIL_AGREED, type ResearchMember, type RoundLimit } from "../config.js";
+import type { Batch, Experiment, ExpRun, Handover, RemoteHost, ResearchState, ResearchWaiting, RunPlace, RunReview, RunSetup, Verdict } from "../model.js";
+import { autopilotSetup, awaitsServer, fitsAutopilot, placeText, UNREACHABLE_MS } from "../autopilot.js";
+import { autopiloted, type ResearchParts } from "../prompts.js";
+import { EVALUATOR_CHECK, filesDiff, keptIssue, USER_REQUEST } from "../revisions.js";
+import { outOfRounds, stalled } from "../rounds.js";
 import { approvedBrief, nowIso } from "../state.js";
 import {
-  answersProblems, batchProblems, contractCheckProblems, contractProblems, evalCheckProblems, runReviewProblems, verdictOf, type ContractCheckOut, type ContractOut,
-  type EngineerOut, type RunReviewOut,
+  answersProblems, batchProblems, batchRuns, contractCheckProblems, contractProblems, contractReview, contractRevisionProblems, environmentProblems, evalCheckProblems, runReviewProblems, stoppedAtFixes, verdictOf,
+  type ContractCheckOut, type ContractOut, type EngineerOut, type RunReviewOut,
 } from "./contract.js";
-import { alive, copyTree, filesUnder, killRun, launchRun, readExit, readMetrics, runCommand, evalCommand, score, treeDigest } from "./procs.js";
+import { alive, copyTree, fileDigests, filesChanged, filesUnder, killRun, textFiles, launchRun, readExit, readMetrics, runCommand, evalCommand, score, treeDigest } from "./procs.js";
 import { contractCheckPrompt, contractPrompt, engineerPrompt, runReviewPrompt } from "./prompts.js";
-import { awayText, batchLines, batchText, experimentsDoc, runsHere, setupText, stopsText } from "./render.js";
+import { checkServer, fetch as fetchRun, launch, poll as pollServer, push, reasonOf, remoteRoot, serverTools, stopRemote, transferOf, unreachable } from "./remote.js";
+import { awayText, batchLines, batchText, envLines, experimentsDoc, runsHere, setupText, stopsText } from "./render.js";
 
 export interface CallOptions<T> {
   unit: string | null;
@@ -46,6 +49,8 @@ export interface StageHost {
   readonly signal: AbortSignal;
   /** How often a wait for a run on this machine looks again. */
   readonly pollMs: number;
+  /** How often runs on the autopilot's server are looked at (one ssh call each time). */
+  readonly remotePollMs: number;
   call<T>(m: ResearchMember, kind: string, schemaName: SchemaName, build: (session: SessionPrompt) => string, o: CallOptions<T>): Promise<T>;
   parts(m: ResearchMember): Omit<ResearchParts, keyof SessionPrompt>;
   save(): void;
@@ -58,9 +63,19 @@ export interface StageHost {
   warn(text: string): void;
   /** Writes a file of the dossier into the workspace (and the run's copy), with its digest for /research undo. */
   writeDossierFile(path: string, content: string | Buffer): void;
+  /** Renames a folder of the dossier, in the workspace and the run's copy, its files' digests with it. */
+  moveDossierFolder(from: string, to: string): void;
   /** REPORT.md again, with the numbers so far. */
   refreshReport(): void;
   busy(member: string): boolean;
+  /** Nothing more may start: the run stops and says why (the server out of reach); the autopilot hands it back to you. */
+  halt(reason: string): void;
+  /** The autopilot hands the run back to you (something only you can mend), while the run goes on asking you. */
+  hold(reason: string): void;
+  /** The autopilot's server failed its check: the SSH guide with what was wrong, and the SSH key question again. */
+  keyRefuted(problem: string): void;
+  /** A line of the autopilot's. */
+  autopilotLine(text: string): void;
 }
 
 const APPROVE = "approve";
@@ -93,6 +108,10 @@ export const contractContested = (e: Experiment): boolean =>
 const SCORE_MS = 10 * 60_000;
 
 const ENDED: ReadonlySet<ExpRun["state"]> = new Set(["done", "failed", "lost", "timed_out", "skipped"]);
+/** The steps of a batch's environment, as its runs are named. */
+export const ENV_STEP = { check: "environment check", install: "environment install", again: "environment check again" } as const;
+/** Batches of one experiment in a row whose environment failed before the autopilot hands the run back to you. */
+export const ENV_TRIES = 3;
 const posix = (p: string): string => p.replace(/\\/g, "/");
 
 export const latestSetup = (s: ResearchState): RunSetup | null => s.runSetups.at(-1) ?? null;
@@ -139,15 +158,17 @@ export function handoverGroup(s: ResearchState, b: Batch, held: (x: Batch) => bo
 
 /** A batch is settled once every run of it ended and every one that ran to its end was scored. */
 export function batchSettled(s: ResearchState, id: string): boolean {
-  const runs = s.runs.filter((r) => r.batch === id);
+  const runs = batchRuns(s, id);
   return runs.length > 0 && runs.every((r) => ENDED.has(r.state) && (r.state !== "done" || r.kind === "eval" || r.metrics !== null || r.scoreError !== null));
 }
 
 /** Where an experiment stands, in a few words. */
 export function stepLine(s: ResearchState, e: Experiment): string {
   const b = e.batch ? s.batches.find((x) => x.id === e.batch) : null;
-  const runs = b ? s.runs.filter((r) => r.batch === b.id) : [];
-  const count = b ? ` ${b.id} (${runs.filter((r) => ENDED.has(r.state)).length}/${runs.length} ended)` : "";
+  const runs = b ? batchRuns(s, b.id) : [];
+  // A step of its environment still to end: its runs wait for it.
+  const readying = !!b?.env?.runs.some((id) => !ENDED.has(s.runs.find((r) => r.id === id)?.state ?? "skipped"));
+  const count = b ? ` ${b.id} (${readying ? "readying its environment" : `${runs.filter((r) => ENDED.has(r.state)).length}/${runs.length} ended`})` : "";
   switch (e.step) {
     case "contract": return `${e.idea}: contract v${e.contracts.length + 1}`;
     case "check": return `${e.idea}: checking contract v${e.contracts.length}`;
@@ -156,11 +177,14 @@ export function stepLine(s: ResearchState, e: Experiment): string {
     case "pilot_review": return `${e.idea}: pilot review`;
     case "full": return b ? `${e.idea}: full batch${count}` : `${e.idea}: full batch`;
     case "audit": return `${e.idea}: audit`;
-    default: return `${e.idea}: ${e.verdict ? e.verdict.result : "no verdict"}`;
+    default: return `${e.idea}: ${e.verdict ? e.verdict.result : stoppedAtFixes(e) ? "stopped at the fix limit" : "no verdict"}`;
   }
 }
 
 export class Experiments {
+  /** Since when the server could not be reached (ms; null: it answered last time). */
+  private unreachableSince: number | null = null;
+
   constructor(private readonly h: StageHost) {}
 
   private get s(): ResearchState {
@@ -249,7 +273,8 @@ export class Experiments {
 
   private setupQuestion(): ClarificationQuestion {
     const u = latestSetup(this.s)!;
-    const where = u.ideas.map((x) => `${x.idea}: pilot ${x.pilot === "local" ? "here" : "elsewhere"}, full ${x.full === "local" ? "here" : "elsewhere"}`).join("; ");
+    const at = (p: RunPlace) => (p === "local" ? "here" : p === "remote" ? `on ${u.remote?.host ?? "the server"}` : "elsewhere");
+    const where = u.ideas.map((x) => `${x.idea}: pilot ${at(x.pilot)}, full ${at(x.full)}`).join("; ");
     return {
       id: "decision", header: "Run setup", multiSelect: false,
       question: `Approve run setup v${u.version}? ${where}. ` +
@@ -271,12 +296,23 @@ export class Experiments {
   advance(advisorBusy: boolean): boolean {
     const s = this.s;
     const u = latestSetup(s);
+    // The autopilot turned on after this setup was written (or its place changed since): its own version of it, every
+    // batch at its place with its hours, which it approves next; the batches that moves and that have not run (queued,
+    // or handed over with nothing brought back) are asked again under it, and it answers them.
+    const ap = s.autopilot;
+    if (u && !u.declined && ap && autopiloted(s) && !fitsAutopilot(u, ap) && !advisorBusy) {
+      const { version: _version, declined: _declined, ...rest } = u;
+      this.newSetup(autopilotSetup(rest, ap));
+      this.h.autopilotLine(`wrote run setup v${s.runSetups.length}: v${u.version} with every batch ${placeText(ap)}, and the autopilot's hours.`);
+      return true;
+    }
     if (u && !u.declined && u.version !== s.approvedRunSetup && !s.waiting && !advisorBusy) {
       this.h.ask("run_setup", this.setupQuestion());
       return true;
     }
     if (s.approvedRunSetup === null) return false;
     if (this.poll()) return true;
+    if (this.prepare()) return true;
     for (const e of s.experiments) {
       if (e.step === "eval" && !e.batch) {
         this.proposeEvalCheck(e);
@@ -287,6 +323,11 @@ export class Experiments {
       // A contract its checks did not pass: you decide whether the PI revises it (a version more, or until the critic agrees).
       if (this.contestedToAsk().length) {
         this.askContracts();
+        return true;
+      }
+      // An experiment the critic still sent back at its fix limit: you decide whether its engineer goes on fixing it.
+      if (this.fixesToAsk().length) {
+        this.askFixes();
         return true;
       }
       // A batch you wrote about instead of deciding waits until the advisor answered them; one handed over together waits for the others.
@@ -321,8 +362,8 @@ export class Experiments {
   /** Every experiment ended, and nothing of phase 2 runs: the phase's record, its numbers and its last answer. */
   finish(): boolean {
     const s = this.s;
-    if (s.answered.includes(2) || !s.experiments.length || s.experiments.some((e) => e.step !== "done") || this.contestedToAsk().length) return false;
-    if (s.waiting?.kind === "contracts") return false;
+    if (s.answered.includes(2) || !s.experiments.length || s.experiments.some((e) => e.step !== "done") || this.contestedToAsk().length || this.fixesToAsk().length) return false;
+    if (s.waiting?.kind === "contracts" || s.waiting?.kind === "fixes") return false;
     if (s.runs.some((r) => r.state === "running" || r.state === "queued" || r.state === "waiting")) return false;
     const doc = experimentsDoc(s);
     this.h.writeDossierFile("EXPERIMENTS.md", doc);
@@ -350,7 +391,7 @@ export class Experiments {
         if (r.kind === "eval") {
           r.metrics = readMetrics(join(dir, "metrics.json"));
           if (r.state === "done" && !r.metrics) r.scoreError = "the evaluator wrote no metrics.json of numbers";
-        } else r.outputsDigest = treeDigest(join(dir, "outputs"));
+        } else if (r.kind !== "env") r.outputsDigest = treeDigest(join(dir, "outputs"));
       } else if (!r.pid || !alive(r.pid)) {
         r.state = "lost";
         r.error = "its wrapper ended without an exit record (the machine restarted, or it was killed)";
@@ -368,10 +409,10 @@ export class Experiments {
     return changed;
   }
 
-  /** Hours of runs on this machine so far, the running ones' time included. */
+  /** Hours of runs on this machine (and on the autopilot's server) so far, the running ones' time included. */
   private usedHours(): number {
     const now = Date.now();
-    const running = this.s.runs.filter((r) => r.state === "running" && r.where === "local" && r.startedAt)
+    const running = this.s.runs.filter((r) => r.state === "running" && (r.where === "local" || r.where === "remote") && r.startedAt)
       .reduce((n, r) => n + Math.max(0, (now - Date.parse(r.startedAt!)) / 1000), 0);
     return (this.s.compute.sec + running) / 3600;
   }
@@ -406,13 +447,14 @@ export class Experiments {
     const minutes = approvedSetup(s)?.max_run_minutes ?? null;
     let started = false;
     for (const r of s.runs) {
-      if (r.state !== "queued") continue;
+      if (r.state !== "queued" || r.where !== "local" || !this.startable(r, this.envRunning("local"))) continue;
       if (s.runs.filter((x) => x.state === "running" && x.where === "local").length >= max) break;
       if (this.computeStop()) break;
       const dir = this.abs(r.dir);
       try {
         rmSync(join(dir, "exit.json"), { force: true });
-        if (r.kind !== "eval") mkdirSync(join(dir, "outputs"), { recursive: true });
+        if (r.kind === "env") mkdirSync(dir, { recursive: true });
+        else if (r.kind !== "eval") mkdirSync(join(dir, "outputs"), { recursive: true });
         if (!existsSync(this.abs(r.cwd))) throw new Error(`its folder ${posix(r.cwd)} does not exist`);
         r.pid = launchRun(join(this.h.storeDir, "tools"), { command: r.command, cwd: this.abs(r.cwd), dir, timeoutMs: minutes ? minutes * 60_000 : null }, this.h.env);
         r.state = "running";
@@ -481,7 +523,109 @@ export class Experiments {
   }
 
   private runsOf(b: Batch): ExpRun[] {
-    return this.s.runs.filter((r) => r.batch === b.id);
+    return batchRuns(this.s, b.id);
+  }
+
+  /** The steps of a batch's environment so far, in order. */
+  private envRunsOf(b: Batch): ExpRun[] {
+    return (b.env?.runs ?? []).map((id) => this.s.runs.find((r) => r.id === id)).filter((r): r is ExpRun => !!r);
+  }
+
+  /**
+   * Where a batch's environment stands on its machine: ready (its runs may start), failed, a step still running, or the
+   * step to run next (its check; after a failed check, its install; after the install, its check again).
+   */
+  private envState(b: Batch): "ready" | "failed" | "running" | keyof typeof ENV_STEP {
+    if (!b.env) return "ready";
+    const last = this.envRunsOf(b).at(-1);
+    if (!last) return "check";
+    if (!ENDED.has(last.state)) return "running";
+    const passed = last.state === "done";
+    if (last.name === ENV_STEP.check) return passed ? "ready" : "install";
+    if (last.name === ENV_STEP.install) return passed ? "again" : "failed";
+    return passed ? "ready" : "failed";
+  }
+
+  /**
+   * A queued run may start: one of a batch once the batch's environment is ready; a step of an environment while no
+   * other one runs at its place (two installs into one environment at once could break it).
+   */
+  private startable(r: ExpRun, envRunning: boolean): boolean {
+    if (r.kind === "env") return !envRunning;
+    const b = this.s.batches.find((x) => x.id === r.batch);
+    return !b || this.envState(b) === "ready";
+  }
+
+  private envRunning(where: RunPlace): boolean {
+    return this.s.runs.some((x) => x.kind === "env" && x.where === where && x.state === "running");
+  }
+
+  /**
+   * Each approved batch's environment, on the machine it runs on, before its runs: its check; when the check fails,
+   * its install, then its check again. Its next step is queued here; a failed install, or a check that fails after it,
+   * sends the experiment back to its engineer with the steps' logs.
+   */
+  private prepare(): boolean {
+    let changed = false;
+    for (const b of this.s.batches) {
+      const e = this.exp(b.idea);
+      if (!b.env || (b.decision !== "local" && b.decision !== "remote") || e.batch !== b.id) continue;
+      const st = this.envState(b);
+      // Ready: the environment can be made there, so the count of failed ones in a row starts again.
+      if (st === "ready" && e.envRounds) {
+        e.envRounds = 0;
+        changed = true;
+      }
+      if (st === "ready" || st === "running") continue;
+      if (st === "failed") this.envFailed(b);
+      else this.addEnvRun(b, st);
+      changed = true;
+    }
+    if (changed) {
+      this.h.save();
+      this.progress();
+    }
+    return changed;
+  }
+
+  private addEnvRun(b: Batch, step: keyof typeof ENV_STEP): void {
+    const e = this.exp(b.idea);
+    const id = this.nextRunId();
+    const purpose = step === "check" ? `checks that what ${b.id}'s runs need is there, before they start`
+      : step === "install" ? "installs what the check found missing" : `checks again after the install: ${b.id}'s runs start only if it passes`;
+    const r: ExpRun = {
+      id, idea: b.idea, batch: b.id, name: ENV_STEP[step], kind: "env", purpose, command: step === "install" ? b.env!.install : b.env!.check, cwd: join(e.dir, "code"),
+      seed: null, subset: false, minutes: null, where: b.decision as RunPlace, state: "queued", dir: join(e.dir, "runs", id), pid: null, startedAt: null, endedAt: null,
+      exit: null, error: null, outputsDigest: null, metrics: null, scoredWith: null, scoreError: null,
+    };
+    this.s.runs.push(r);
+    b.env!.runs.push(id);
+    this.runChanged(r);
+  }
+
+  /** A batch whose environment could not be readied: its runs never start, and its engineer mends the environment and proposes it again. */
+  private envFailed(b: Batch): void {
+    const e = this.exp(b.idea);
+    const steps = this.envRunsOf(b);
+    const last = steps.at(-1)!;
+    const place = b.decision === "remote" ? `on ${this.serverOf()?.host ?? "the server"}` : "on this machine";
+    const why = last.name === ENV_STEP.install ? "its install failed" : "its check still failed after the install";
+    for (const r of this.runsOf(b)) {
+      if (ENDED.has(r.state)) continue;
+      Object.assign(r, { state: "skipped", error: `not run: ${b.id}'s environment was not ready ${place}`, endedAt: nowIso() });
+      this.runChanged(r);
+    }
+    e.envFailure = `${b.id}'s environment was not ready ${place}: ${why}. Its steps, each run in code/:\n` +
+      steps.map((r) => `- ${r.id} ${r.name}: \`${r.command}\` — ${r.state}${r.exit !== null ? `, exit ${r.exit}` : ""}${r.error ? ` (${r.error})` : ""}; its logs: ${posix(r.dir)}/` +
+        `${this.tail(r, 20)}`).join("\n");
+    e.batch = null;
+    e.envRounds = (e.envRounds ?? 0) + 1;
+    const log = `${posix(last.dir)}/stderr.log`;
+    this.h.warn(`${b.id} (${b.idea}, ${b.kind}): its environment was not ready ${place} (${why}; ${log}). Its runs did not start; ${e.engineer} mends the environment and proposes the batch again.`);
+    if (autopiloted(this.s) && e.envRounds >= ENV_TRIES) {
+      e.envRounds = 0;
+      this.h.hold(`${e.idea}'s environment could not be readied ${place} in ${ENV_TRIES} tries (the last: ${why}; ${log}); it may need something only you can do there`);
+    }
   }
 
   /** How batches are named in your words and the questions: "B2, I1's pilot batch", or "B8 and B9, the pilot batches of I1 and I3". */
@@ -510,28 +654,35 @@ export class Experiments {
     }
     const away = awayText(u);
     const elsewhere = { id: "elsewhere", label: `I'll run them ${away}`, description: "You run each command there and bring back its outputs; agentduo scores them here with the frozen evaluator" };
+    const server = u?.remote ? {
+      id: "remote", label: `Run on ${u.remote.host}`.slice(0, 200),
+      description: "Over SSH: agentduo copies the code there, starts each run, and brings its outputs back to score them here",
+    } : null;
     const authors = [...new Set(bs.map((x) => x.by))];
     const back = several
       ? { id: BACK, label: "Send them back", description: `${andList(authors)} propose${authors.length === 1 ? "s" : ""} them again; your words say what to change` }
       : { id: BACK, label: `Send it back to ${b.by}`, description: `${b.by} proposes the batch again; your words say what to change` };
     // Where the approved setup runs it is the answer to approve; the other place only when the setup uses it at all.
     const where = placeOf(u, b);
-    const places = where === "local" ? [local, ...(!u || u.elsewhere.kind !== "none" ? [elsewhere] : [])] : [elsewhere, ...(!u || runsHere(u) ? [local] : [])];
+    const places = where === "remote" && server ? [server, ...(runsHere(u!) ? [local] : [])]
+      : where === "local" ? [local, ...(!u || u.elsewhere.kind !== "none" ? [elsewhere] : []), ...(server ? [server] : [])]
+        : [elsewhere, ...(!u || runsHere(u) ? [local] : [])];
+    const whereText = where === "local" ? "on this machine" : where === "remote" && u?.remote ? `on ${u.remote.host}` : away;
     const tail = "\nYour own words alone go to the advisor, who answers them; this is asked again after.";
     if (several) {
       return {
         id: "decision", header: `${b.kind === "pilot" ? "Pilot" : "Full"} batches`, multiSelect: false,
         question: `Approve ${this.aboutText(bs)}, together (${runs.length} runs)? The approved run setup hands them over together, ${away}: agentduo writes ` +
           "RUNBOOK.md and run_all.sh with every command into the experiments folder, then asks once for all their outputs. Only these commands run:\n" +
-          bs.map((x) => `${x.id}, ${x.idea}'s ${x.kind} batch (by ${x.by}), each in ${posix(this.runsOf(x)[0]?.cwd ?? "")}:\n${batchLines(this.runsOf(x))}`).join("\n") + tail,
+          bs.map((x) => `${x.id}, ${x.idea}'s ${x.kind} batch (by ${x.by}), each in ${posix(this.runsOf(x)[0]?.cwd ?? "")}:\n${envLines(x, true)}${batchLines(this.runsOf(x))}`).join("\n") + tail,
         options: [...places, back, skip],
       };
     }
     return {
       id: "decision", header: `Batch ${b.id}`, multiSelect: false,
       question: `Approve ${b.id}, ${b.idea}'s ${b.kind} batch (${runs.length} run${runs.length === 1 ? "" : "s"}, by ${b.by})? The approved run setup runs ` +
-        `${b.idea}'s ${b.kind === "pilot" ? "pilot" : "full batch"} ${where === "local" ? "on this machine" : away}. Only these commands run, each in ` +
-        `${posix(runs[0]?.cwd ?? "")}:\n${batchLines(runs)}${tail}`,
+        `${b.idea}'s ${b.kind === "pilot" ? "pilot" : "full batch"} ${whereText}. Only these commands run, each in ` +
+        `${posix(runs[0]?.cwd ?? "")}:\n${envLines(b, where === "elsewhere")}${batchLines(runs)}${tail}`,
       options: [...places, back, skip],
     };
   }
@@ -632,11 +783,30 @@ export class Experiments {
       "# Each command runs in its experiment's code/ folder, as approved; what it prints goes into log.txt beside its outputs.",
       'here="$(cd "$(dirname "$0")" && pwd)"',
       "failed=0",
-      ...runs.map((r) => [
-        `echo "== ${r.id} ${r.idea} ${r.name}"`,
-        `mkdir -p "$here/${rel(r.dir)}/outputs"`,
-        `(cd "$here/${rel(r.cwd)}" && ${r.command}) > "$here/${rel(r.dir)}/log.txt" 2>&1 || { echo "${r.id} failed: see ${rel(r.dir)}/log.txt"; failed=1; }`,
-      ].join("\n")),
+      ...bs.flatMap((b) => {
+        const run = (r: ExpRun) => [
+          `echo "== ${r.id} ${r.idea} ${r.name}"`,
+          `mkdir -p "$here/${rel(r.dir)}/outputs"`,
+          `(cd "$here/${rel(r.cwd)}" && ${r.command}) > "$here/${rel(r.dir)}/log.txt" 2>&1 || { echo "${r.id} failed: see ${rel(r.dir)}/log.txt"; failed=1; }`,
+        ].join("\n");
+        if (!b.env) return this.runsOf(b).map(run);
+        // Its environment first, in its code/: the check; when it fails, the install, then the check again. Its runs only once that passed.
+        const e = this.exp(b.idea);
+        const log = rel(join(e.dir, "runs", `${b.id}-environment.log`));
+        const ready = `ready_${b.id}`;
+        return [
+          [
+            `echo "== ${b.id} ${b.idea}: its environment"`,
+            `mkdir -p "$here/${rel(join(e.dir, "runs"))}"`,
+            `if (cd "$here/${rel(join(e.dir, "code"))}" || exit 1`,
+            `  if { ${b.env.check}\n  }; then exit 0; fi`,
+            `  { ${b.env.install}\n  } || exit 2`,
+            `  { ${b.env.check}\n  } || exit 3`,
+            `) > "$here/${log}" 2>&1; then ${ready}=1; else ${ready}=0; echo "${b.id}'s environment is not ready (see ${log}): its runs are left out"; failed=1; fi`,
+          ].join("\n"),
+          ...this.runsOf(b).map((r) => `if [ "$${ready}" = 1 ]; then\n${run(r)}\nfi`),
+        ];
+      }),
       'exit "$failed"',
       "",
     ].join("\n");
@@ -646,11 +816,21 @@ export class Experiments {
       `${this.aboutText(bs)}, handed over ${when} UTC to run ${awayText(u)}${u?.elsewhere.how ? ` (${u.elsewhere.how})` : ""}.`,
       "",
       `1. Copy this folder, \`${posix(root)}\`, ${awayText(u)}: every experiment's code/ and runs/ are in it.`,
-      "2. There, in the copy: `bash run_all.sh`. It runs every command below in order, each in its experiment's code/ folder, and writes what it prints " +
-        "into log.txt beside the run's outputs.",
+      "2. There, in the copy: `bash run_all.sh`. It readies each batch's environment first (below), then runs every command below in order, each in " +
+        "its experiment's code/ folder, and writes what it prints into log.txt beside the run's outputs.",
       `3. Copy each run's folder back here (its outputs/ and log.txt), into the same place under \`${posix(root)}\`.`,
       "4. Answer Done in agentduo: it scores them here with each experiment's frozen evaluator.",
       "",
+      ...(bs.some((b) => b.env) ? [
+        "## Environments",
+        "",
+        "Before a batch's runs, run_all.sh readies its environment in its experiment's code/ folder: the check; when it fails, the install, then the " +
+          "check again. A batch whose check still fails is left out; its log says why.",
+        "",
+        ...bs.filter((b) => b.env).map((b) => `- ${b.id} · ${b.idea}: what its code needs is in ${b.env!.files.join(", ")}\n  check: \`${b.env!.check}\`\n` +
+          `  install: \`${b.env!.install}\`\n  log: ${rel(join(this.exp(b.idea).dir, "runs", `${b.id}-environment.log`))}`),
+        "",
+      ] : []),
       "## Runs",
       "",
       ...runs.map((r) => `- ${r.id} · ${r.idea} ${r.name}${r.subset ? " (subset)" : ""}${r.minutes ? `, about ${r.minutes} min` : ""}: ${r.purpose.replace(/\s*\n\s*/g, " ").trim()}\n` +
@@ -726,21 +906,22 @@ export class Experiments {
         for (const x of open) x.heldUntil = s.messages.length;
         return;
       }
-      if (picked === "local" || picked === "elsewhere") {
+      if (picked === "local" || picked === "elsewhere" || (picked === "remote" && approvedSetup(s)?.remote)) {
+        const at = picked === "local" ? "on this machine" : picked === "remote" ? `on ${approvedSetup(s)!.remote!.host}` : "elsewhere";
         for (const b of open) {
           b.decision = picked as RunPlace;
           b.decidedAt = nowIso();
           if (picked === "elsewhere") b.handover = open.map((x) => x.id).join(",");
           for (const r of this.runsOf(b)) {
             r.where = picked as RunPlace;
-            r.state = picked === "local" ? "queued" : "waiting";
+            r.state = picked === "elsewhere" ? "waiting" : "queued";
             if (picked === "elsewhere") mkdirSync(this.abs(join(r.dir, "outputs")), { recursive: true });
             this.runChanged(r);
           }
-          s.decisions.push({ kind: "batch", at: nowIso(), text: `${b.id} (${b.idea}, ${b.kind}): run ${picked === "local" ? "on this machine" : "elsewhere"}${words ? `: ${words}` : ""}` });
+          s.decisions.push({ kind: "batch", at: nowIso(), text: `${b.id} (${b.idea}, ${b.kind}): run ${at}${words ? `: ${words}` : ""}` });
         }
         if (picked === "elsewhere") this.writeRunbook(open);
-        if (words) this.h.userWords(`(about ${about}, run ${picked === "local" ? "on this machine" : "elsewhere"}) ${words}`);
+        if (words) this.h.userWords(`(about ${about}, run ${at}) ${words}`);
       } else if (picked === BACK) {
         for (const b of open) this.sendBack(b, words, "");
       } else {
@@ -809,7 +990,8 @@ export class Experiments {
     for (const b of s.batches) {
       if (b.kind === "eval" || b.decision === null || b.decision === SKIP) continue;
       const runs = this.runsOf(b);
-      const unrun = runs.every((r) => r.state === "queued" || (r.state === "waiting" && !this.broughtBack(r)));
+      // Its environment's steps do not count as a run of it, unless one is under way.
+      const unrun = runs.every((r) => r.state === "queued" || (r.state === "waiting" && !this.broughtBack(r))) && !this.envRunsOf(b).some((r) => r.state === "running");
       const changed = placeOf(before, b) !== placeOf(now, b) || (b.decision === "elsewhere" && handoverOf(before) !== handoverOf(now));
       if (!runs.length || !unrun || !changed) continue;
       b.decision = null;
@@ -824,6 +1006,9 @@ export class Experiments {
         r.where = null;
         this.runChanged(r);
       }
+      // Its environment is readied again where it is approved next.
+      this.skipRuns(this.envRunsOf(b));
+      if (b.env) b.env.runs = [];
       s.decisions.push({ kind: "batch", at: nowIso(), text: `${b.id} (${b.idea}, ${b.kind}): asked again under run setup v${now.version}` });
     }
   }
@@ -978,6 +1163,147 @@ export class Experiments {
     this.progress();
   }
 
+  // ------------------------------------------------------------------ the experiments stopped at the fix limit
+
+  /** The fix rounds an experiment may have: what you allowed when you let its fixes go on, else the run's limit. */
+  private fixLimit(e: Experiment): RoundLimit {
+    return e.fixAllowed ?? this.h.cfg.research.limits.max_fix_rounds;
+  }
+
+  /** Each review of this kind that asked for a fix, by its blocking findings, the latest last. */
+  private fixCounts(e: Experiment, kind: RunReview["kind"]): number[] {
+    const blocking = this.h.cfg.quality_gates.blocking_severities;
+    return e.reviews.filter((r) => r.kind === kind && r.verdict === "fix").map((r) => r.findings.filter((f) => blocking.includes(f.severity)).length);
+  }
+
+  /**
+   * A fix the critic asked for, counted: whether it is one round more than allowed, or (until agreed) the fixes stopped
+   * getting better, two reviews of this kind in a row leaving no fewer blocking findings (`research/rounds.ts`).
+   */
+  private fixesOver(e: Experiment, kind: RunReview["kind"]): boolean {
+    e.fixRounds++;
+    const limit = this.fixLimit(e);
+    return limit === UNTIL_AGREED ? stalled(this.fixCounts(e, kind)) : e.fixRounds > limit;
+  }
+
+  /**
+   * The experiment ends without a verdict: a pilot that needs a fix tests nothing yet, and a full batch whose audit still
+   * asks for one has a verdict nobody found sound. You are asked whether the fixes go on (`askFixes`).
+   */
+  private stopAtFixes(e: Experiment, kind: RunReview["kind"], unaudited: Verdict | null): void {
+    const stall = this.fixLimit(e) === UNTIL_AGREED ? ", and two reviews in a row left no fewer blocking findings" : "";
+    e.fixStopped = kind;
+    this.end(e, `the ${kind === "pilot" ? "pilot" : "full batch"} still needed a fix after ${e.fixRounds - 1} round(s)${stall}` +
+      `${unaudited ? ` (its unaudited verdict: ${unaudited.result})` : ""}`, null);
+  }
+
+  /** The experiments stopped at the fix limit that you were not asked about since. */
+  fixesToAsk(): Experiment[] {
+    return this.s.experiments.filter((e) => stoppedAtFixes(e) && e.fixAsked !== e.fixRounds);
+  }
+
+  /** Experiments stopped at the fix limit, whose dossier is in your folder: /research continue asks again about them, also once the paper is written. */
+  fixable(): boolean {
+    const s = this.s;
+    return s.stage >= 2 && s.experiments.some((e) => stoppedAtFixes(e)) && !!s.written && existsSync(this.abs(s.written.dir));
+  }
+
+  /**
+   * /research continue: phase 2 again, the experiments stopped at the fix limit asked about again; its end and the gate to
+   * the paper come after them (a paper already written is set aside when the next one starts).
+   */
+  reopenFixes(): void {
+    const s = this.s;
+    for (const e of s.experiments) if (stoppedAtFixes(e)) delete e.fixAsked;
+    if (s.gates.some((g) => g.from === 2 && g.go)) s.reopenedAfter = s.gates.length;
+    s.stage = 2;
+    s.answered = s.answered.filter((n) => n !== 2 && n !== 3);
+    s.told = s.told.filter((x) => x !== "phase 2" && x !== "phase 3");
+    this.progress();
+  }
+
+  /**
+   * Where an experiment stopped at the fix limit, in words: its batch, its rounds, how the blocking findings went review
+   * by review, then those still open (each by its id and first sentence: a critic's findings run long, and a question is short).
+   */
+  private fixState(e: Experiment): string {
+    const kind = stoppedAtFixes(e)!;
+    const review = [...e.reviews].reverse().find((r) => r.verdict === "fix");
+    const blocking = this.h.cfg.quality_gates.blocking_severities;
+    const open = (review?.findings ?? []).filter((f) => blocking.includes(f.severity));
+    const limit = this.fixLimit(e);
+    const first = (text: string) => {
+      const line = text.trim().split(/(?<=\.)\s/)[0]!;
+      return line.length > 100 ? `${line.slice(0, 99)}…` : line;
+    };
+    return `${e.idea}'s ${kind === "pilot" ? "pilot" : "full batch"}${review ? ` (${review.batch})` : ""} after ${e.fixRounds - 1} fix round(s) ` +
+      `(${limit === UNTIL_AGREED ? "until the critic agrees" : `at most ${limit}`}); blocking findings by review: ${this.fixCounts(e, review?.kind ?? kind).join(", ")}; ` +
+      `${open.length} open: ${open.map((f) => `${f.id} (${first(f.issue)})`).join(", ")}`;
+  }
+
+  /**
+   * Asks whether the engineers of the experiments stopped at the fix limit go on fixing them: one more round, rounds until
+   * the critic agrees (`research/rounds.ts` ends them once they stop getting better), or left without a verdict; with
+   * several, which of them. The experiments asked about are the request's subject.
+   */
+  private askFixes(): void {
+    const s = this.s;
+    const due = this.fixesToAsk().slice(0, MAX_OPTIONS);
+    const title = (id: string) => s.ideas.find((i) => i.id === id)?.title ?? "";
+    const one = due.length === 1 ? due[0]! : null;
+    const names = due.map((e) => e.idea);
+    const named = names.length === 1 ? names[0]! : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
+    const rounds: ClarificationQuestion = {
+      id: "rounds", header: "Fixes", multiSelect: false,
+      question: (one ? `The critic still asks for a fix of ${this.fixState(one)}.`.slice(0, 700) : `The critic still asks for fixes of ${named} at their fix limit.`) +
+        ` Go on fixing ${one ? "it" : "them"}? Each round, the engineer answers the findings and a new batch runs; the contract and the evaluator stay ` +
+        "frozen, so a fix makes the code follow the contract and never changes what counts as a result.",
+      options: [
+        { id: ONE_MORE, label: "One more round", description: "Its engineer fixes it once more; sent back again, you are asked again" },
+        { id: UNTIL, label: "Until agreed", description: "Rounds go on until the critic passes it, or stop once two reviews in a row leave no fewer blocking findings" },
+        { id: LEAVE, label: "Leave without a verdict", description: "The experiment ends without a verdict, and no paper reports it; /research continue asks again" },
+      ],
+    };
+    const which: ClarificationQuestion | null = one ? null : {
+      id: "which", header: "Which experiments", multiSelect: true, question: "Which of them should their engineers go on fixing?",
+      options: due.map((e) => ({ id: e.idea, label: `${e.idea} · ${title(e.idea)}`.slice(0, 200), description: this.fixState(e).slice(0, 1000) })),
+    };
+    this.h.ask("fixes", which ? [rounds, which] : rounds, names.join(","));
+  }
+
+  /** Your answer about the experiments stopped at the fix limit: the chosen ones go back to their engineers with the rounds you allowed, the rest stay without a verdict. */
+  fixesDecided(answers: ClarificationAnswer[], subject: string | undefined): void {
+    const s = this.s;
+    const asked = (subject ?? "").split(",").map((id) => s.experiments.find((e) => e.idea === id && stoppedAtFixes(e))).filter((e): e is Experiment => !!e);
+    const rounds = answers.find((a) => a.questionId === "rounds");
+    const which = answers.find((a) => a.questionId === "which");
+    const words = rounds?.otherText?.trim() || null;
+    const ids = rounds?.optionIds ?? [];
+    // Your own words alone ask for one more round, with them.
+    const mode = ids.includes(UNTIL) ? "until" : ids.includes(ONE_MORE) || (words && !ids.includes(LEAVE)) ? "one" : "leave";
+    const picked = mode === "leave" ? [] : which ? asked.filter((e) => which.optionIds.includes(e.idea)) : asked;
+    for (const e of asked) e.fixAsked = e.fixRounds;
+    for (const e of picked) {
+      const kind = stoppedAtFixes(e)!;
+      // Back to the step the review sent it from; an older run's "inconclusive" on the pilot was no verdict.
+      e.step = kind === "pilot" ? "code" : "full";
+      e.batch = null;
+      e.verdict = null;
+      e.ended = null;
+      delete e.fixStopped;
+      e.fixAllowed = mode === "until" ? UNTIL_AGREED : e.fixRounds;
+      e.fixNote = words;
+    }
+    const goes = picked.map((e) => e.idea).join(", ");
+    const left = asked.filter((e) => !picked.includes(e)).map((e) => e.idea);
+    const text = [
+      picked.length ? (mode === "until" ? `let the fixes of ${goes} go on until the critic agrees` : `let ${goes} have one more fix round`) : "",
+      left.length ? `left ${left.join(", ")} without a verdict` : "",
+    ].filter(Boolean).join("; ");
+    s.decisions.push({ kind: "fixes", at: nowIso(), text: `${text}${words ? `: ${words}` : ""}` });
+    this.progress();
+  }
+
   /** The step after a batch whose runs all ended and were scored; true when it took one. */
   private settle(e: Experiment): boolean {
     const b = this.s.batches.find((x) => x.id === e.batch);
@@ -1010,21 +1336,29 @@ export class Experiments {
   }
 
   /** The last lines of a run's stderr, for whoever must fix it. */
-  private tail(r: ExpRun): string {
-    try {
-      const text = readFileSync(this.abs(join(r.dir, "stderr.log")), "utf8").trim();
-      return text ? `\n  stderr: ${text.split("\n").slice(-5).join("\n  ")}` : "";
-    } catch {
-      return "";
-    }
+  private tail(r: ExpRun, lines = 5): string {
+    const read = (name: string) => {
+      try {
+        return readFileSync(this.abs(join(r.dir, name)), "utf8").trim();
+      } catch {
+        return "";
+      }
+    };
+    // What it printed when it wrote nothing to stderr (a check that says what it misses on stdout).
+    const [name, text] = read("stderr.log") ? ["stderr", read("stderr.log")] : ["stdout", read("stdout.log")];
+    return text ? `\n  ${name}: ${text.split("\n").slice(-lines).join("\n  ")}` : "";
   }
 
   // ------------------------------------------------------------------ jobs
 
   jobs(busy: ReadonlySet<string>, running: ReadonlySet<string>): ResearchJob[] {
     const s = this.s;
-    if (s.stage !== 2 || s.approvedRunSetup === null) return [];
     const jobs: ResearchJob[] = [];
+    // The autopilot's server, checked once you said your key logs in there: before any run setup, so you learn now, not at
+    // the first batch, that it cannot be reached.
+    const ap = s.autopilot;
+    if (awaitsServer(s) && !ap!.held && ap!.keyReady && !running.has(researchJobKey({ kind: "server" }))) jobs.push({ kind: "server" });
+    if (s.stage !== 2 || s.approvedRunSetup === null) return jobs;
     const runningOn = (kind: string, unit: string) => [...running].some((k) => k.startsWith(`${kind}:`) && k.endsWith(`:${unit}`));
     const cliOf = (name: string) => this.h.members.find((m) => m.name === name)?.backend ?? "claude";
     const taken = new Set(busy);
@@ -1049,10 +1383,11 @@ export class Experiments {
       }
     }
     if (s.runs.some((r) => r.state === "running" && r.where === "local") && !running.has(researchJobKey({ kind: "watch" }))) jobs.push({ kind: "watch" });
+    if (this.remoteDue() && !running.has(researchJobKey({ kind: "remote" }))) jobs.push({ kind: "remote" });
     const scoring = [...running].filter((k) => k.startsWith("score:")).length;
     for (const r of s.runs) {
       if (scoring + jobs.filter((j) => j.kind === "score").length >= this.h.cfg.research.limits.max_parallel_runs) break;
-      if (r.kind === "eval" || r.state !== "done" || r.metrics || r.scoreError || running.has(researchJobKey({ kind: "score", unit: r.id }))) continue;
+      if (r.kind === "eval" || r.kind === "env" || r.state !== "done" || r.metrics || r.scoreError || running.has(researchJobKey({ kind: "score", unit: r.id }))) continue;
       jobs.push({ kind: "score", unit: r.id });
     }
     return jobs;
@@ -1066,8 +1401,209 @@ export class Experiments {
       case "run_review": return this.reviewTurn(job.member, job.unit);
       case "watch": return this.watch();
       case "score": return this.scoreRun(job.unit);
+      case "server": return this.checkServer();
+      case "remote": return this.remote();
       default: return Promise.resolve();
     }
+  }
+
+  // ------------------------------------------------------------------ runs on the autopilot's server (remote.ts)
+
+  /** Runs on the server to look at, or queued ones that may start there (the hours not reached). */
+  private remoteDue(): boolean {
+    // Nothing goes to the autopilot's server before agentduo has logged in there.
+    if (awaitsServer(this.s)) return false;
+    const runs = this.s.runs.filter((r) => r.where === "remote");
+    const env = this.envRunning("remote");
+    return runs.some((r) => r.state === "running") || (runs.some((r) => r.state === "queued" && this.startable(r, env)) && !this.computeStop());
+  }
+
+  private serverOf(): RemoteHost | null {
+    return approvedSetup(this.s)?.remote ?? this.s.autopilot?.remote ?? null;
+  }
+
+  /** A run's folder on the server. */
+  private remoteDir(host: RemoteHost, r: ExpRun): string {
+    return `${remoteRoot(host, this.s.id)}/${posix(relative(this.abs(this.experimentsDir()), this.abs(r.dir)))}`;
+  }
+
+  /** The server you said your key logs in to: ready (the autopilot goes on), or the guide and the question again. */
+  private async checkServer(): Promise<void> {
+    const ap = this.s.autopilot;
+    if (!ap?.remote) return;
+    const host = ap.remote;
+    const problem = await checkServer(host, this.h.env, this.h.signal);
+    // Aborted, or the server changed (or the autopilot went off) while it was checked: nothing of this check counts.
+    if (this.h.signal.aborted || this.s.autopilot !== ap || ap.remote !== host || !ap.on) return;
+    if (problem) {
+      this.h.keyRefuted(problem);
+      return;
+    }
+    Object.assign(ap, { checked: nowIso(), serverProblem: null });
+    this.h.autopilotLine(`${host.host} is ready: agentduo logged in with your SSH key and found ${serverTools(transferOf(this.h.env)).join(" and ")} there. ` +
+      "You are asked nothing more until the paper is written; /research autopilot off hands the decisions back to you.");
+    this.h.save();
+  }
+
+  /** The server did not answer: told once; out of reach for 30 minutes, the run stops (its runs there go on, and are looked at again). */
+  private offline(host: RemoteHost, reason: string): void {
+    const now = Date.now();
+    if (this.unreachableSince === null) {
+      this.unreachableSince = now;
+      this.h.autopilotLine(`${host.host} could not be reached (${reason}); agentduo tries again every minute, for 30 minutes.`);
+    } else if (now - this.unreachableSince >= UNREACHABLE_MS) {
+      this.unreachableSince = null;
+      this.h.halt(`${host.host} could not be reached for 30 minutes (${reason})`);
+    }
+  }
+
+  private online(host: RemoteHost): void {
+    if (this.unreachableSince === null) return;
+    this.unreachableSince = null;
+    this.h.autopilotLine(`${host.host} answers again.`);
+  }
+
+  /**
+   * The server's runs: queued ones started (the experiments folder copied there first), running ones looked at, ended
+   * ones brought back. Waits between looks until something changed, or the run stops.
+   */
+  private async remote(): Promise<void> {
+    const s = this.s;
+    const host = this.serverOf();
+    if (!host) {
+      for (const r of s.runs.filter((x) => x.where === "remote" && (x.state === "queued" || x.state === "running"))) {
+        Object.assign(r, { state: "failed", error: "the run setup names no server", endedAt: nowIso(), pid: null });
+        this.runChanged(r);
+      }
+      this.h.save();
+      this.progress();
+      return;
+    }
+    const signal = this.h.signal;
+    for (;;) {
+      if (signal.aborted) return;
+      const started = await this.startRemote(host);
+      const ended = await this.pollRemote(host);
+      if (started || ended || signal.aborted || !this.remoteDue()) return;
+      await new Promise<void>((resolve) => {
+        const t = setTimeout(done, this.h.remotePollMs);
+        function done() {
+          clearTimeout(t);
+          signal.removeEventListener("abort", done);
+          resolve();
+        }
+        signal.addEventListener("abort", done);
+      });
+    }
+  }
+
+  private async startRemote(host: RemoteHost): Promise<boolean> {
+    const s = this.s;
+    const signal = this.h.signal;
+    const max = s.autopilot?.parallel ?? this.h.cfg.research.limits.max_parallel_runs;
+    const room = max - s.runs.filter((r) => r.where === "remote" && r.state === "running").length;
+    // A batch's runs once its environment is ready there; one environment step at a time.
+    const queued: ExpRun[] = [];
+    let env = this.envRunning("remote");
+    for (const r of s.runs) {
+      if (queued.length >= room) break;
+      if (r.where !== "remote" || r.state !== "queued" || !this.startable(r, env)) continue;
+      if (r.kind === "env") env = true;
+      queued.push(r);
+    }
+    if (!queued.length || this.computeStop()) return false;
+    const fail = (why: string) => {
+      for (const r of queued) {
+        Object.assign(r, { state: "failed", error: why, endedAt: nowIso() });
+        this.runChanged(r);
+      }
+      this.h.save();
+      this.progress();
+      return true;
+    };
+    const copied = await push(host, this.abs(this.experimentsDir()), remoteRoot(host, s.id), this.h.env, signal);
+    if (signal.aborted) return false;
+    if (unreachable(copied)) {
+      this.offline(host, reasonOf(copied));
+      return false;
+    }
+    if (copied.code !== 0) return fail(`could not copy the experiments folder to ${host.host}: ${reasonOf(copied)}`);
+    this.online(host);
+    const minutes = approvedSetup(s)?.max_run_minutes ?? null;
+    const specs = queued.map((r) => ({
+      dir: this.remoteDir(host, r), cwd: posix(relative(this.abs(r.dir), this.abs(r.cwd))) || ".", command: r.command, timeoutSec: minutes ? minutes * 60 : 0,
+      label: `run ${r.id} (${r.idea} ${r.name}) of research run ${s.id}`,
+    }));
+    let res: Awaited<ReturnType<typeof launch>>;
+    try {
+      res = await launch(host, specs, this.h.env, signal);
+    } catch (e) {
+      return fail(`could not start on ${host.host}: ${(e as Error).message}`);
+    }
+    if (signal.aborted) return false;
+    if (!(res instanceof Map)) {
+      this.offline(host, res.unreachable);
+      return false;
+    }
+    queued.forEach((r, i) => {
+      const x = res.get(specs[i]!.dir);
+      if (x && "pid" in x) Object.assign(r, { pid: x.pid, state: "running", startedAt: nowIso() });
+      else Object.assign(r, { state: "failed", error: `could not start on ${host.host}: ${x?.error ?? "no answer"}`, endedAt: nowIso() });
+      this.runChanged(r);
+    });
+    this.h.save();
+    this.progress();
+    return true;
+  }
+
+  private async pollRemote(host: RemoteHost): Promise<boolean> {
+    const s = this.s;
+    const signal = this.h.signal;
+    const running = s.runs.filter((r) => r.where === "remote" && r.state === "running");
+    if (!running.length) return false;
+    const dirs = running.map((r) => this.remoteDir(host, r));
+    const res = await pollServer(host, dirs, this.h.env, signal);
+    if (signal.aborted) return false;
+    if (!(res instanceof Map)) {
+      this.offline(host, res.unreachable);
+      return false;
+    }
+    this.online(host);
+    const minutes = approvedSetup(s)?.max_run_minutes ?? null;
+    let changed = false;
+    for (const [i, r] of running.entries()) {
+      const st = res.get(dirs[i]!) ?? "lost";
+      if (st === "running") continue;
+      // Its folder comes back first (its outputs and logs), then it ends here.
+      const back = await fetchRun(host, dirs[i]!, this.abs(r.dir), this.h.env, signal);
+      if (signal.aborted) break;
+      if (unreachable(back)) {
+        this.offline(host, reasonOf(back));
+        break;
+      }
+      if (st === "lost") Object.assign(r, { state: "lost", error: `its wrapper on ${host.host} ended without an exit record (the server restarted, or it was killed)`, endedAt: nowIso() });
+      else {
+        const ex = st.ended;
+        r.state = ex.timedOut ? "timed_out" : ex.code === 0 && !ex.error ? "done" : "failed";
+        r.exit = ex.code;
+        r.error = ex.timedOut ? `stopped after ${minutes ?? "its"} min` : ex.error ?? null;
+        r.endedAt = ex.endedAt;
+      }
+      if (back.code !== 0) {
+        r.state = r.state === "done" ? "failed" : r.state;
+        r.error = [r.error, `its folder could not be brought back from ${host.host}: ${reasonOf(back)}`].filter(Boolean).join("; ");
+      }
+      r.pid = null;
+      r.outputsDigest = treeDigest(join(this.abs(r.dir), "outputs"));
+      this.s.compute.sec += Math.max(0, (Date.parse(r.endedAt!) - Date.parse(r.startedAt ?? r.endedAt!)) / 1000);
+      this.runChanged(r);
+      changed = true;
+    }
+    if (changed) {
+      this.h.save();
+      this.progress();
+    }
+    return changed;
   }
 
   /** Waits until a run on this machine ended (its exit record, or its wrapper gone), or the run stops. */
@@ -1130,15 +1666,30 @@ export class Experiments {
     const plan = s.plans.find((p) => p.idea === idea)!;
     const n = e.contracts.length;
     const check = e.checks.at(-1);
-    const owed = check && check.version === n && check.verdict === "revise" ? check.issues.map((x) => x.id) : [];
+    // A revision answers the check's issues, your words (user) and a failed evaluator check (evaluator_check), and changes nothing else.
+    const owed = [
+      ...(check && check.version === n && check.verdict === "revise" ? check.issues.map((x) => x.id) : []),
+      ...(n && e.contractNote ? [USER_REQUEST] : []), ...(n && e.evalFailure ? [EVALUATOR_CHECK] : []),
+    ];
     const dir = this.abs(e.dir);
+    const previous = e.contracts.at(-1) ?? null;
+    const evalBefore = fileDigests(join(dir, "eval"));
+    const evalTexts = previous ? textFiles(join(dir, "eval")) : {};
+    const evalChanged = () => filesChanged(evalBefore, fileDigests(join(dir, "eval")));
     const out = await this.h.call<ContractOut>(pi, "contract", "research_contract", (session) => contractPrompt({
       ...this.h.parts(pi), ...session, brief: approvedBrief(s)!, plan, exp: e, dossier: this.dossier(), setup: approvedSetup(s), maxRounds: this.contractLimit(e),
     }), {
       unit: idea, purpose: "contract", cwd: dir, title: `Write ${idea}'s contract and evaluator, version ${n + 1}`,
-      check: (d) => [...contractProblems(d.contract), ...this.evalFolderProblems(dir, d.contract), ...answersProblems(d.answers, owed, "issue")],
+      check: (d) => [
+        ...contractProblems(d.contract), ...this.evalFolderProblems(dir, d.contract), ...answersProblems(d.answers, owed, "issue"),
+        ...contractRevisionProblems(previous, n, d, owed, previous ? evalChanged() : []),
+      ],
     });
     if (e.step !== "contract" || e.contracts.length !== n) return;
+    if (previous) {
+      (e.evalChanges ??= [])[n] = evalChanged();
+      (e.evalDiffs ??= [])[n] = filesDiff(evalTexts, textFiles(join(dir, "eval")), "eval/");
+    }
     e.contracts.push(structuredClone(out.contract));
     (e.answers ??= [])[n] = out.answers;
     e.evalFailure = null;
@@ -1163,11 +1714,12 @@ export class Experiments {
     const blocking = this.h.cfg.quality_gates.blocking_severities;
     const version = e.contracts.length;
     const dir = this.abs(e.dir);
+    const review = contractReview(e, blocking);
     const out = await this.h.call<ContractCheckOut>(m, "contract_check", "research_contract_check", (session) => contractCheckPrompt({
       ...this.h.parts(m), ...session, brief: approvedBrief(s)!, plan, exp: e, dossier: this.dossier(), evalFiles: filesUnder(join(dir, "eval")), blocking,
-    }), { unit: idea, purpose: "contract_check", cwd: dir, title: `Check ${idea}'s contract, version ${version}`, check: (d) => contractCheckProblems(d, blocking) });
+    }), { unit: idea, purpose: "contract_check", cwd: dir, title: `Check ${idea}'s contract, version ${version}`, check: (d) => contractCheckProblems(d, blocking, review) });
     if (e.step !== "check" || e.contracts.length !== version) return;
-    e.checks.push({ version, by: m.name, sameCli: m.backend === this.pi.backend, verdict: out.verdict, issues: out.issues.map((x) => ({ id: x.key, severity: x.severity, kind: x.kind, issue: x.issue.trim() })) });
+    e.checks.push({ version, by: m.name, sameCli: m.backend === this.pi.backend, verdict: out.verdict, issues: out.issues.map((x) => keptIssue(x, review)) });
     if (out.verdict === "pass") e.step = "eval";
     else this.contractRound(e, "the critic's check asked for a revision");
     this.h.save();
@@ -1186,7 +1738,8 @@ export class Experiments {
     const review = last && last.verdict === "fix" ? last : null;
     const owed = review && !review.answered ? review.findings.map((f) => f.id) : [];
     const dir = this.abs(e.dir);
-    const asked = e.asked ? `\n\n## You asked for changes to the last batch\n${e.asked}` : "";
+    const asked = (e.asked ? `\n\n## You asked for changes to the last batch\n${e.asked}` : "") +
+      (e.fixNote ? `\n\n## What the user said, letting the fixes go on\n${e.fixNote}` : "");
     const out = await this.h.call<EngineerOut>(m, "code", "research_engineer", (session) => engineerPrompt({
       ...this.h.parts(m), ...session, brief: approvedBrief(s)!, plan, exp: e, dossier: this.dossier(), setup: approvedSetup(s), kind, review: owed.length ? review : null,
       earlier: s.runs.filter((r) => r.idea === idea && r.kind !== "eval"),
@@ -1194,6 +1747,7 @@ export class Experiments {
       unit: idea, purpose: "code", cwd: dir, title: `${kind === "pilot" ? "Write the code and the pilot batch" : "Propose the full batch"} of ${idea}`,
       check: (d) => [
         ...(existsSync(join(dir, "code")) ? [] : ["write the code into code/ of your folder first: there is no code/ folder"]),
+        ...environmentProblems(d.environment, (p) => existsSync(join(dir, ...p.trim().split(/[\\/]/)))),
         ...batchProblems(d.batch.runs, c, kind), ...answersProblems(d.answers, owed, "finding"),
       ],
     });
@@ -1201,7 +1755,11 @@ export class Experiments {
     if (review && owed.length) review.answered = out.answers;
     e.notes = out.note;
     e.asked = null;
+    e.fixNote = null;
+    e.envFailure = null;
     const b = this.newBatch(e, kind, m.name);
+    const env = out.environment;
+    if (env) b.env = { files: env.files.map((f) => f.trim().replace(/\\/g, "/")).filter(Boolean), check: env.check.trim(), install: env.install.trim(), runs: [] };
     const cwd = join(e.dir, "code");
     for (const run of out.batch.runs) {
       const id = this.nextRunId();
@@ -1228,7 +1786,7 @@ export class Experiments {
     const dir = this.abs(e.dir);
     const out = await this.h.call<RunReviewOut>(m, "run_review", "research_run_review", (session) => runReviewPrompt({
       ...this.h.parts(m), ...session, brief: approvedBrief(s)!, plan, exp: e, dossier: this.dossier(), kind, batch: b, runs: this.runsOf(b), verdict: kind === "audit" ? e.verdict : null,
-      blocking, approved: `${b.decision === "local" ? "run on this machine" : "run elsewhere"}${b.decidedAt ? ` on ${b.decidedAt.slice(0, 16).replace("T", " ")} UTC` : ""}`,
+      blocking, approved: `${b.decision === "local" ? "run on this machine" : b.decision === "remote" ? `run on ${approvedSetup(s)?.remote?.host ?? "the server"}` : "run elsewhere"}${b.decidedAt ? ` on ${b.decidedAt.slice(0, 16).replace("T", " ")} UTC` : ""}`,
     }), {
       unit: idea, purpose: "review", cwd: dir, title: `${kind === "pilot" ? "Review the pilot" : "Audit the full batch"} ${b.id} of ${idea}`,
       check: (d) => runReviewProblems(d, blocking, (p) => existsSync(join(dir, p))),
@@ -1239,7 +1797,6 @@ export class Experiments {
       kind, batch: b.id, by: m.name, sameCli: m.backend === engineer.backend, verdict: out.verdict, note: out.note, at: nowIso(),
       findings: out.findings.map((f) => ({ id: f.key, severity: f.severity, issue: f.issue.trim(), evidence: f.evidence.trim() })),
     });
-    const max = this.h.cfg.research.limits.max_fix_rounds;
     const first = out.findings[0];
     const why = first ? `: ${first.key} ${first.issue.trim()}` : "";
     if (kind === "pilot") {
@@ -1248,8 +1805,8 @@ export class Experiments {
         e.batch = null;
       } else if (out.verdict === "bad") {
         this.end(e, `the pilot review found it cannot test the plan${why}`, this.pilotVerdict(e));
-      } else if (++e.fixRounds > max) {
-        this.end(e, `the pilot still needed a fix after ${max} round(s)`, { result: "inconclusive", reasons: [`the pilot review asked for a fix ${e.fixRounds} times (at most ${max})`], pilot: true, batch: b.id, at: nowIso() });
+      } else if (this.fixesOver(e, "pilot")) {
+        this.stopAtFixes(e, "pilot", null);
       } else {
         e.step = "code";
         e.batch = null;
@@ -1261,8 +1818,8 @@ export class Experiments {
         e.batch = null;
       } else if (out.verdict === "bad") {
         this.end(e, `the audit found the process unsound${why}`, { ...v, result: "inconclusive", reasons: [`the audit by ${m.name} found the process unsound${why}`, ...v.reasons] });
-      } else if (++e.fixRounds > max) {
-        this.end(e, `the full batch still needed a fix after ${max} round(s)`, { ...v, result: "inconclusive", reasons: [`the audit asked for a fix ${e.fixRounds} times (at most ${max})`, ...v.reasons] });
+      } else if (this.fixesOver(e, "audit")) {
+        this.stopAtFixes(e, "audit", v);
       } else {
         e.step = "full";
         e.batch = null;
@@ -1273,10 +1830,12 @@ export class Experiments {
     this.progress();
   }
 
-  /** /research abort: every run on this machine is stopped. */
+  /** /research abort: every run on this machine (and on the autopilot's server) is stopped. */
   abort(): void {
+    const host = this.serverOf();
+    if (host) stopRemote(host, this.s.runs.filter((r) => r.where === "remote" && r.state === "running").map((r) => this.remoteDir(host, r)), this.h.env);
     for (const r of this.s.runs) {
-      if (r.state === "running" && r.pid) killRun(r.pid);
+      if (r.state === "running" && r.pid && r.where === "local") killRun(r.pid);
       if (!ENDED.has(r.state)) {
         r.state = r.state === "running" ? "failed" : "skipped";
         r.error = "the research run was aborted";
@@ -1288,10 +1847,20 @@ export class Experiments {
   }
 }
 
-/** Stops every run of a saved research run still running on this machine (its process is gone: a paused run's abort). */
-export function killRuns(s: ResearchState): void {
+/**
+ * Stops every run of a saved research run still running on this machine, or on the autopilot's server (its process is
+ * gone: a paused run's abort). `workspace` places the server's folders.
+ */
+export function killRuns(s: ResearchState, workspace: string): void {
+  const host = approvedSetup(s)?.remote ?? s.autopilot?.remote ?? null;
+  if (host && s.written) {
+    const root = join(workspace, s.written.dir, "experiments");
+    const dirs = s.runs.filter((r) => r.where === "remote" && r.state === "running")
+      .map((r) => `${remoteRoot(host, s.id)}/${posix(relative(root, isAbsolute(r.dir) ? r.dir : join(workspace, r.dir)))}`);
+    stopRemote(host, dirs, process.env);
+  }
   for (const r of s.runs) {
-    if (r.state === "running" && r.pid) killRun(r.pid);
+    if (r.state === "running" && r.pid && r.where === "local") killRun(r.pid);
     if (!ENDED.has(r.state)) {
       r.state = r.state === "running" ? "failed" : "skipped";
       r.error = "the research run was aborted";

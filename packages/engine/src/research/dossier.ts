@@ -78,8 +78,10 @@ const claimsIn = (s: ResearchState, where: string): string[] => inForce(s.claims
 
 function outcome(s: ResearchState): string {
   if (s.outcome === "planned") {
-    const ids = s.plans.map((p) => p.idea);
-    return `a plan for ${ids.length} idea${ids.length === 1 ? "" : "s"} (${ids.join(", ")})`;
+    const ids = s.plans.filter((p) => p.status !== "dropped").map((p) => p.idea);
+    const dropped = s.plans.filter((p) => p.status === "dropped").map((p) => p.idea);
+    return `a plan for ${ids.length} idea${ids.length === 1 ? "" : "s"}${ids.length ? ` (${ids.join(", ")})` : ""}` +
+      `${dropped.length ? `; ${dropped.length} dropped at your request (${dropped.join(", ")})` : ""}`;
   }
   if (s.outcome === "no_idea") return s.chosen?.length === 0 && s.ideas.some((i) => live(i)) ? "no idea to plan: you chose none" : "no idea to plan: none was new enough";
   return "not finished";
@@ -110,7 +112,7 @@ function readme(s: ResearchState, t: CheckTable): string {
     ...s.members.map((m) => `| ${cell(m.name)} | ${m.role} | ${m.cli} | ${cell(m.model)} |`), "",
     same.length ? same.map((x) => `- ${x} was judged on its author's CLI`).join("\n") : "- Every item was judged on another CLI than its author's.", "",
     "Your decisions:", "",
-    bullets(s.decisions.map((d) => `${d.at.slice(0, 10)} — ${d.text}`)), "",
+    bullets(s.decisions.map((d) => `${d.at.slice(0, 10)} — ${d.text}${d.by === "autopilot" ? " (by the autopilot)" : ""}`)), "",
     "## Files", "",
     "- [brief.md](brief.md), [survey.md](survey.md), [gaps.md](gaps.md), [ideas.md](ideas.md)",
     ...s.plans.map((p) => `- [plans/${p.idea}.md](plans/${p.idea}.md)`),
@@ -190,12 +192,13 @@ function ideas(s: ResearchState, shortlist: number): string {
 
 function planFile(s: ResearchState, p: IdeaPlan): string {
   const i = s.ideas.find((x) => x.id === p.idea);
-  if (!p.versions.length) return `# Plan for ${p.idea}${i ? ` · ${i.title}` : ""}\n\n**Status:** not written yet\n`;
+  if (!p.versions.length) return `# Plan for ${p.idea}${i ? ` · ${i.title}` : ""}\n\n**Status:** ${p.status === "dropped" ? "dropped at your request before its first version" : "not written yet"}\n`;
   const version = p.frozen?.version ?? p.versions.length;
   const body = p.versions[version - 1] ?? p.versions.at(-1)!;
   const last = p.critiques.at(-1);
   const status = p.status === "frozen" ? `frozen (version ${p.frozen!.version}, digest ${p.frozen!.digest})`
-    : p.status === "contested" ? `contested: ${last?.issues.length ?? 0} open issue(s)` : "drafting";
+    : p.status === "contested" ? `contested: ${last?.issues.length ?? 0} open issue(s)`
+    : p.status === "dropped" ? `dropped at your request after version ${p.dropped?.version ?? p.versions.length} (its last version below, as it was)` : "drafting";
   const parts = [
     `# Plan for ${p.idea}${i ? ` · ${i.title}` : ""}`, "", `**Status:** ${status}`, "",
     `**Hypothesis:** ${body.hypothesis}`, "", "**Predictions:**", bullets(body.predictions), "",

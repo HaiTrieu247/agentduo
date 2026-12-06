@@ -216,6 +216,13 @@ describe("settings", () => {
       expect(checkSettingValue(settingKey(`research.limits.${name}`)!, 4)).toBeNull();
       expect(checkSettingValue(settingKey(`research.limits.${name}`)!, 0)).toBe(`research.limits.${name} must be a positive integer or until_agreed`);
     }
+    // Fix rounds: a count (none included) or until_agreed.
+    const fixes = settingKey("research.limits.max_fix_rounds")!;
+    expect(fixes.kind).toBe("fixes");
+    expect([checkSettingValue(fixes, "until_agreed"), checkSettingValue(fixes, 0), checkSettingValue(fixes, 3)]).toEqual([null, null, null]);
+    expect(checkSettingValue(fixes, -1)).toBe("research.limits.max_fix_rounds must be an integer >= 0 or until_agreed");
+    settings.value("research.limits.max_fix_rounds", "until_agreed").apply(cfg);
+    expect(cfg.research.limits.max_fix_rounds).toBe("until_agreed");
     expect(() => settings.value("research.limits.max_idea_rounds", "until_agreed"), "max_idea_rounds").toThrow(ConfigError);
     settings.value("research.limits.max_plan_rounds", "until_agreed").apply(cfg);
     expect(cfg.research.limits.max_plan_rounds).toBe("until_agreed");

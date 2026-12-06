@@ -109,9 +109,19 @@ copies the app's PNG to `dist/main` for the window on Windows and Linux and the 
   while it shows, and on Recheck. The sidebar's Account & Usage box shares these numbers: it looks them up when the app
   starts and when you switch project (unless a minute old), every 5 minutes while the window shows, after each turn an
   agent finishes, and on its refresh button; folded, it looks nothing up.
+  Each card also says how the CLI was installed and the latest version on npm (only the package's name is sent, kept
+  10 minutes). **Update** (*Install* when the CLI is missing) runs the command for that install, shown in full before
+  it runs: `claude update` for Claude Code's own installer, `npm install --global --prefix <that prefix> <package>@latest`
+  with the npm beside the CLI (nvm's included) for an npm install, `brew upgrade [--cask] <name>` for Homebrew, and
+  `npm install --global <package>@latest` for a missing CLI when npm is found. It runs without a shell, for at most
+  10 minutes; the card shows how it ended and its output, then checks both CLIs again and runs that CLI's Doctor. Calls
+  already running keep the version they started with; the next call uses the new one. Another install (an editor's
+  extension, winget, a binary of your own) gets no button: *How to update* opens the CLI's install page. **Doctor**
+  checks one CLI as `duo doctor` does (found, version, the flags agentduo passes it), with no project and no model call.
 - **Configuration**: a tab per agent, *Workflow roles* and *Rounds & limits*. A change saves at once, into the scope chosen
-  at the top (all projects, this project, until the app closes). The model is picked from a list (Codex's comes from its
-  own catalog once a chat has read it; *Other model…* takes any name). A CLI's options are added from a menu, each with a
+  at the top (all projects, this project, until the app closes). The model is picked from a list (Claude's by version,
+  Fable 5.2 to Haiku 5.5, then the aliases that follow your Claude Code, each named for what it is, such as *Newest Opus
+  (opus)*; Codex's comes from its own catalog once a chat has read it; *Other model…* takes any name). A CLI's options are added from a menu, each with a
   control of its own: reasoning effort, Claude's permission mode or Codex's sandbox, allowed and denied tools, extra
   folders, skipping MCP servers, not saving sessions; *Other flag…* takes any other flag and its value. Settings writes
   the flags into `args`. The executable and each role's own options are under *Advanced*.

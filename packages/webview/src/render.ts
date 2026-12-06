@@ -1,7 +1,7 @@
 // The sidebar's DOM. Every string an agent or the worker produced goes in through text nodes, never as markup,
 // and every button sends a named action; nothing here can open a path or run a command of its own choosing.
 import {
-  AGENT_NAMES, CODEX_PRESETS, COMMANDS, complete, isPermissionMode, MODE_INFO, modeLabel, PERMISSION_MODES, type Backend, type Completion, type PermissionMode,
+  AGENT_NAMES, CODEX_PRESETS, COMMANDS, complete, isPermissionMode, MODE_INFO, modeLabel, modelName, PERMISSION_MODES, type Backend, type Completion, type PermissionMode,
   type SettingCommand,
 } from "@agentduo/engine/chat/commands";
 import { ATTACHMENT_LIMITS, attachmentDetail, formatBytes, type Attachment } from "@agentduo/engine/inputs/attachment-types";
@@ -147,10 +147,11 @@ function modelTitle(m: ModelIdentity): string {
   return [modelText(m), source, m.reason ?? ""].filter(Boolean).join("\n");
 }
 
-/** The model's own name, short enough for a chip; modelTitle tells the rest. */
+/** The model's own name with its version ("Opus 5.5"), short enough for a chip; modelTitle tells the rest (its id). */
 function shortModel(m: ModelIdentity | null | undefined): string {
   if (!m || m.status === "resolving") return "…";
-  return m.resolved ?? m.configured ?? m.requested ?? "default";
+  const id = m.resolved ?? m.configured ?? m.requested;
+  return id ? modelName(id) : "default";
 }
 
 // ------------------------------------------------------------------ markdown
@@ -547,7 +548,7 @@ function timelineItem(item: TimelineItem, actions: Actions): HTMLElement {
     case "document":
       return h("details", { class: "team-doc", attrs: { open: "" } },
         h("summary", {}, icon(DOC_ICON[item.docKind] ?? "note", "note-icon"), item.title),
-        h("pre", { class: "text" }, item.text));
+        markdownBody(item.text, actions, { itemId: item.id, part: "text" }));
     case "job":
       return jobRow(item, actions);
     case "exprun":

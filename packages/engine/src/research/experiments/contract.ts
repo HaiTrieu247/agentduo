@@ -1,7 +1,8 @@
 // An experiment's contract (docs/superpowers/specs/2026-11-25-agentduo-research-experiments-paper-design.md): what the
 // PI's contract, the engineer's batch and a critic's review must hold before agentduo takes them, and the verdict
 // agentduo computes itself from the runs' scores. Pure: no Node.
-import type { Batch, ContractBody, ExpRun, IssueSeverity, RuleClause, RunReview, Verdict, VerdictResult } from "../model.js";
+import type { Batch, ContractBody, Experiment, ExpRun, IssueSeverity, ResearchState, RuleClause, RunReview, Verdict, VerdictResult } from "../model.js";
+import { changedParts, CONTRACT_PARTS, reviewContext, reviewProblems, unnamedChanges, type ReviewContext, type ReviewIssueOut, type RevisionOut } from "../revisions.js";
 
 /** A run name, a metric key: what a contract's names may be (they become \res keys of the paper). */
 const NAME = /^[A-Za-z][A-Za-z0-9_-]{0,39}$/;
@@ -50,12 +51,38 @@ export function contractProblems(c: ContractBody): string[] {
   return problems;
 }
 
-/** A contract check: pass with no blocking issue, revise with one. */
-export function contractCheckProblems(d: { verdict: "pass" | "revise"; issues: Array<{ severity: IssueSeverity }> }, blocking: readonly string[]): string[] {
+/** A contract check: pass with no blocking issue, revise with one; of a revision, its issues against the check before and what the revision changed (`review`). */
+export function contractCheckProblems(d: Pick<ContractCheckOut, "verdict" | "issues">, blocking: readonly string[], review: ReviewContext): string[] {
+  const problems = reviewProblems(d.issues, review);
   const blockers = d.issues.filter((x) => blocking.includes(x.severity)).length;
-  if (d.verdict === "pass" && blockers) return [`verdict is pass, but ${blockers} issue(s) are of a blocking severity (${blocking.join(", ")}): revise, or lower them`];
-  if (d.verdict === "revise" && !blockers) return [`verdict is revise, but no issue is of a blocking severity (${blocking.join(", ")}): pass, or say what blocks`];
-  return [];
+  if (d.verdict === "pass" && blockers) problems.unshift(`verdict is pass, but ${blockers} issue(s) are of a blocking severity (${blocking.join(", ")}): revise, or lower them`);
+  if (d.verdict === "revise" && !blockers) problems.unshift(`verdict is revise, but no issue is of a blocking severity (${blocking.join(", ")}): pass, or say what blocks`);
+  return problems;
+}
+
+/** The review context of an experiment's latest contract: the check before, what the revision changed (`evaluator`: eval/'s files). */
+export function contractReview(e: Pick<Experiment, "contracts" | "checks" | "evalChanges">, blocking: readonly string[]): ReviewContext {
+  const v = e.contracts.length;
+  return reviewContext(e.contracts, e.checks, CONTRACT_PARTS, blocking, e.evalChanges?.[v - 1]?.length ? ["evaluator"] : []);
+}
+
+/**
+ * A contract's revision (of `previous`, n its version): it answers only what it owes (the check's issues, `user` for your
+ * words, `evaluator_check` for a failed evaluator check), and every part it changes, the files of eval/ (`evalChanged`)
+ * as `evaluator`, is named by an answer, so it adds nothing no issue asked for.
+ */
+export function contractRevisionProblems(previous: ContractBody | null, n: number, d: Pick<ContractOut, "contract" | "answers">, owed: readonly string[], evalChanged: readonly string[]): string[] {
+  if (!previous) return [];
+  const problems = d.answers.filter((a) => !owed.includes(a.issue)).map((a) => `answers: '${a.issue}' is not an issue this version answers (${owed.join(", ") || "none"})`);
+  const changed = [...changedParts(previous, d.contract, CONTRACT_PARTS), ...(evalChanged.length ? ["evaluator"] : [])];
+  for (const part of unnamedChanges(changed, d.answers)) {
+    problems.push(part === "evaluator"
+      ? `the files of eval/ changed from v${n} (${evalChanged.join(", ")}), but no answer names evaluator in parts: put them back as v${n} had them, ` +
+        "or, when an issue needs the change, name evaluator in that issue's answer"
+      : `contract.${part} differs from v${n}, but no answer names it in parts: keep it as v${n} has it, or, when an issue needs the change, name it ` +
+        "in that issue's answer");
+  }
+  return problems;
 }
 
 export interface BatchRunOut {
@@ -201,9 +228,12 @@ export function evalCheckProblems(c: ContractBody, sample: Record<string, number
 
 // ------------------------------------------------------------------ the turns' answers (their schemas: research_contract…)
 
-export type ContractOut = { contract: ContractBody; answers: Array<{ issue: string; answer: string }>; note: string | null };
-export type ContractCheckOut = { verdict: "pass" | "revise"; issues: Array<{ key: string; severity: IssueSeverity; kind: "rule" | "metric" | "evaluator" | "runs" | "other"; issue: string }> };
-export type EngineerOut = { summary: string; files: string[]; batch: { runs: BatchRunOut[] }; answers: Array<{ finding: string; answer: string }>; note: string | null };
+export type ContractOut = { contract: ContractBody; answers: RevisionOut[]; note: string | null };
+export type ContractCheckOut = { verdict: "pass" | "revise"; issues: Array<ReviewIssueOut<IssueSeverity> & { kind: "rule" | "metric" | "evaluator" | "runs" | "other" }> };
+export type EnvironmentOut = { files: string[]; check: string; install: string };
+export type EngineerOut = {
+  summary: string; files: string[]; environment: EnvironmentOut | null; batch: { runs: BatchRunOut[] }; answers: Array<{ finding: string; answer: string }>; note: string | null;
+};
 export type RunReviewOut = { verdict: RunReview["verdict"]; findings: Array<{ key: string; severity: IssueSeverity; issue: string; evidence: string }>; note: string | null };
 
 /** The PI answers every issue of the check it follows. */
@@ -211,4 +241,39 @@ export function answersProblems(answers: ReadonlyArray<{ issue?: string; finding
   const given = new Set(answers.map((a) => a.issue ?? a.finding));
   const missing = owed.filter((id) => !given.has(id));
   return missing.length ? [`answers must answer every ${what} of the last review: ${missing.join(", ")} has no answer`] : [];
+}
+
+/**
+ * What is wrong with an engineer's environment: it names its files (each one there, inside code/), and gives both
+ * commands. `exists` says whether a path relative to the experiment's folder is there.
+ */
+export function environmentProblems(env: EnvironmentOut | null, exists: (path: string) => boolean): string[] {
+  if (!env) return [];
+  const problems: string[] = [];
+  const files = env.files.map((f) => f.trim().replace(/\\/g, "/")).filter(Boolean);
+  if (!files.length) problems.push("environment.files is empty: name the files that list what the code needs (code/requirements.txt), or give environment null when it needs nothing");
+  for (const f of files) {
+    if (!f.startsWith("code/") || f.split("/").includes("..")) problems.push(`environment.files: ${f} must be a path from your folder into code/ (code/requirements.txt)`);
+    else if (!exists(f)) problems.push(`environment.files: ${f} does not exist; write it first`);
+  }
+  if (!env.check.trim()) problems.push("environment.check is empty: give a command, run in code/, that exits 0 only when everything the runs need is there");
+  if (!env.install.trim()) problems.push("environment.install is empty: give a command, run in code/, that installs what is missing");
+  return problems;
+}
+
+/** A batch's runs (its commands, or its evaluator runs), without its environment's steps. */
+export const batchRuns = (s: Pick<ResearchState, "runs">, id: string): ExpRun[] => s.runs.filter((r) => r.batch === id && r.kind !== "env");
+
+/** How an older run worded an experiment that ended at the fix limit (it also gave it an inconclusive verdict). */
+const FIX_LIMIT = /^the (pilot|full batch) still needed a fix after \d+ round/;
+
+/**
+ * Where an experiment stopped because the critic still asked for a fix at its last allowed round: its pilot, or its full
+ * batch's audit (null: it did not). An older run's experiment has no `fixStopped`: the reason it ended says it.
+ */
+export function stoppedAtFixes(e: Pick<Experiment, "step" | "fixStopped" | "ended">): "pilot" | "audit" | null {
+  if (e.step !== "done") return null;
+  if (e.fixStopped) return e.fixStopped;
+  const m = FIX_LIMIT.exec(e.ended ?? "");
+  return m ? (m[1] === "pilot" ? "pilot" : "audit") : null;
 }

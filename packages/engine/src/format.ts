@@ -1,4 +1,5 @@
 import { needsInput } from "./workflow/decisions.js";
+import { modelName } from "./chat/commands.js";
 import type { UsageReport, UsageState } from "./system/usage.js";
 import type { Activity, Agent, BudgetView, DiscussionStatus, DiscussionStep, Message, ModelIdentity, Party, PermissionAnswer, Phase, Role, Verdict } from "./events.js";
 
@@ -138,18 +139,19 @@ export function answerActivities(activities: Activity[], answer: string | null):
 const looksLikeAlias = (name: string) => !/\d/.test(name);
 
 /**
- * The model as it should be read: an explicit choice as is (with what it resolved to), else "default → …" with the
- * name the CLI's configuration gives, a note while it is unconfirmed, or why it is not known.
+ * The model as it should be read, each Claude model with its version (`modelName`): an explicit choice (with what it
+ * resolved to: "opus → Opus 5.5"), else "default → …" with the name the CLI's configuration gives, a note while it is
+ * unconfirmed, or why it is not known.
  */
 export function modelText(m: ModelIdentity | null | undefined, o: { short?: boolean } = {}): string {
   if (!m) return "unknown";
   if (!m.isDefault) {
     const requested = m.requested ?? "?";
-    return m.resolved && m.resolved !== requested ? `${requested} → ${m.resolved}` : requested;
+    return m.resolved && m.resolved !== requested ? `${requested} → ${modelName(m.resolved)}` : modelName(requested);
   }
   switch (m.status) {
     case "resolved":
-      return `default → ${m.resolved}`;
+      return `default → ${modelName(m.resolved ?? "")}`;
     case "configured":
       return o.short ? `default → ${m.configured}?` : `default → ${m.configured} (configured${looksLikeAlias(m.configured ?? "") ? " alias" : ""}; awaiting confirmation)`;
     case "resolving":

@@ -40,8 +40,9 @@ import type { ViewAction, ViewState } from "./viewState.js";
  * 15: a research run's jobs (`research.job`: each member call, whole, as it changes).
  * 16: research phases 2 and 3: an experiment's runs (`research.run`, each whole as it changes), where a phase stands
  *    (`research.progress`), and the documents `setup`, `batch`, `experiments` and `paper`.
+ * 18: a research run's autopilot (`research.autopilot`, and `autopilot` on `research.finished`).
  */
-export const PROTOCOL_VERSION = 17;
+export const PROTOCOL_VERSION = 18;
 
 export const BACKENDS = ["codex", "claude"] as const;
 /** How the composer's text is meant: a message (to the recipient, or a slash command), a pipeline task, or a question to discuss. */

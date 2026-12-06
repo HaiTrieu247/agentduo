@@ -28,68 +28,112 @@
       ],
       "properties": {
         "hypothesis": {
-          "type": "string"
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "In a revision: null keeps it as the version before has it"
         },
         "predictions": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        },
-        "supports": {
-          "type": "string",
-          "description": "The result that would support the hypothesis"
-        },
-        "refutes": {
-          "type": "string",
-          "description": "The result that would refute it"
-        },
-        "baselines": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        },
-        "data": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        },
-        "metrics": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        },
-        "ablations": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        },
-        "threats": {
-          "type": "array",
+          "type": [
+            "array",
+            "null"
+          ],
           "items": {
             "type": "string"
           },
-          "description": "Threats to validity, and how the plan meets them"
+          "description": "In a revision: null keeps it as the version before has it"
+        },
+        "supports": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The result that would support the hypothesis. In a revision: null keeps it as the version before has it"
+        },
+        "refutes": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The result that would refute it. In a revision: null keeps it as the version before has it"
+        },
+        "baselines": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "description": "In a revision: null keeps it as the version before has it"
+        },
+        "data": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "description": "In a revision: null keeps it as the version before has it"
+        },
+        "metrics": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "description": "In a revision: null keeps it as the version before has it"
+        },
+        "ablations": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "description": "In a revision: null keeps it as the version before has it"
+        },
+        "threats": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "description": "Threats to validity, and how the plan meets them. In a revision: null keeps it as the version before has it"
         },
         "steps": {
-          "type": "array",
+          "type": [
+            "array",
+            "null"
+          ],
           "items": {
             "type": "string"
-          }
+          },
+          "description": "In a revision: null keeps it as the version before has it"
         },
         "compute": {
-          "type": "string",
-          "description": "An estimate of the compute it needs"
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "An estimate of the compute it needs. In a revision: null keeps it as the version before has it"
         },
         "risks": {
-          "type": "array",
+          "type": [
+            "array",
+            "null"
+          ],
           "items": {
             "type": "string"
-          }
+          },
+          "description": "In a revision: null keeps it as the version before has it"
         }
       }
     },
@@ -100,20 +144,42 @@
         "additionalProperties": false,
         "required": [
           "issue",
-          "answer"
+          "answer",
+          "parts"
         ],
         "properties": {
           "issue": {
             "type": "string",
-            "description": "The critique's issue id"
+            "description": "The critique's issue id, or user for what the user asked for this version"
           },
           "answer": {
             "type": "string",
             "description": "What you changed, or why not"
+          },
+          "parts": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "hypothesis",
+                "predictions",
+                "supports",
+                "refutes",
+                "baselines",
+                "data",
+                "metrics",
+                "ablations",
+                "threats",
+                "steps",
+                "compute",
+                "risks"
+              ]
+            },
+            "description": "The parts you changed for it (none when you changed nothing)"
           }
         }
       },
-      "description": "On a revision: an answer to every issue"
+      "description": "On a revision: an answer to every issue, with the parts you changed for it"
     },
     "sources": {
       "type": "array",
@@ -159,6 +225,7 @@
     },
     "claims": {
       "type": "array",
+      "description": "Statements new in this version. One an earlier version gave is in the ledger already: cite it by its id, never give it again",
       "items": {
         "type": "object",
         "additionalProperties": false,

@@ -231,7 +231,8 @@ export type DuoEvent =
   | { type: "team.model"; member: string; model: string }
   | { type: "team.retry"; member: string; agent: Party; attempt: number; max: number; reason: string }
   /** A research run (packages/engine/src/research): its members, phases, what the advisor tells the user, its ledgers, and how it ended. */
-  | { type: "research.started"; runId: string; request: string; runDir: string; members: ResearchMemberView[] }
+  /** `autopilot`: its autopilot drives it (research/autopilot.ts). */
+  | { type: "research.started"; runId: string; request: string; runDir: string; members: ResearchMemberView[]; autopilot?: boolean }
   | { type: "research.phase"; runId: string; phase: ResearchPhase }
   | { type: "research.member"; member: string; state: "idle" | "busy"; job: string | null; unit: string | null }
   /** What the advisor says to the user (the only agent the user hears from), or the user's message to the advisor. */
@@ -246,7 +247,13 @@ export type DuoEvent =
   | { type: "research.job"; runId: string; job: ResearchJobRecord }
   /** The ledgers' counts, after a change: what was checked so far. */
   | { type: "research.ledger"; runId: string; counts: CheckTable }
-  | { type: "research.finished"; runId: string; phase: ResearchPhase; outcome: "done" | "waiting" | "stopped" | "aborted" | "error"; summary: string | null; dossier: string | null }
+  | {
+    type: "research.finished"; runId: string; phase: ResearchPhase; outcome: "done" | "waiting" | "stopped" | "aborted" | "error"; summary: string | null; dossier: string | null;
+    /** The autopilot drove it (research/autopilot.ts): a desktop tells you it ended. */
+    autopilot?: boolean;
+  }
+  /** A line of a research run's autopilot: what it decided, why it waits or stopped (`held`), and whether it is on. */
+  | { type: "research.autopilot"; runId: string; text: string; on: boolean; held: string | null }
   /** A research member's call: what it does, its usage so far, its model, its retries. */
   | { type: "research.activity"; member: string; unit: string | null; agent: Party; activity: Activity }
   | { type: "research.usage"; member: string; agent: Party; costUsd?: number; tokens?: number }

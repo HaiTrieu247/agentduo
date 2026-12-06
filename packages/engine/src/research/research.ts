@@ -3,7 +3,7 @@
 // the critics (on the other CLI than each piece's author) check every piece, and agentduo keeps the two ledgers and
 // looks every source up itself. Everything the user decides comes through the decider (the chat's broker); everything
 // an agent says to the user is the advisor's (`research.message`).
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { AgentRunner, type CallBudget } from "../agents/runner.js";
 import type { SchemaName } from "../agents/schema.js";
@@ -15,6 +15,7 @@ import { Approvals } from "../crew/approvals.js";
 import { Interrupted, JobLoop } from "../crew/loop.js";
 import { callMember, type CrewHost } from "../crew/member-call.js";
 import { digest, type SessionPrompt } from "../crew/parts.js";
+import { applyProfiles, followConfiguration } from "../crew/profiles.js";
 import type { Activity, ClarificationDecider, EventBus, PermissionDecider } from "../events.js";
 import { hasUsage, stretchOf } from "../cli-usage.js";
 import type { Attachment } from "../inputs/attachment-types.js";
@@ -25,20 +26,22 @@ import { attachmentLines } from "../workflow/prompts.js";
 import { slugify } from "../workflow/state.js";
 import { gapsDone, ideasChecked, liveIdea, rankable, researchJobKey, researchJobs, surveyDone, toCheck, toFix, type ResearchJob } from "./board.js";
 import { addClaims, recheckClaims, rewriteMarkers } from "./claims.js";
-import { researchMembers, researchProfile, UNTIL_AGREED, type ResearchMember } from "./config.js";
+import { keptIssue, PLAN_PARTS, reviewContext } from "./revisions.js";
+import { researchConfigErrors, researchMembers, researchProfile, UNTIL_AGREED, type ResearchMember } from "./config.js";
 import { ROLE_IDENTITIES } from "./defaults.js";
 import { checkTable, renderDossier } from "./dossier.js";
 import { researchIdentities, researchIdentityDirs, type ResearchIdentities } from "./identity.js";
 import { ADVISOR_TITLE, countActivity, jobError, jobResult, jobTitle } from "./jobs.js";
 import { finalAnswer, processRecord, renderReport, revisionAnswer } from "./report.js";
-import type { Cli, Gap, Idea, IdeaPlan, ResearchBrief, ResearchJobRecord, ResearchPhase, ResearchState, ResearchWaiting, Topic } from "./model.js";
+import type { Cli, Gap, Idea, IdeaPlan, PlanIssue, ResearchBrief, ResearchJobRecord, ResearchPhase, ResearchState, ResearchWaiting, Topic } from "./model.js";
 import { RESEARCH_ROLES } from "./config.js";
 import { aggregate } from "./ranking.js";
 import {
-  advisorActions, advisorPrompt, briefSection, critiquePrompt, dossierSection, frozenPlansSection, gapCheckPrompt, gapsPrompt, ideasPrompt, isMilestone, noveltyPrompt,
+  advisorActions, advisorPrompt, autopiloted, briefSection, critiquePrompt, dossierSection, frozenPlansSection, gapCheckPrompt, gapsPrompt, ideasPrompt, isMilestone, noveltyPrompt,
   planPrompt, rankedSection, rankingPrompt, searchSection, supportPrompt, surveyPrompt, topicsPrompt, type AdvisorOccasion, type JobFailure, type ResearchParts,
 } from "./prompts.js";
-import { awayText, batchLines, experimentsAnswer, experimentsFacts, verdictsSection } from "./experiments/render.js";
+import { batchRuns, stoppedAtFixes } from "./experiments/contract.js";
+import { awayText, batchLines, envLines, experimentsAnswer, experimentsFacts, verdictsSection } from "./experiments/render.js";
 import { paperAnswer, paperFacts } from "./paper/review.js";
 import { approvedSetup, contractContested, Experiments, handoverKey, killRuns, latestSetup, stepLine, thisMachine, type StageHost } from "./experiments/stage.js";
 import { PaperStage } from "./paper/stage.js";
@@ -46,7 +49,11 @@ import { outOfRounds } from "./rounds.js";
 import { addSources, resolveSources } from "./sources.js";
 import { approvedBrief, latestBrief, nextSeq, nowIso, ResearchStore } from "./state.js";
 import {
-  advisorProblems, critiqueProblems, gapCheckProblems, gapsProblems, ideasProblems, noveltyProblems, PITCH_MAX, planProblems, rankingProblems, supportProblems, surveyProblems,
+  AUTOPILOT, autopilotAnswers, autopilotOption, autopilotSection, autopilotSetup, autopilotText, awaitsServer, formQuestions, guideSystem, KEY_GUIDE, KEY_LOCAL,
+  KEY_OFF, keyQuestion, parseForm, parseRemote, placeText, RETRY_MINUTES, sshGuide,
+} from "./autopilot.js";
+import {
+  advisorProblems, critiqueProblems, gapCheckProblems, gapsProblems, ideasProblems, noveltyProblems, PITCH_MAX, planProblems, rankingProblems, revisedPlan, supportProblems, surveyProblems,
   topicsProblems, toQuestions, type AdvisorOut, type BriefOut, type CritiqueOut, type GapCheckOut, type GapsOut, type IdeasOut, type NoveltyOut, type PlanOut, type RankingOut,
   type RawQuestion, type SupportOut, type SurveyOut, type TopicsOut,
 } from "./turns.js";
@@ -70,6 +77,8 @@ export interface ResearchRunOptions {
   sleep?: (ms: number) => Promise<void>;
   /** How often a wait for a run on this machine looks again (ms; tests make it short). */
   pollMs?: number;
+  /** How often runs on the autopilot's server are looked at (ms; tests make it short). */
+  remotePollMs?: number;
   /** Whether latexmk is on this machine (tests say). */
   latexmk?: (env: NodeJS.ProcessEnv) => boolean;
 }
@@ -86,12 +95,14 @@ const NONE = "none";
 const ONE_MORE = "one_more";
 const UNTIL = "until_agreed";
 const LEAVE = "leave";
+const DROP = "drop";
+const KEEP = "keep";
 /** What a message of files alone says. */
 const FILES_ALONE = "Look at the attached file(s).";
 
 const jobKey = (job: Job): string => (job.kind === "advisor" ? "advisor::" : researchJobKey(job));
 /** Jobs that are not members' calls (the advisor's, agentduo's own): they do not count against max_parallel. */
-const OWN_JOB = /^(advisor|resolve|watch|score):/;
+const OWN_JOB = /^(advisor|resolve|watch|score|server|remote):/;
 
 /** What a run waits for, in a few words ("for your …"). */
 export function waitingText(kind: ResearchWaiting["kind"]): string {
@@ -100,13 +111,17 @@ export function waitingText(kind: ResearchWaiting["kind"]): string {
     case "dossier": return "signature on the dossier";
     case "ideas": return "choice of ideas";
     case "plans": return "decision on the plans the critic did not pass";
+    case "drop_plans": return "confirmation of the plans to drop";
     case "contracts": return "decision on the contracts the checks did not pass";
+    case "fixes": return "decision on the experiments the critic still sent back at the fix limit";
     case "brief": return "approval of the brief";
     case "gate": return "decision to go on to the next phase";
     case "run_setup": return "approval of the run setup";
     case "batch": return "approval of a batch of runs";
     case "upload": return "outputs of a batch run elsewhere";
     case "paper_setup": return "approval of the paper setup";
+    case "autopilot": return "answers to the autopilot's form";
+    case "ssh_key": return "answer about the SSH key to the autopilot's server";
   }
 }
 
@@ -131,8 +146,16 @@ export class ResearchRun {
   private readonly approvals: Approvals;
   /** Why nothing more may start in this process: a budget limit reached, or the advisor failing again and again. */
   private budgetReached: string | null = null;
+  /** Each plan's own stop (by idea), which its plan and critique calls listen to beside Esc: dropping it ends them at once. */
+  private readonly planStops = new Map<string, AbortController>();
   /** A job that failed twice in this process, and whether the advisor's turn about it has started. */
   private failure: { failure: JobFailure; told: boolean } | null = null;
+  /** The key of the job whose failures stopped the run (null: none, or a limit stopped it): what the autopilot starts again. */
+  private failedKey: string | null = null;
+  /** Requests the autopilot answered in this process (their decisions are marked as its own). */
+  private readonly autoIds = new Set<string>();
+  /** You stopped the run (Esc), as opposed to its process ending: the autopilot then waits for /resume. */
+  private stoppedByUser = false;
   private readonly env: NodeJS.ProcessEnv;
   private readonly experiments: Experiments;
   private readonly paper: PaperStage;
@@ -140,6 +163,8 @@ export class ResearchRun {
   constructor(private readonly o: ResearchRunOptions) {
     this.env = o.env ?? process.env;
     this.members = researchMembers(o.cfg.research, o.cfg.team.levels);
+    // The models, efforts and args the run took from a configuration since it started (followConfig).
+    applyProfiles(this.members, o.state);
     this.advisor = this.members.find((m) => m.role === "advisor")!;
     this.runner = o.runner ?? new AgentRunner(o.cfg, o.workspace, join(o.store.dir, "logs"), o.bus, { permissions: o.permissions, runsDir: o.store.runsDir });
     this.loop = new JobLoop<Job>({
@@ -149,7 +174,7 @@ export class ResearchRun {
       idle: (member) => o.bus.emit({ type: "research.member", member, state: "idle", job: null, unit: null }),
       failed: (job, member, e, n) => this.jobFailed(job, member, e, n),
     });
-    this.approvals = new Approvals({ bus: o.bus, decider: o.decider, wake: () => this.loop.wake() });
+    this.approvals = new Approvals({ bus: o.bus, decider: o.decider, wake: () => this.loop.wake(), auto: (request) => this.autoAnswer(request) });
     const host = this.stageHost();
     this.experiments = new Experiments(host);
     this.paper = new PaperStage(host, o.latexmk ? { latexmk: o.latexmk } : {});
@@ -164,6 +189,7 @@ export class ResearchRun {
         return run.state;
       },
       cfg: this.o.cfg, members: this.members, workspace: this.o.workspace, storeDir: this.o.store.dir, bus: this.o.bus, env: this.env, pollMs: this.o.pollMs ?? 1000,
+      remotePollMs: this.o.remotePollMs ?? 60_000,
       get signal() {
         return run.loop.signal;
       },
@@ -178,8 +204,16 @@ export class ResearchRun {
         this.o.bus.emit({ type: "warning", text });
       },
       writeDossierFile: (path, content) => this.writeDossierFile(path, content),
+      moveDossierFolder: (from, to) => this.moveDossierFolder(from, to),
       refreshReport: () => this.writeReportFile(),
       busy: (member) => this.loop.busy.has(member),
+      halt: (reason) => {
+        this.budgetReached = reason;
+        this.holdAutopilot(reason);
+      },
+      hold: (reason) => this.holdAutopilot(reason),
+      keyRefuted: (problem) => this.keyRefuted(problem),
+      autopilotLine: (text) => this.autopilotLine(text),
     };
   }
 
@@ -243,9 +277,48 @@ export class ResearchRun {
     this.loop.wake();
   }
 
-  /** Esc: the running calls stop; the run returns "stopped" and a later run continues it. */
-  stop(): void {
+  /** Esc (`byUser`), or its process ending: the running calls stop; the run returns "stopped" and a later run continues it. */
+  stop(byUser = false): void {
+    if (byUser) this.stoppedByUser = true;
     this.loop.stop();
+  }
+
+  /**
+   * /research autopilot on|off. Off: every later stop is asked of you again. On: the autopilot it had drives again (what
+   * waits for you now is asked again, and it answers), or its form is asked first. Returns what happened, in a line.
+   */
+  autopilot(on: boolean): string {
+    const s = this.state;
+    const ap = s.autopilot;
+    if (s.phase === "DONE" || s.phase === "ABORTED") return `Research run ${s.id} is over: the autopilot has nothing to drive.`;
+    if (!on) {
+      if (!ap?.on) return "The autopilot is off: the run asks you at each step.";
+      ap.on = false;
+      // The SSH key to its server is asked no more: the run asks you where each batch runs.
+      this.closeRequest((w) => w.kind === "ssh_key");
+      s.decisions.push({ kind: "autopilot", at: nowIso(), text: "turned the autopilot off" });
+      this.save();
+      this.loop.wake();
+      return "Autopilot off: the run asks you again at each step.";
+    }
+    if (s.stage === 1) return "The autopilot starts at the gate to the experiments: choose “Autopilot to the paper” there.";
+    // What waits for you now is asked again after the form, or at once, and the autopilot answers it.
+    if (ap) {
+      Object.assign(ap, { on: true, held: null, retries: 0 });
+      s.decisions.push({ kind: "autopilot", at: nowIso(), text: `turned the autopilot on again: ${autopilotText(ap)}` });
+      this.closeRequest((w) => w.kind !== "upload" && w.kind !== "autopilot" && w.kind !== "ssh_key");
+      this.save();
+      this.loop.wake();
+      // A server it has not logged in to yet: the SSH key question first (asked as the run goes on).
+      const waits = awaitsServer(s) && ap.remote ? ` It first asks whether your SSH key logs in to ${ap.remote.host}.` : "";
+      return `Autopilot on again: ${autopilotText(ap)}.${waits} /research autopilot off hands the decisions back to you.`;
+    }
+    if (s.waiting?.kind !== "autopilot") {
+      this.closeRequest(() => true);
+      this.askForm(null);
+    }
+    this.loop.wake();
+    return "The autopilot's form is asked: where the runs go, their hours, the budget and the paper.";
   }
 
   /** Ends the run for good: its runs on this machine are stopped too. */
@@ -263,6 +336,15 @@ export class ResearchRun {
     const s = this.state;
     if (s.phase === "ABORTED") return "it was aborted";
     if (s.phase !== "DONE") return null;
+    // Experiments the critic still sent back at the fix limit: you are asked again whether their engineers go on fixing
+    // them, also once the paper is written (the next paper is written after them, the earlier one set aside).
+    if (this.experiments.fixable()) {
+      if (this.experiments.revisable()) this.experiments.reopenContested();
+      this.experiments.reopenFixes();
+      this.setPhase("EXPERIMENTS");
+      this.save();
+      return null;
+    }
     if (s.stage === 3) return "its paper is written: the run is done";
     const from = s.stage;
     // Plans the critic did not pass: you are asked again whether to revise them, then the gate (when a plan is frozen).
@@ -285,6 +367,24 @@ export class ResearchRun {
     this.setPhase(from === 1 ? "DOSSIER" : "EXPERIMENTS");
     this.save();
     return null;
+  }
+
+  /**
+   * The configuration in force (`cfg`: Settings, the files) for the members: each takes its model, effort and args from
+   * it from its next call on, while the run keeps who plays which role on which CLI (crew/profiles.ts). Once per
+   * configuration; returns what to tell the user, or null.
+   */
+  followConfig(cfg: ConfigData): string | null {
+    if (researchConfigErrors(cfg.research, cfg.team.levels).length) return null;
+    const s = this.state;
+    const { text, changed } = followConfiguration(this.members, researchMembers(cfg.research, cfg.team.levels), s, "This research run");
+    if (!changed) return null;
+    for (const info of s.members) {
+      const m = this.members.find((x) => x.name === info.name);
+      if (m) info.model = m.model;
+    }
+    this.save();
+    return text;
   }
 
   /** A reached budget limit raised by one more allowance (the user decided to go on). */
@@ -313,6 +413,12 @@ export class ResearchRun {
 
   async run(): Promise<ResearchOutcome> {
     this.prepareIdentities();
+    // You went on (/resume, a raised limit): an autopilot that handed the run back to you drives again.
+    const ap = this.state.autopilot;
+    if (ap?.on && ap.held) {
+      Object.assign(ap, { held: null, retries: 0 });
+      this.save();
+    }
     // A job a process left running when it ended (a closed window, a crash) stopped with it.
     const left = this.state.jobs.filter((job) => job.state === "running");
     for (const job of left) Object.assign(job, { state: "stopped", endedAt: this.state.updatedAt, error: "agentduo stopped while it ran" });
@@ -326,6 +432,7 @@ export class ResearchRun {
     this.o.bus.emit({
       type: "research.started", runId: this.id, request: this.state.request, runDir: this.o.store.dir,
       members: this.members.map((m) => ({ name: m.name, role: m.role, backend: m.backend })),
+      ...(autopiloted(this.state) ? { autopilot: true } : {}),
     });
     this.o.bus.emit({ type: "research.phase", runId: this.id, phase: this.state.phase });
     for (const job of left) this.o.bus.emit({ type: "research.job", runId: this.id, job: structuredClone(job) });
@@ -350,10 +457,14 @@ export class ResearchRun {
             continue;
           }
           if (this.budgetReached) {
+            // A job that failed twice: the autopilot starts it again after a while, a few times; a limit it never raises.
+            if (await this.autoRetry()) continue;
+            this.holdAutopilot(this.budgetReached);
             this.o.bus.emit({ type: "warning", text: `The research run stopped: ${this.budgetReached}. /resume goes on${this.state.budget && reachedLimits(this.state.budget, this.used()).length ? " (and raises the limit)" : ""}.` });
             return this.finish("waiting");
           }
           if (this.experiments.heldByCompute()) {
+            this.holdAutopilot(this.experiments.computeStop()!);
             this.o.bus.emit({ type: "warning", text: `The research run stopped: ${this.experiments.computeStop()}. /resume goes on (and raises the limit).` });
             return this.finish("waiting");
           }
@@ -378,12 +489,18 @@ export class ResearchRun {
 
   private finish(outcome: ResearchOutcome): ResearchOutcome {
     if (outcome === "aborted") this.setPhase("ABORTED");
+    // Esc stops the autopilot too: the run goes on at /resume, not by itself when agentduo opens again.
+    if (outcome === "stopped" && this.stoppedByUser) this.holdAutopilot("you stopped it (Esc)");
+    this.stoppedByUser = false;
     // What it used since it last stopped (a phase ends at its gate); the mark moves on whether or not the summary is shown.
     const used = this.state.usage.byCli ?? {};
     const stretch = stretchOf(used, this.state.usageMark);
     this.state.usageMark = structuredClone(used);
     this.save();
-    this.o.bus.emit({ type: "research.finished", runId: this.id, phase: this.state.phase, outcome, summary: this.state.summary, dossier: this.state.written?.dir ?? null });
+    this.o.bus.emit({
+      type: "research.finished", runId: this.id, phase: this.state.phase, outcome, summary: this.state.summary, dossier: this.state.written?.dir ?? null,
+      ...(this.state.autopilot?.on ? { autopilot: true } : {}),
+    });
     if (this.o.cfg.display?.usage_summary && hasUsage(stretch.usage)) this.o.bus.emit({ type: "usage.summary", of: "research", id: this.id, ...stretch });
     this.loop.reset();
     return outcome;
@@ -484,6 +601,9 @@ export class ResearchRun {
   private advanceLater(): boolean {
     const s = this.state;
     const advisorBusy = this.loop.busy.has(this.advisor.name);
+    // While the autopilot waits for its server (your SSH key, then the check), phase 2 asks and proposes nothing: what
+    // would be asked now is the autopilot's to answer once agentduo has logged in.
+    if (awaitsServer(s)) return false;
     if (s.stage === 2) {
       if (this.experiments.advance(advisorBusy)) return true;
       if (this.loop.running.size) return false;
@@ -532,19 +652,25 @@ export class ResearchRun {
   /** Asks the gate after phase `from`, unless you already went on through it; with nothing to go on with, the run is done. */
   private gateOrDone(from: 1 | 2): boolean {
     const s = this.state;
-    const last = s.gates.filter((g) => g.from === from).at(-1);
+    // Phase 2 reopened after its gate (/research continue): the gate to the paper is asked again.
+    const last = s.gates.slice(from === 2 ? s.reopenedAfter ?? 0 : 0).filter((g) => g.from === from).at(-1);
     if (last?.go) return false;
     if (this.gateable(from)) {
-      const choices = this.gateChoices(from).slice(0, 5);
-      this.ask("gate", {
+      // At the gate to the experiments you also choose who answers what comes after it: you, or the autopilot.
+      const choices = this.gateChoices(from).slice(0, from === 1 ? 4 : 5);
+      const decision: ClarificationQuestion = {
         id: "decision", header: "Next phase", multiSelect: true,
         question: from === 1
           ? "Go on to the experiments? Choose the frozen plans to test: each gets a contract and an evaluator fixed before any result, code, and batches of " +
             "runs you approve one by one, on this machine or elsewhere. Or stop here: the dossier stays as it is, and /research continue asks again."
           : "Go on to the paper? Choose the results it reports (a refuted result is a result too): the PI writes it in LaTeX from the ledgers, and a critic on " +
             "the other CLI reviews each version. Or stop here: the experiments stay as they are, and /research continue asks again.",
-        options: [...choices, { id: STOP, label: "Stop here", description: from === 1 ? "The run ends with the dossier" : "The run ends with the experiments" }],
-      }, String(from + 1));
+        options: [
+          ...choices, ...(from === 1 ? [autopilotOption()] : []),
+          { id: STOP, label: "Stop here", description: from === 1 ? "The run ends with the dossier" : "The run ends with the experiments" },
+        ],
+      };
+      this.ask("gate", decision, String(from + 1));
       return true;
     }
     this.setPhase("DONE");
@@ -555,11 +681,16 @@ export class ResearchRun {
   private gateDecided(from: 1 | 2, ids: string[], words: string | null): void {
     const s = this.state;
     const allowed = new Set(this.gateChoices(from).map((c) => c.id));
-    const ideas = ids.filter((id) => id !== STOP && allowed.has(id));
+    const autopilot = from === 1 && ids.includes(AUTOPILOT) && !ids.includes(STOP);
+    const chosen = ids.filter((id) => id !== STOP && allowed.has(id));
+    // The autopilot alone goes on with every frozen plan.
+    const ideas = autopilot && !chosen.length ? [...allowed] : chosen;
     const go = ideas.length > 0 && !ids.includes(STOP);
     s.gates.push({ from, at: nowIso(), go, ideas: go ? ideas : [] });
     const next = from === 1 ? "the experiments" : "the paper";
-    s.decisions.push({ kind: "gate", at: nowIso(), text: go ? `went on to ${next} with ${ideas.join(", ")}${words ? `: ${words}` : ""}` : `stopped before ${next}${words ? `: ${words}` : ""}` });
+    // A paper written before phase 2 was reopened: set aside, beside the one this gate starts.
+    const aside = go && from === 2 && s.paper ? ` (the earlier paper moved to ${this.paper.setAside()}/)` : "";
+    s.decisions.push({ kind: "gate", at: nowIso(), text: go ? `went on to ${next} with ${ideas.join(", ")}${autopilot ? ", the autopilot driving" : ""}${aside}${words ? `: ${words}` : ""}` : `stopped before ${next}${words ? `: ${words}` : ""}` });
     if (!go) {
       this.setPhase("DONE");
       return;
@@ -568,6 +699,7 @@ export class ResearchRun {
     if (from === 1) {
       this.experiments.start(ideas);
       this.setPhase("EXPERIMENTS");
+      if (autopilot) this.askForm(null);
     } else {
       this.paper.start(ideas);
       this.setPhase("PAPER");
@@ -646,6 +778,59 @@ export class ResearchRun {
       left.length ? `left ${left.join(", ")} contested` : "",
     ].filter(Boolean).join("; ");
     s.decisions.push({ kind: "plans", at: nowIso(), text: `${text}${words ? `: ${words}` : ""}` });
+  }
+
+  /** The stop of a plan's calls (`planStops`); one you dropped stays stopped. */
+  private planStop(idea: string): AbortController {
+    let stop = this.planStops.get(idea);
+    if (!stop) this.planStops.set(idea, (stop = new AbortController()));
+    return stop;
+  }
+
+  /**
+   * The advisor took drop_plans on your words: you are asked to confirm, by idea, before anything stops (the advisor
+   * never decides it). A question about contested plans waiting now is closed: it is asked again of the ones left.
+   */
+  private askDrop(ideas: string[]): void {
+    const s = this.state;
+    const title = (id: string) => s.ideas.find((i) => i.id === id)?.title ?? "";
+    const line = (id: string) => {
+      const p = s.plans.find((x) => x.idea === id)!;
+      return `${id} (${title(id)}): ${p.status}, ${p.versions.length} version(s)`.slice(0, 300);
+    };
+    const kept = s.plans.filter((p) => !ideas.includes(p.idea) && p.status !== "dropped").map((p) => `${p.idea} (${p.status})`);
+    this.closeRequest((w) => w.kind === "plans");
+    this.ask("drop_plans", {
+      id: "drop", header: "Drop plans", multiSelect: false,
+      question: `Stop planning ${ideas.length === 1 ? "this idea" : `these ${ideas.length} ideas`}? ${ideas.map(line).join("; ")}. ` +
+        "Their work running now stops at once; they are planned no further, stay in the dossier as dropped, and go on to no experiment." +
+        (kept.length ? ` Kept: ${kept.join(", ")}.` : " No plan is left."),
+      options: [
+        { id: DROP, label: "Drop them", description: "Stop their planning now" },
+        { id: KEEP, label: "Keep planning", description: "Nothing changes; your words, if any, go to the advisor" },
+      ],
+    }, ideas.join(","));
+  }
+
+  /** Your answer: the plans asked about that are still open are dropped, and their calls running now end. */
+  private dropDecided(a: ClarificationAnswer, subject: string | undefined): void {
+    const s = this.state;
+    const words = a.otherText?.trim() || null;
+    const asked = (subject ?? "").split(",").filter(Boolean);
+    if (!a.optionIds.includes(DROP)) {
+      s.decisions.push({ kind: "drop_plans", at: nowIso(), text: `kept planning ${asked.join(", ")}${words ? `: ${words}` : ""}` });
+      if (words) this.userWords(`(about dropping plans) ${words}`);
+      return;
+    }
+    const dropped = asked.map((id) => s.plans.find((p) => p.idea === id && (p.status === "drafting" || p.status === "contested"))).filter((p): p is IdeaPlan => !!p);
+    for (const p of dropped) {
+      p.status = "dropped";
+      p.dropped = { version: p.versions.length, at: nowIso() };
+      p.note = null;
+      this.planStop(p.idea).abort();
+    }
+    s.decisions.push({ kind: "drop_plans", at: nowIso(), text: `dropped the plans of ${dropped.map((p) => p.idea).join(", ") || "none (none was open still)"}${words ? `: ${words}` : ""}` });
+    if (words) this.userWords(`(dropping plans) ${words}`);
   }
 
   /**
@@ -859,9 +1044,14 @@ export class ResearchRun {
     const approve = a.optionIds.includes(APPROVE);
     const words = a.otherText?.trim() || null;
     s.waiting = null;
+    const mark = s.decisions.length;
     if (kind === "gate") this.gateDecided(subject === "3" ? 2 : 1, a.optionIds, words);
+    else if (kind === "autopilot") this.formAnswered(response.answers);
+    else if (kind === "ssh_key") this.keyAnswered(a);
     else if (kind === "plans") this.plansDecided(response.answers, subject);
+    else if (kind === "drop_plans") this.dropDecided(a, subject);
     else if (kind === "contracts") this.experiments.contractsDecided(response.answers, subject);
+    else if (kind === "fixes") this.experiments.fixesDecided(response.answers, subject);
     else if (kind === "run_setup" || kind === "batch" || kind === "upload") this.experiments.decide(kind, subject, a);
     else if (kind === "paper_setup") this.paper.decide(kind, a);
     else if (kind === "dossier") {
@@ -894,7 +1084,185 @@ export class ResearchRun {
         this.userWords(`(about brief v${b.version}) ${words ?? "Please change the brief."}`);
       }
     }
+    if (this.autoIds.delete(request.id)) this.autopilotDecided(kind, mark);
     this.save();
+  }
+
+  // ------------------------------------------------------------------ the autopilot (research/autopilot.ts)
+
+  /** The autopilot's answer to a request the run waits on, if it has one (it is then never shown to you). */
+  private autoAnswer(request: ClarificationRequest): ClarificationAnswer[] | "dismiss" | null {
+    const w = this.state.waiting;
+    if (!w || w.requestId !== request.id) return null;
+    const answers = autopilotAnswers(this.state, w, request);
+    if (answers) this.autoIds.add(request.id);
+    return answers;
+  }
+
+  /** The decisions the autopilot's answer took are marked as its own, and said in a line. */
+  private autopilotDecided(kind: ResearchWaiting["kind"], mark: number): void {
+    const taken = this.state.decisions.slice(mark);
+    for (const d of taken) d.by = "autopilot";
+    this.autopilotLine(taken.length ? taken.map((d) => d.text).join("; ") : `answered the ${waitingText(kind)}`);
+  }
+
+  /** A line of the autopilot's in the chat (what it decided, why it waits or stopped). */
+  private autopilotLine(text: string): void {
+    const ap = this.state.autopilot;
+    this.o.bus.emit({ type: "research.autopilot", runId: this.id, text, on: !!ap?.on, held: ap?.held ?? null });
+  }
+
+  /** The autopilot's form, asked (again, with what was wrong with the last answer). */
+  private askForm(problem: string | null): void {
+    this.ask("autopilot", formQuestions(problem));
+  }
+
+  /** The form answered: the autopilot drives from here, with the budget and the hours it gives; a wrong answer asks again. */
+  private formAnswered(answers: ClarificationAnswer[]): void {
+    const s = this.state;
+    const ap = parseForm(answers, nowIso());
+    if ("problem" in ap) {
+      this.askForm(ap.problem);
+      return;
+    }
+    // The budget from here: what the run used so far, and the form's on top; calls and minutes get the configuration's allowance again.
+    s.budget ??= { limits: configLimits(this.o.cfg), warned: [] };
+    const used = this.used();
+    const allowance = configLimits(this.o.cfg);
+    s.budget.limits.tokens = ap.budget.tokens === null ? null : Math.ceil(used.tokens + ap.budget.tokens);
+    s.budget.limits.cost = ap.budget.cost === null ? null : Math.ceil((used.cost + ap.budget.cost) * 100) / 100;
+    for (const key of ["calls", "minutes"] as const) s.budget.limits[key] = allowance[key] === null ? null : Math.ceil(used[key] + allowance[key]!);
+    s.budget.warned = [];
+    s.compute.limitHours = Math.ceil((s.compute.sec / 3600 + ap.hours) * 100) / 100;
+    s.autopilot = ap;
+    s.decisions.push({ kind: "autopilot", at: nowIso(), text: `turned the autopilot on: ${autopilotText(ap)}` });
+    if (ap.remote) {
+      // A server: whether your key logs in there first; until agentduo has logged in, the autopilot decides nothing.
+      this.autopilotLine(`on: ${autopilotText(ap)}. One question first: whether your SSH key logs in to ${ap.remote.host}; until agentduo has logged in there, the autopilot decides nothing.`);
+      this.askKey();
+      return;
+    }
+    this.autopilotLine(`on: ${autopilotText(ap)}. You are asked nothing more until the paper is written; /research autopilot off hands the decisions back to you.`);
+  }
+
+  /** The SSH key question (yours, never the autopilot's), with what was wrong last (the check's finding, or your answer). */
+  private askKey(problem: string | null = null): void {
+    const ap = this.state.autopilot;
+    if (!ap?.remote) return;
+    this.ask("ssh_key", keyQuestion(ap.remote.host, problem ?? ap.serverProblem, ap.guided));
+  }
+
+  /** The SSH key question is owed: the autopilot waits for its server, the key is not said ready, and nothing else waits. */
+  private keyOwed(): boolean {
+    const s = this.state;
+    return awaitsServer(s) && !s.autopilot!.held && !s.autopilot!.keyReady && !s.waiting;
+  }
+
+  /**
+   * Your answer about the SSH key: checked now (yes, done), the guide, this machine instead, or the autopilot off. Your
+   * words name another server (host:folder; setup), checked in its place.
+   */
+  private keyAnswered(a: ClarificationAnswer): void {
+    const s = this.state;
+    const ap = s.autopilot;
+    if (!ap?.remote) return;
+    const id = a.optionIds[0] ?? null;
+    const at = nowIso();
+    if (id === KEY_OFF) {
+      ap.on = false;
+      s.decisions.push({ kind: "autopilot", at, text: `turned the autopilot off (before agentduo logged in to ${ap.remote.host})` });
+      this.autopilotLine("off: the run asks you at each step again, where each batch runs too. /research autopilot on turns it back on.");
+      return;
+    }
+    if (id === KEY_LOCAL) {
+      const host = ap.remote.host;
+      Object.assign(ap, { place: "local", remote: null, keyReady: false, serverProblem: null });
+      s.decisions.push({ kind: "autopilot", at, text: `runs every batch on this machine instead of ${host}` });
+      this.autopilotLine(`on: ${autopilotText(ap)}. You are asked nothing more until the paper is written; /research autopilot off hands the decisions back to you.`);
+      return;
+    }
+    const words = a.otherText?.trim();
+    if (words) {
+      const r = parseRemote(words);
+      if (typeof r === "string") {
+        this.askKey(`Your words could not be used as a server: ${r}`);
+        return;
+      }
+      Object.assign(ap, { remote: r, checked: null, serverProblem: null });
+      s.decisions.push({ kind: "autopilot", at, text: `runs every batch ${placeText(ap)} instead` });
+    }
+    if (id === KEY_GUIDE) {
+      ap.guided = true;
+      this.guide(sshGuide(ap.remote.host, guideSystem(process.platform), null));
+      this.askKey();
+      return;
+    }
+    // Set up (or done, or another server): agentduo logs in now (the stage's server job), and the autopilot goes on once it has.
+    Object.assign(ap, { keyReady: true, serverProblem: null });
+    s.decisions.push({ kind: "autopilot", at, text: `said the SSH key to ${ap.remote.host} is set up` });
+    this.autopilotLine(`checking ${ap.remote.host}: agentduo logs in with your SSH key and looks for what it needs there.`);
+  }
+
+  /** The check of the server failed: the guide, with what it got, and the SSH key question again. Nothing runs there meanwhile. */
+  private keyRefuted(problem: string): void {
+    const s = this.state;
+    const ap = s.autopilot;
+    if (!ap?.remote) return;
+    Object.assign(ap, { keyReady: false, serverProblem: problem, guided: true });
+    this.autopilotLine(`could not use ${ap.remote.host}: ${problem}. It waits for you; the guide below says how to set the key up.`);
+    this.guide(sshGuide(ap.remote.host, guideSystem(process.platform), problem));
+    if (!s.waiting) this.askKey();
+    this.save();
+  }
+
+  /** The autopilot hands the run back to you (a limit reached, a job that kept failing, Esc): it waits for /resume. */
+  private holdAutopilot(reason: string): void {
+    const ap = this.state.autopilot;
+    if (!ap?.on || ap.held) return;
+    ap.held = reason;
+    this.autopilotLine(`stopped: ${reason}. It never raises a limit; /resume goes on, and it drives again.`);
+    this.save();
+  }
+
+  /**
+   * A job failed twice while the autopilot drives: started again after 5, 15, then 45 minutes (Esc ends the wait); true
+   * when it was. A limit reached is never retried, and neither is a job once its retries are spent.
+   */
+  private async autoRetry(): Promise<boolean> {
+    const ap = this.state.autopilot;
+    const key = this.failedKey;
+    if (!this.canRetry() || !ap || !key) return false;
+    const minutes = RETRY_MINUTES[ap.retries]!;
+    ap.retries += 1;
+    this.autopilotLine(`${this.budgetReached}: it starts it again in ${minutes} min (${ap.retries} of ${RETRY_MINUTES.length}).`);
+    this.save();
+    await this.pause(minutes * 60_000);
+    if (this.loop.stopping) return true;
+    this.budgetReached = null;
+    this.failure = null;
+    this.failedKey = null;
+    this.loop.forgetFailures((k) => k === key);
+    return true;
+  }
+
+  private canRetry(): boolean {
+    const ap = this.state.autopilot;
+    return !!ap?.on && !ap.held && !!this.failedKey && ap.retries < RETRY_MINUTES.length;
+  }
+
+  /** Waits `ms`, or until the run stops. */
+  private pause(ms: number): Promise<void> {
+    if (this.o.sleep) return this.o.sleep(ms);
+    const signal = this.loop.signal;
+    return new Promise((resolve) => {
+      const t = setTimeout(done, ms);
+      function done() {
+        clearTimeout(t);
+        signal.removeEventListener("abort", done);
+        resolve();
+      }
+      signal.addEventListener("abort", done);
+    });
   }
 
   /** A new research question: the survey starts again; a verified source stays verified, so the source ledger is kept. */
@@ -937,6 +1305,7 @@ export class ResearchRun {
     if (s.waiting?.requestId === request.id) s.waiting = null;
     if (response.kind !== "answered") {
       ledgerClose(s.clarifications, request.id, "cancelled", nowIso(), request.callId);
+      if (this.autoIds.delete(request.id)) this.autopilotLine("left the advisor's questions unanswered: while it drives, the advisor decides what it cannot know");
       this.save();
       return;
     }
@@ -1000,7 +1369,8 @@ export class ResearchRun {
       const handed = this.experiments.untold();
       if (handed) return { kind: "handover", batches: handed };
       if (s.answered.includes(2) && !s.told.includes("phase 2")) return { kind: "experiments_done" };
-      return !s.runSetups.length && !s.waiting ? { kind: "run_setup" } : null;
+      // While the autopilot waits for its server, the run setup waits too (it would put every batch there).
+      return !s.runSetups.length && !s.waiting && !awaitsServer(s) ? { kind: "run_setup" } : null;
     }
     if (s.stage === 3) {
       if (s.answered.includes(3) && !s.told.includes("phase 3")) return { kind: "paper_done" };
@@ -1019,14 +1389,17 @@ export class ResearchRun {
     this.reopen();
     if (this.budgetReached) {
       // A job failed twice: the advisor tells the user what happened before the run stops (once; its own failure is only warned).
+      // While the autopilot will start the job again, the advisor tells nothing yet.
       const f = this.failure;
-      if (f && !f.told && !this.loop.busy.has(this.advisor.name)) {
+      if (f && !f.told && !this.loop.busy.has(this.advisor.name) && !this.canRetry()) {
         f.told = true;
         const occasion: AdvisorOccasion = { kind: "failure", failure: f.failure };
         this.loop.start({ kind: "advisor", occasion }, () => this.advisorTurn(occasion));
       }
       return;
     }
+    // The autopilot waits for its server: the SSH key question comes before anything else is asked.
+    if (this.keyOwed()) this.askKey();
     if (!this.loop.busy.has(this.advisor.name)) {
       const occasion = this.advisorOccasion();
       if (occasion) this.loop.start({ kind: "advisor", occasion }, () => this.advisorTurn(occasion));
@@ -1070,7 +1443,7 @@ export class ResearchRun {
         this.state.sourcesRetried = true;
         this.save();
       });
-      case "contract": case "contract_check": case "code": case "run_review": case "watch": case "score": return this.experiments.execute(job);
+      case "contract": case "contract_check": case "code": case "run_review": case "watch": case "score": case "server": case "remote": return this.experiments.execute(job);
       case "paper": case "paper_review": return this.paper.execute(job);
     }
   }
@@ -1094,10 +1467,13 @@ export class ResearchRun {
 
   /** A job failed (`n`: its failures in this process): told; the second time, the run stops starting work and says why. */
   private jobFailed(job: Job, member: string | null, e: Error, n: number): void {
-    const text = e.message.split("\n")[0]!;
+    // Its first line, with the first of the problems that line introduces (…, so no further attempt was made:).
+    const [first = "", next] = e.message.split("\n");
+    const text = first.endsWith(":") && next ? `${first} ${next.replace(/^- /, "")}` : first;
     this.o.bus.emit({ type: "warning", text: `${member ?? "agentduo"} (${job.kind}) failed: ${e.message}` });
     if (n < 2) return;
     this.budgetReached = job.kind === "advisor" ? `the advisor failed twice (${text})` : `${member ?? "agentduo"} could not do its ${job.kind} job (${text})`;
+    this.failedKey = jobKey(job);
     if (job.kind !== "advisor" && !this.failure) {
       this.failure = { told: false, failure: { job: job.kind, unit: "unit" in job ? String(job.unit) : null, member, error: text, spentSec: this.failedSeconds(job) } };
     }
@@ -1109,13 +1485,13 @@ export class ResearchRun {
     return this.state.messages.flatMap((m) => m.attachments ?? []);
   }
 
-  private crewHost(): CrewHost {
+  private crewHost(signal: AbortSignal = this.loop.signal): CrewHost {
     return {
       runner: this.runner, cfg: this.o.cfg, state: this.state, files: () => this.files(),
       filesText: (list, continued) => (list.length
         ? `## ${continued ? "New files the user attached" : "Files the user attached"}\n${RESEARCH_FILES}\n${attachmentLines(list, (a) => attachmentFile(this.o.store.runsDir, a))}`
         : ""),
-      signal: this.loop.signal, budget: this.callBudget(), save: () => this.save(),
+      signal, budget: this.callBudget(), save: () => this.save(),
       budgetReached: (reason) => {
         this.budgetReached = reason;
       },
@@ -1157,8 +1533,10 @@ export class ResearchRun {
       });
       emit();
     };
+    // A plan's calls stop with Esc, and with the plan when you drop it.
+    const stop = o.unit && (kind === "plan" || kind === "critique") ? this.planStop(o.unit) : null;
     try {
-      const { data } = await callMember<T>(this.crewHost(), {
+      const { data } = await callMember<T>(this.crewHost(stop ? AbortSignal.any([this.loop.signal, stop.signal]) : this.loop.signal), {
         member: { name: m.name, backend: m.backend, profile: researchProfile(m) }, kind, schemaName, task: o.unit,
         sessionKey: o.unit ? `${m.name}@${o.unit}${o.purpose ? `:${o.purpose}` : ""}` : m.name, cwd: o.cwd ?? this.o.workspace,
         identity: this.identities!.roles[m.role].text, build, ...(o.check ? { check: o.check } : {}), crew: "research",
@@ -1182,7 +1560,7 @@ export class ResearchRun {
       this.save();
       return data;
     } catch (e) {
-      if (e instanceof Interrupted) end("stopped", { error: this.budgetReached ? jobError(this.budgetReached) : "stopped" });
+      if (e instanceof Interrupted) end("stopped", { error: this.budgetReached ? jobError(this.budgetReached) : stop?.signal.aborted && !this.loop.signal.aborted ? "dropped at your request" : "stopped" });
       else end("failed", { error: jobError((e as Error).message) });
       this.save();
       throw e;
@@ -1222,8 +1600,10 @@ export class ResearchRun {
           : occasion.kind === "handover" ? this.experiments.handoverSection(occasion.batches)
             : occasion.kind === "experiments_done" ? [this.experimentsSection(), verdictsSection(s)].join("\n\n")
               : s.stage === 2 ? this.experimentsSection() : s.stage === 3 ? this.paperSection() : "";
+    const ap = s.autopilot;
+    const extraAll = ap?.on && !ap.held && s.stage >= 2 ? [extra, autopilotSection(ap)].filter(Boolean).join("\n\n") : extra;
     const turn = () => this.call<AdvisorOut>(a, "advisor", "research_advisor", (session) => advisorPrompt({
-      ...this.parts(a), ...session, occasion, seenMessages: session.identity ? 0 : seen, status: this.status(), extra,
+      ...this.parts(a), ...session, occasion, seenMessages: session.identity ? 0 : seen, status: this.status(), extra: extraAll,
     }), {
       unit: null, title: ADVISOR_TITLE[occasion.kind] ?? "The advisor's turn",
       check: (d) => [
@@ -1273,7 +1653,11 @@ export class ResearchRun {
       case "run_setup":
         // A batch or its outputs asked about now are asked again under the setup you approve.
         this.closeRequest((w) => w.kind === "batch" || w.kind === "upload");
-        this.experiments.newSetup(act.run_setup);
+        // The autopilot's place, hours and time per run, whatever the advisor wrote of them.
+        this.experiments.newSetup(s.autopilot?.on ? autopilotSetup(act.run_setup, s.autopilot) : act.run_setup);
+        break;
+      case "drop_plans":
+        this.askDrop(act.drop_plans.ideas.map((x) => x.trim()));
         break;
       case "send_back":
         this.closeRequest((w) => w.kind === "batch" && (w.subject ?? "").split(",").includes(act.send_back.batch.trim()));
@@ -1320,9 +1704,9 @@ export class ResearchRun {
       setup ? `Run setup v${setup.version}: ${setup.version === s.approvedRunSetup ? "approved" : setup.declined ? "the user asked for changes" : "waits for the user's approval"}.` : "No run setup yet.",
       thisMachine(),
       ...s.batches.filter((b) => b.decision === null).map((b) => `Waiting for the user's decision: ${b.id}, ${b.kind === "eval" ? `the check of ${b.idea}'s evaluator (only the ` +
-        "evaluator runs, on the PI's sample and wrong outputs)" : `${b.idea}'s ${b.kind} batch`}:\n${batchLines(s.runs.filter((r) => r.batch === b.id))}`),
+        "evaluator runs, on the PI's sample and wrong outputs)" : `${b.idea}'s ${b.kind} batch`}:\n${envLines(b)}${batchLines(batchRuns(s, b.id))}`),
       ...s.batches.filter((b) => b.decision === "elsewhere").map((b) => {
-        const runs = s.runs.filter((r) => r.batch === b.id && r.state === "waiting");
+        const runs = batchRuns(s, b.id).filter((r) => r.state === "waiting");
         const at = (rel: string) => join(this.o.workspace, rel).replace(/\\/g, "/");
         const dir = s.experiments.find((e) => e.idea === b.idea)?.dir;
         return runs.length ? `Waiting for the outputs of ${b.id}, ${b.idea}'s ${b.kind} batch, run ${awayText(approvedSetup(s))}: the user copies the experiment's ` +
@@ -1344,6 +1728,11 @@ export class ResearchRun {
   }
 
   /** Posts the advisor's words to the chat. */
+  /** agentduo's own guide in the chat (shown where the advisor speaks, as Markdown); not the advisor's words, so in none of its prompts. */
+  private guide(text: string): void {
+    this.o.bus.emit({ type: "research.message", runId: this.id, from: "advisor", text, seq: nextSeq(this.state) });
+  }
+
   private say(text: string): void {
     const s = this.state;
     const seq = nextSeq(s);
@@ -1639,16 +2028,22 @@ export class ResearchRun {
     const gap = s.gaps.find((g) => g.id === idea.gap) ?? null;
     const last = plan.critiques.at(-1);
     const issues = last && last.version === plan.versions.length ? last.issues.map((x) => x.id) : [];
+    const previous = plan.versions.at(-1) ?? null;
     const out = await this.call<PlanOut>(pi, "plan", "research_plan", (session) => planPrompt({ ...this.parts(pi), ...session, brief, idea, plan, gap }), {
-      unit, check: (d) => planProblems(d, issues, s),
+      unit, check: (d) => planProblems(d, issues, s, { previous, note: !!plan.note }),
     });
     if (plan.status !== "drafting" || plan.versions.length !== plan.critiques.length) return;
     const { map: sourceMap } = addSources(s.sources, out.sources, pi.name);
-    const { map: claimMap } = addClaims(s.claims, out.claims.map(({ replaces: _r, ...c }) => c), { by: pi.name, in: `plan:${unit}`, sourceMap, sources: s.sources });
+    // A statement an earlier version gave is the ledger's already: given again, it keeps its id and adds nothing.
+    const { map: claimMap, reused } = addClaims(s.claims, out.claims.map(({ replaces: _r, ...c }) => c), {
+      by: pi.name, in: `plan:${unit}`, sourceMap, sources: s.sources, reuse: true,
+    });
+    plan.repeated = reused.length ? reused : null;
     const all = { ...sourceMap, ...claimMap };
-    const body = structuredClone(out.plan);
-    body.supports = rewriteMarkers(body.supports, all);
-    body.refutes = rewriteMarkers(body.refutes, all);
+    // A part given null is the version before's, word for word; only the parts given are the PI's new words.
+    const body = revisedPlan(previous, out.plan);
+    if (out.plan.supports !== null) body.supports = rewriteMarkers(body.supports, all);
+    if (out.plan.refutes !== null) body.refutes = rewriteMarkers(body.refutes, all);
     plan.versions.push(body);
     (plan.answers ??= [])[plan.versions.length - 1] = out.answers;
     if (plan.note) plan.note = null;
@@ -1666,13 +2061,14 @@ export class ResearchRun {
     const idea = s.ideas.find((x) => x.id === unit)!;
     const blocking = this.o.cfg.quality_gates.blocking_severities;
     const version = plan.versions.length;
+    const previous = plan.critiques.at(-1);
+    const review = reviewContext(plan.versions, plan.critiques, PLAN_PARTS, blocking);
     const out = await this.call<CritiqueOut>(m, "critique", "research_critique", (session) => critiquePrompt({ ...this.parts(m), ...session, brief, idea, plan, blocking }), {
-      unit, purpose: "critique", check: (d) => critiqueProblems(d, blocking, s),
+      unit, purpose: "critique", check: (d) => critiqueProblems(d, blocking, s, review),
     });
     if (plan.critiques.length >= version || plan.status !== "drafting") return;
     addSources(s.sources, out.sources, m.name);
-    const issues = out.issues.map((x) => ({ id: x.key, severity: x.severity, kind: x.kind, issue: x.issue.trim() }));
-    const previous = plan.critiques.at(-1);
+    const issues: PlanIssue[] = out.issues.map((x) => keptIssue(x, review));
     plan.critiques.push({ version, by: m.name, sameCli: m.backend === pi.backend, verdict: out.verdict, issues });
     const blockers = (list: typeof issues) => list.filter((x) => blocking.includes(x.severity)).map((x) => x.id).sort().join(",");
     // The versions you allowed it when it was contested, else the run's limit (a number, or until the critic agrees).
@@ -1731,6 +2127,14 @@ ${asked.join("\n")}` : "";
     this.writeDossierFile("REPORT.md", renderReport(this.state));
   }
 
+  /** A folder of the dossier renamed, in the run's copy and in your folder, its files' digests with it (undo checks them). */
+  private moveDossierFolder(from: string, to: string): void {
+    const s = this.state;
+    const roots = [join(this.o.store.dir, "dossier"), ...(s.written ? [join(this.o.workspace, s.written.dir)] : [])];
+    for (const root of roots) if (existsSync(join(root, from))) renameSync(join(root, from), join(root, to));
+    if (s.written) s.written.files = s.written.files.map((f) => f.path.startsWith(`${from}/`) ? { ...f, path: `${to}${f.path.slice(from.length)}` } : f);
+  }
+
   /**
    * A file of the dossier: into the run's copy and, unless /research undo removed it, the dossier's folder in the
    * workspace, with its digest (undo checks it).
@@ -1772,11 +2176,14 @@ export function undoResearch(runsDir: string, id: string, workspace: string): st
   return `removed ${w.dir} (${w.files.length} files)${kept}`;
 }
 
-/** Aborts a saved research run whose process is gone (a paused one): its runs still running on this machine are stopped. */
-export function abortResearch(runsDir: string, id: string): void {
+/**
+ * Aborts a saved research run whose process is gone (a paused one): its runs still running on this machine, or on the
+ * autopilot's server, are stopped (`workspace`: where its dossier is).
+ */
+export function abortResearch(runsDir: string, id: string, workspace: string): void {
   const store = ResearchStore.open(runsDir, id);
   const state = store.load();
-  killRuns(state);
+  killRuns(state, workspace);
   state.phase = "ABORTED";
   state.phases.push({ phase: "ABORTED", at: nowIso() });
   store.save(state);
@@ -1815,5 +2222,7 @@ export function researchStatusText(s: ResearchState): string {
       ? "Plans the critic did not pass are contested: /research continue asks whether the PI should revise them." : "",
     s.phase === "DONE" && s.stage === 2 && s.experiments.some(contractContested)
       ? "Contracts the checks did not pass ended their experiments without a verdict: /research continue asks whether the PI should revise them." : "",
+    s.phase === "DONE" && s.stage >= 2 && s.experiments.some((e) => stoppedAtFixes(e))
+      ? "Experiments the critic still sent back at the fix limit ended without a verdict: /research continue asks whether their engineers go on fixing them." : "",
   ].filter(Boolean).join("\n");
 }

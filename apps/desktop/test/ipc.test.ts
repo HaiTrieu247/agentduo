@@ -1,8 +1,11 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { parseDesktopRequest, ProtocolError, trustedSender, type SenderInfo } from "../src/shared/protocol.js";
+import { parseDesktopRequest, ProtocolError, trustedSender, type CliRunResult, type CliStatus, type SenderInfo } from "../src/shared/protocol.js";
+import type { Fetch, SetupRunner } from "../src/main/cli-setup.js";
+import type { Runner } from "../src/main/settings.js";
+import type { Check } from "@agentduo/engine/system/doctor";
 import { Dispatcher, type DispatcherOptions } from "../src/main/ipc.js";
 import { LogBuffer } from "../src/main/diagnostics.js";
 import { PreferencesStore } from "../src/main/preferences.js";
@@ -50,6 +53,12 @@ describe("parseDesktopRequest", () => {
     expect(parseDesktopRequest({ method: "research.read", projectId: null })).toEqual({ method: "research.read", projectId: null });
     expect(parseDesktopRequest({ method: "research.save", projectId: null, scope: "project", members, path: "/etc" })).toEqual({ method: "research.save", projectId: null, scope: "project", members });
     expect(parseDesktopRequest({ method: "research.reset", projectId: null, scope: "global", members })).toEqual({ method: "research.reset", projectId: null, scope: "global" });
+    // A CLI's update names the command the card showed (main runs only its own); the latest versions name nothing.
+    expect(parseDesktopRequest({ method: "cli.latest", url: "https://evil.example" })).toEqual({ method: "cli.latest" });
+    const command = ["/Users/u/.local/bin/claude", "update"];
+    expect(parseDesktopRequest({ method: "cli.update", projectId: null, backend: "claude", command })).toEqual({ method: "cli.update", projectId: null, backend: "claude", command });
+    expect(parseDesktopRequest({ method: "cli.install", projectId: "0123456789abcdef", backend: "codex", command: ["npm", "install"] }).method).toBe("cli.install");
+    expect(parseDesktopRequest({ method: "cli.doctor", projectId: null, backend: "codex" })).toEqual({ method: "cli.doctor", projectId: null, backend: "codex" });
   });
 
   it("refuses unknown methods, paths for ids, bad preferences and chat messages that mean nothing here", () => {
@@ -95,6 +104,14 @@ describe("parseDesktopRequest", () => {
       { method: "research.save", projectId: null, scope: "global", members: "advisor" },
       { method: "research.save", projectId: null, scope: "global", members: Array.from({ length: 51 }, () => ({ role: "scout", level: "mid", cli: "claude" })) },
       { method: "research.reset", projectId: null, scope: "/" },
+      { method: "cli.update", projectId: null, backend: "gemini", command: ["gemini", "update"] },
+      { method: "cli.update", projectId: null, backend: "claude", command: "claude update" },
+      { method: "cli.update", projectId: null, backend: "claude", command: [] },
+      { method: "cli.update", projectId: null, backend: "claude", command: ["claude", ""] },
+      { method: "cli.update", projectId: null, backend: "claude", command: ["claude", "update\n rm -rf /"] },
+      { method: "cli.update", projectId: null, backend: "claude", command: Array.from({ length: 9 }, () => "x") },
+      { method: "cli.install", projectId: "../x", backend: "codex", command: ["npm"] },
+      { method: "cli.doctor", projectId: null, backend: "../codex" },
       "app.state",
       null,
     ];
@@ -310,5 +327,94 @@ describe("Dispatcher", () => {
     await d.handle(good, { method: "link.open", link: "agentduo-website" });
     expect(opened[2]).toBe("https://agentduo.netlify.app/");
     expect(await d.handle(good, { method: "folder.open", projectId: null, folder: "userData" })).toEqual({ ok: true, result: { opened: dir } });
+  });
+
+  describe.skipIf(process.platform === "win32")("a CLI's update, install, Doctor and latest version", () => {
+    /** Claude Code from its own installer (a link into its versions folder), npm on the PATH, and no Codex. */
+    function machine() {
+      const versions = join(dir, ".local", "share", "claude", "versions");
+      mkdirSync(versions, { recursive: true });
+      writeFileSync(join(versions, "9.0.0"), "#!/bin/sh\n");
+      chmodSync(join(versions, "9.0.0"), 0o755);
+      mkdirSync(join(dir, ".local", "bin"));
+      symlinkSync(join(versions, "9.0.0"), join(dir, ".local", "bin", "claude"));
+      mkdirSync(join(dir, "bin"));
+      writeFileSync(join(dir, "bin", "npm"), "#!/bin/sh\n");
+      chmodSync(join(dir, "bin", "npm"), 0o755);
+      return { claude: join(dir, ".local", "bin", "claude"), npm: join(dir, "bin", "npm") };
+    }
+    const run: Runner = async (_cmd, args) => {
+      if (args[0] === "--version") return { code: 0, stdout: "9.0.0 (Claude Code)\n", stderr: "", timedOut: false };
+      if (args[0] === "auth") return { code: 0, stdout: JSON.stringify({ loggedIn: true }), stderr: "", timedOut: false };
+      return { code: 0, stdout: "--output-format --verbose --json-schema --permission-prompts --no-session-persistence --resume --input-format --permission-prompt-tool", stderr: "", timedOut: false };
+    };
+    const env = () => ({ HOME: dir, PATH: [join(dir, ".local", "bin"), join(dir, "bin")].join(":"), ...userConfigEnv(join(dir, "config")) });
+
+    it("runs only the command main finds for the CLI as it is now, once at a time, then checks both again and runs its Doctor", async () => {
+      const ran: string[][] = [];
+      let release: () => void = () => undefined;
+      let hold = false;
+      const runSetup: SetupRunner = async (cmd, args) => {
+        ran.push([cmd, ...args]);
+        if (hold) await new Promise<void>((resolve) => (release = resolve));
+        return { code: 0, stdout: "Updated to 9.1.0\n", stderr: "", timedOut: false };
+      };
+      const { d } = dispatcher({ run, runSetup, env });
+      const paths = machine();
+      const status = await d.handle(good, { method: "cli.status", projectId: null }) as { ok: true; result: { clis: CliStatus[] } };
+      const [claude, codex] = status.result.clis;
+      expect(claude!.setup).toEqual({ method: "native", how: "Claude Code's installer", command: [paths.claude, "update"], hint: null });
+      expect(codex).toMatchObject({ state: "missing", setup: { method: "none", command: [paths.npm, "install", "--global", "@openai/codex@latest"] } });
+
+      // Not the command main finds, or the wrong one of update and install: nothing runs.
+      expect(await d.handle(good, { method: "cli.update", projectId: null, backend: "claude", command: ["/bin/sh", "-c", "echo hi"] }))
+        .toEqual({ ok: false, error: "The CLI changed since the page showed it: Recheck, then try again." });
+      expect((await d.handle(good, { method: "cli.install", projectId: null, backend: "claude", command: [paths.claude, "update"] })).ok).toBe(false);
+      expect((await d.handle(good, { method: "cli.update", projectId: null, backend: "codex", command: [paths.npm, "install", "--global", "@openai/codex@latest"] })).ok).toBe(false);
+      expect(ran).toEqual([]);
+
+      const updated = await d.handle(good, { method: "cli.update", projectId: null, backend: "claude", command: [paths.claude, "update"] }) as { ok: true; result: CliRunResult };
+      expect(updated.ok).toBe(true);
+      expect(updated.result.ran).toEqual({ command: [paths.claude, "update"], code: 0, timedOut: false, output: "Updated to 9.1.0" });
+      expect(updated.result.clis.map((c) => c.backend)).toEqual(["claude", "codex"]);
+      expect(updated.result.checks.map((c) => c.ok)).toEqual([true, true]);
+      expect(updated.result.checks[0]!.message).toBe(`claude CLI: ${paths.claude} (9.0.0 (Claude Code))`);
+
+      // One at a time per CLI: a second while the first runs is refused.
+      hold = true;
+      const first = d.handle(good, { method: "cli.install", projectId: null, backend: "codex", command: [paths.npm, "install", "--global", "@openai/codex@latest"] });
+      await expect.poll(() => ran.length).toBe(2);
+      expect(await d.handle(good, { method: "cli.install", projectId: null, backend: "codex", command: [paths.npm, "install", "--global", "@openai/codex@latest"] }))
+        .toEqual({ ok: false, error: "An install of codex is running already." });
+      release();
+      expect((await first).ok).toBe(true);
+      expect(ran).toEqual([[paths.claude, "update"], [paths.npm, "install", "--global", "@openai/codex@latest"]]);
+    });
+
+    it("runs one CLI's Doctor, and looks the latest versions up once a while, never in a test profile", async () => {
+      const urls: string[] = [];
+      const fetch: Fetch = async (url) => {
+        urls.push(url);
+        return { ok: true, status: 200, json: async () => ({ version: url.includes("codex") ? "0.170.0" : "2.2.0" }) };
+      };
+      const { d } = dispatcher({ run, env, fetch });
+      machine();
+      const doctor = await d.handle(good, { method: "cli.doctor", projectId: null, backend: "claude" }) as { ok: true; result: { checks: Check[] } };
+      expect(doctor.result.checks.map((c) => c.message)).toEqual([
+        `claude CLI: ${join(dir, ".local", "bin", "claude")} (9.0.0 (Claude Code))`,
+        "claude supports --output-format, --verbose, --json-schema, --permission-prompts, --no-session-persistence, --resume, --input-format, --permission-prompt-tool",
+      ]);
+      expect((await d.handle(good, { method: "cli.doctor", projectId: null, backend: "codex" }) as { ok: true; result: { checks: Check[] } }).result.checks)
+        .toEqual([{ ok: false, required: true, message: "codex CLI not found (bin: 'codex')" }]);
+      const latest = { claude: { version: "2.2.0", error: null }, codex: { version: "0.170.0", error: null } };
+      expect(await d.handle(good, { method: "cli.latest" })).toEqual({ ok: true, result: latest });
+      expect(await d.handle(good, { method: "cli.latest" })).toEqual({ ok: true, result: latest });
+      expect(urls).toEqual(["https://registry.npmjs.org/@anthropic-ai%2Fclaude-code/latest", "https://registry.npmjs.org/@openai%2Fcodex/latest"]);
+      rmSync(dir, { recursive: true, force: true });
+      const { d: test } = dispatcher({ run, env, fetch, npmRegistry: null });
+      const none = { version: null, error: "not looked up in a test profile" };
+      expect(await test.handle(good, { method: "cli.latest" })).toEqual({ ok: true, result: { claude: none, codex: none } });
+      expect(urls).toHaveLength(2);
+    });
   });
 });

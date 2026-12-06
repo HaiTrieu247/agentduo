@@ -81,14 +81,44 @@ export function claimProblems(items: readonly IncomingClaim[], ctx: { sourceKeys
   return problems;
 }
 
-/** Takes a result's statements into the ledger, with ids of agentduo's; `sourceMap`: the result's source keys to the ledger's ids. */
-export function addClaims(ledger: Claim[], items: readonly IncomingClaim[], o: { by: string; in: string; sourceMap: Record<string, string>; sources: readonly Source[] }): { map: Record<string, string>; added: string[] } {
+/** What makes two statements one: their kind and their words (the ledger's ids in their markers), white space aside. */
+export const statementKey = (kind: Claim["kind"], text: string): string => `${kind}|${text.replace(/\s+/g, " ").trim()}`;
+
+/**
+ * Takes a result's statements into the ledger, with ids of agentduo's; `sourceMap`: the result's source keys to the ledger's ids.
+ * `reuse`: a statement the ledger already holds in force at the same place (`in`), word for word once its markers are the
+ * ledger's ids, is that statement: its key takes the ledger's id and nothing is added (`reused`, each id once). A revised
+ * plan gives again what an earlier version gave; taken as new, every version would add it once more.
+ */
+export function addClaims(ledger: Claim[], items: readonly IncomingClaim[], o: { by: string; in: string; sourceMap: Record<string, string>; sources: readonly Source[]; reuse?: boolean }): { map: Record<string, string>; added: string[]; reused: string[] } {
   const map: Record<string, string> = {};
+  const reused: string[] = [];
+  if (o.reuse) {
+    const held = new Map<string, string>();
+    for (const c of ledger) if (!c.withdrawn && c.in === o.in && !held.has(statementKey(c.kind, c.text))) held.set(statementKey(c.kind, c.text), c.id);
+    const keys = new Set(items.map((i) => i.key));
+    // An inference names in its text the statements it rests on: its words are the ledger's only once theirs are.
+    for (let found = true; found;) {
+      found = false;
+      for (const item of items) {
+        if (map[item.key]) continue;
+        const text = rewriteMarkers(item.text.trim(), { ...o.sourceMap, ...map });
+        if (markers(text).some((t) => keys.has(t))) continue;
+        const id = held.get(statementKey(item.kind, text));
+        if (!id) continue;
+        map[item.key] = id;
+        if (!reused.includes(id)) reused.push(id);
+        found = true;
+      }
+    }
+  }
+  const kept = new Set(Object.keys(map));
   let next = ledger.reduce((n, c) => Math.max(n, Number(c.id.slice(1)) || 0), 0);
-  for (const item of items) map[item.key] = `C${++next}`;
+  for (const item of items) map[item.key] ??= `C${++next}`;
   const all = { ...o.sourceMap, ...map };
   const added: string[] = [];
   for (const item of items) {
+    if (kept.has(item.key)) continue;
     const id = map[item.key]!;
     ledger.push({
       id, kind: item.kind, text: rewriteMarkers(item.text.trim(), all),
@@ -99,7 +129,7 @@ export function addClaims(ledger: Claim[], items: readonly IncomingClaim[], o: {
     added.push(id);
   }
   recheckClaims(ledger, o.sources);
-  return { map, added };
+  return { map, added, reused };
 }
 
 /** The inferences that rest, through other inferences, on themselves. */

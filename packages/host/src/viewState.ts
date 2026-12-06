@@ -3,7 +3,7 @@
 import type { ChatStatus } from "@agentduo/engine/chat/chat";
 import type { Attachment } from "@agentduo/engine/inputs/attachment-types";
 import type { ClarificationAnswer, ClarificationEntry, ClarificationQuestion, ClarificationRequest, ClarificationStatus } from "@agentduo/engine/clarification/clarification";
-import { AGENT_NAMES, CLAUDE_EFFORTS, CLAUDE_MODELS, CODEX_EFFORTS, type Backend, type PipelineProfile } from "@agentduo/engine/chat/commands";
+import { AGENT_NAMES, CLAUDE_EFFORTS, CLAUDE_MODELS, CODEX_EFFORTS, modelName, type Backend, type PipelineProfile } from "@agentduo/engine/chat/commands";
 import type { CodexCatalog } from "@agentduo/engine/config/models";
 import type { SettingsView } from "@agentduo/engine/config/settings";
 import type { UsageReport } from "@agentduo/engine/system/usage";
@@ -343,6 +343,8 @@ function onResearch(s: ViewState, e: Extract<DuoEvent, { type: `research.${strin
       return e.from === "advisor" ? push(s, { kind: "pm", text: e.text, who: "Advisor" }) : s;
     case "research.document":
       return push(s, { kind: "document", docKind: e.kind, title: e.title, text: e.text });
+    case "research.autopilot":
+      return push(s, { kind: "info", text: `Autopilot: ${e.text}`, tone: "info" });
     case "research.finished": {
       // A done run's last word is the advisor's answer (its summary, and where the dossier is): nothing more to add.
       const over = e.outcome === "done" || e.outcome === "aborted";
@@ -555,7 +557,7 @@ function onEvent(s: ViewState, e: DuoEvent, now: number): ViewState {
       return onTeam(s, e, now);
     case "research.started": case "research.phase": case "research.member": case "research.activity": case "research.ledger": case "research.retry":
     case "research.usage": case "research.job": case "research.run": case "research.progress":
-    case "research.message": case "research.document": case "research.finished":
+    case "research.message": case "research.document": case "research.autopilot": case "research.finished":
       return onResearch(s, e, now);
     case "phase.started":
       return {
@@ -1007,7 +1009,7 @@ export function modelOptions(s: ViewState, backend: Backend): { value: string; o
   const listed = backend === "claude" ? CLAUDE_MODELS : codex?.models ?? [];
   const options: PickOption[] = [
     { value: "default", label: "Default", detail: known ? `${own} · ${known}` : own },
-    ...(set && !listed.some((m) => m.id === set) ? [{ value: set, label: set, detail: "set in the configuration" }] : []),
+    ...(set && !listed.some((m) => m.id === set) ? [{ value: set, label: modelName(set), detail: set === modelName(set) ? "set in the configuration" : `${set}, set in the configuration` }] : []),
     ...listed.map((m) => ({ value: m.id, label: m.label, detail: m.description })),
   ];
   const note = backend === "claude" ? null : !codex ? "Reading Codex's models…" : codex.reason ? `Codex's models: ${codex.reason}` : null;
