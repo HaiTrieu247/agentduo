@@ -14468,16 +14468,31 @@ var CODEX_EFFORTS = ["minimal", "low", "medium", "high", "xhigh", "max"];
 var CODEX_PRESETS = ["read-only", "auto", "full-access", "default"];
 var RULE_KINDS = ["allow", "deny", "remove"];
 var CLAUDE_MODELS = [
-  ["fable", "Fable", "the latest Fable model"],
-  ["opus", "Opus", "the latest Opus model"],
-  ["sonnet", "Sonnet", "the latest Sonnet model"],
-  ["haiku", "Haiku", "the latest Haiku model, the fastest"],
-  ["fable[1m]", "Fable (1M context)", "the latest Fable model with a 1M-token context"],
-  ["opus[1m]", "Opus (1M context)", "the latest Opus model with a 1M-token context"],
-  ["sonnet[1m]", "Sonnet (1M context)", "the latest Sonnet model with a 1M-token context"],
-  ["best", "Best", "the most capable model your account can use"],
-  ["opusplan", "Opus Plan", "Opus while planning, Sonnet otherwise"]
+  ["claude-fable-5-2", "Fable 5.2", "the newest Fable; Claude Code 2.1.337 knows it, 2.1.318 does not"],
+  ["claude-fable-5-1", "Fable 5.1", "what fable means up to Claude Code 2.1.318"],
+  ["claude-opus-5-5", "Opus 5.5", "the newest Opus"],
+  ["claude-sonnet-5-5", "Sonnet 5.5", "the newest Sonnet"],
+  ["claude-haiku-5-5", "Haiku 5.5", "the newest Haiku, the fastest"],
+  ["claude-fable-5-2[1m]", "Fable 5.2 (1M context)", "Fable 5.2 with a 1M-token context"],
+  ["claude-opus-5-5[1m]", "Opus 5.5 (1M context)", "Opus 5.5 with a 1M-token context"],
+  ["claude-sonnet-5-5[1m]", "Sonnet 5.5 (1M context)", "Sonnet 5.5 with a 1M-token context"],
+  ["fable", "Newest Fable (fable)", "an alias: the newest Fable your Claude Code knows (2.1.318: Fable 5.1)"],
+  ["opus", "Newest Opus (opus)", "an alias: the newest Opus your Claude Code knows"],
+  ["sonnet", "Newest Sonnet (sonnet)", "an alias: the newest Sonnet your Claude Code knows"],
+  ["haiku", "Newest Haiku (haiku)", "an alias: the newest Haiku your Claude Code knows"],
+  ["best", "Best (best)", "an alias: the most capable model your account can use"],
+  ["opusplan", "Opus Plan (opusplan)", "an alias: Opus while planning, Sonnet otherwise"]
 ].map(([id, label, description]) => ({ id, label, description, efforts: null, defaultEffort: null }));
+var FAMILIES = { fable: "Fable", opus: "Opus", sonnet: "Sonnet", haiku: "Haiku" };
+function modelName(id) {
+  const listed = CLAUDE_MODELS.find((m2) => m2.id === id);
+  if (listed) return listed.label;
+  const m = /^claude-(fable|opus|sonnet|haiku)-(\d+)-(\d{1,2})(?:-\d{8})?(\[1m\])?$/i.exec(id);
+  if (m) return `${FAMILIES[m[1].toLowerCase()]} ${m[2]}.${m[3]}${m[4] ? " (1M context)" : ""}`;
+  const alias = /^(fable|opus|sonnet|haiku)(\[1m\])?$/i.exec(id);
+  if (alias) return `Newest ${FAMILIES[alias[1].toLowerCase()]}${alias[2] ? ", 1M context" : ""} (${id})`;
+  return id;
+}
 var AGENT_NAMES = { claude: "Claude", codex: "Codex" };
 var COMMANDS = [
   { name: "/claude", usage: "/claude <question>", description: "ask Claude Code; /claude alone sends your next messages to Claude", args: true },
@@ -14485,7 +14500,7 @@ var COMMANDS = [
   { name: "/pipeline", usage: "/pipeline [--profile lightweight|standard|thorough] <task>", description: "run the full workflow: plan \u2192 critique \u2192 finalize \u2192 implement \u2192 verify \u2192 review", args: true },
   { name: "/discuss", usage: "/discuss <question>", description: "the recipient answers, the other agent reviews, they revise until they agree, then Codex sums it up", args: true },
   { name: "/team", usage: "/team <request> | status | members | abort | undo [run]", description: "hand the request to a team (PM, techlead, devs, testers): you talk to the PM only", args: true },
-  { name: "/research", usage: "/research <question> | status | abort | undo [run] | continue [run]", description: "hand a research question to a research team (advisor, PI, scouts, critics, engineers): you talk to the advisor only", args: true },
+  { name: "/research", usage: "/research <question> | status | abort | undo [run] | continue [run] | autopilot on|off", description: "hand a research question to a research team (advisor, PI, scouts, critics, engineers): you talk to the advisor only", args: true },
   { name: "/plan", usage: "/plan", description: "show the final plan of the current run", args: false },
   { name: "/diff", usage: "/diff", description: "show what the current run changed", args: false },
   { name: "/status", usage: "/status", description: "show where the current run is, and what it has cost", args: false },
@@ -14640,8 +14655,8 @@ function parsePathArg(input, platform) {
     } else out += c;
   }
   if (!out) return { error: "no path" };
-  const home = out === "~" || out.startsWith("~/") || windows && out.startsWith("~\\");
-  return !escapedFirst && home ? { path: out.slice(1), home: true } : { path: out, home: false };
+  const home2 = out === "~" || out.startsWith("~/") || windows && out.startsWith("~\\");
+  return !escapedFirst && home2 ? { path: out.slice(1), home: true } : { path: out, home: false };
 }
 var ATTACH_USAGE = 'usage: /attach <path>, e.g. /attach screenshots/bug.png or /attach "~/Desktop/My notes.pdf" (one file at a time)';
 var TEAM_USAGE = "usage: /team <request> (e.g. /team Add a CSV export to the reports page), or /team status|members|abort|undo [run]";
@@ -14653,13 +14668,14 @@ function teamCommand(rest) {
   if (word === "undo" && words2.length <= 2) return { kind: "team", action: "undo", runId: words2[1] ?? null };
   return { kind: "team", action: "start", request: rest };
 }
-var RESEARCH_USAGE = "usage: /research <question> (e.g. /research How can LLM judges be made robust to position bias?), or /research status|abort|undo [run]|continue [run]";
+var RESEARCH_USAGE = "usage: /research <question> (e.g. /research How can LLM judges be made robust to position bias?), or /research status|abort|undo [run]|continue [run]|autopilot on|off";
 function researchCommand(rest) {
   if (!rest) return usage(RESEARCH_USAGE);
   const words2 = rest.split(/\s+/);
   const word = words2[0].toLowerCase();
   if (words2.length === 1 && (word === "status" || word === "abort")) return { kind: "research", action: word };
   if ((word === "undo" || word === "continue") && words2.length <= 2) return { kind: "research", action: word, runId: words2[1] ?? null };
+  if (word === "autopilot" && words2.length === 2 && /^(on|off)$/i.test(words2[1])) return { kind: "research", action: "autopilot", on: words2[1].toLowerCase() === "on" };
   return { kind: "research", action: "start", question: rest };
 }
 var PIPELINE_USAGE = `usage: /pipeline [--profile ${PIPELINE_PROFILES.join("|")}] <task>, e.g. /pipeline --profile lightweight Fix the typo in README`;
@@ -14774,6 +14790,7 @@ var EFFORTS = { claude: CLAUDE_EFFORTS, codex: CODEX_EFFORTS };
 var isPlainObject = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
 var isPosInt = (v) => Number.isInteger(v) && v >= 1;
 var isRoundLimit = (v) => v === UNTIL_AGREED || isPosInt(v);
+var isFixLimit = (v) => v === UNTIL_AGREED || Number.isInteger(v) && v >= 0;
 var isModel = (v) => typeof v === "string" && !!v.trim() && v.length <= 200 && !/[\s\u0000-\u001f]/.test(v);
 var ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 var SINGLE = /* @__PURE__ */ new Set(["advisor", "pi"]);
@@ -14827,7 +14844,7 @@ function researchConfigErrors(cfg, levels) {
       errors.push("research.limits.shortlist must be between 1 and 5 (a question shows at most 6 options, one of them 'none')");
     }
     if (!Number.isInteger(cfg.limits.max_duels) || cfg.limits.max_duels < 0) errors.push("research.limits.max_duels must be a whole number, 0 or more");
-    if (!Number.isInteger(cfg.limits.max_fix_rounds) || cfg.limits.max_fix_rounds < 0) errors.push("research.limits.max_fix_rounds must be a whole number, 0 or more");
+    if (!isFixLimit(cfg.limits.max_fix_rounds)) errors.push(`research.limits.max_fix_rounds must be a whole number, 0 or more, or ${UNTIL_AGREED}`);
   }
   if (!isPlainObject(cfg.sources)) errors.push("research.sources must be a mapping");
   else {
@@ -15419,8 +15436,8 @@ function envValue(env, name2, platform = process.platform) {
   return Object.entries(env).find(([k]) => k.toUpperCase() === name2.toUpperCase())?.[1];
 }
 function resolveBinary(configured, backend, env = process.env, platform = process.platform) {
-  const home = env.HOME || env.USERPROFILE || homedir2();
-  const expanded = configured.startsWith("~") ? join2(home, configured.slice(1)) : configured;
+  const home2 = env.HOME || env.USERPROFILE || homedir2();
+  const expanded = configured.startsWith("~") ? join2(home2, configured.slice(1)) : configured;
   if (expanded.includes("/") || expanded.includes("\\") || isAbsolute(expanded)) {
     return isExecutable(expanded, platform) ? expanded : null;
   }
@@ -15435,9 +15452,9 @@ function resolveBinary(configured, backend, env = process.env, platform = proces
   }
   if (backend !== "claude" || configured !== "claude") return null;
   const exe = platform === "win32" ? "claude.exe" : "claude";
-  const candidates = [join2(home, ".claude", "local", exe)];
+  const candidates = [join2(home2, ".claude", "local", exe)];
   for (const editor of [".vscode", ".vscode-insiders", ".cursor", ".windsurf"]) {
-    const extDir = join2(home, editor, "extensions");
+    const extDir = join2(home2, editor, "extensions");
     let names;
     try {
       names = readdirSync(extDir).filter((n) => n.startsWith("anthropic.claude-code-"));
@@ -15699,12 +15716,12 @@ var Git = class {
     return { args: [`--git-dir=${this.internal.gitDir}`, `--work-tree=${this.dir}`, ...args], env: { ...await cleanEnv(process.env), ...extra } };
   }
   async run(args, opts = {}) {
-    const call = await this.invocation(args, opts.env);
+    const call2 = await this.invocation(args, opts.env);
     return new Promise((resolvePromise, reject) => {
       const child = execFile(
         "git",
-        call.args,
-        { cwd: this.dir, env: call.env, maxBuffer: 512 * 1024 * 1024, encoding: "utf8" },
+        call2.args,
+        { cwd: this.dir, env: call2.env, maxBuffer: 512 * 1024 * 1024, encoding: "utf8" },
         (error, stdout, stderr) => {
           if (error && typeof error.code === "string") {
             reject(new GitError(`cannot run git in ${this.dir}: ${error.message}`));
@@ -15898,9 +15915,9 @@ var Git = class {
     const spec = `${tree}:${prefix ? `${prefix}/` : ""}${path}`;
     if ((await this.run(["cat-file", "-e", spec], { check: false })).code !== 0) return null;
     if ((await this.run(["cat-file", "-t", spec])).stdout.trim() !== "blob") return null;
-    const call = await this.invocation(["cat-file", "blob", spec]);
+    const call2 = await this.invocation(["cat-file", "blob", spec]);
     return new Promise((resolvePromise, reject) => {
-      execFile("git", call.args, { cwd: this.dir, env: call.env, encoding: "buffer", maxBuffer: 512 * 1024 * 1024 }, (error, stdout, stderr) => {
+      execFile("git", call2.args, { cwd: this.dir, env: call2.env, encoding: "buffer", maxBuffer: 512 * 1024 * 1024 }, (error, stdout, stderr) => {
         if (error) reject(new GitError(`git cat-file blob ${spec} failed: ${stderr.toString().trim() || error.message}`));
         else resolvePromise(stdout);
       });
@@ -15948,9 +15965,9 @@ var Git = class {
   }
   /** A blob's bytes. */
   async blob(id) {
-    const call = await this.invocation(["cat-file", "blob", id]);
+    const call2 = await this.invocation(["cat-file", "blob", id]);
     return new Promise((resolvePromise, reject) => {
-      execFile("git", call.args, { cwd: this.dir, env: call.env, encoding: "buffer", maxBuffer: 512 * 1024 * 1024 }, (error, stdout, stderr) => {
+      execFile("git", call2.args, { cwd: this.dir, env: call2.env, encoding: "buffer", maxBuffer: 512 * 1024 * 1024 }, (error, stdout, stderr) => {
         if (error) reject(new GitError(`git cat-file blob ${id} failed: ${stderr.toString().trim() || error.message}`));
         else resolvePromise(stdout);
       });
@@ -16408,13 +16425,27 @@ var CLAUDE_HOST_FLAGS = ["--input-format", "--permission-prompt-tool"];
 var EDIT_PERMISSION_FLAGS = ["--permission-mode", "--allowedTools", "--allowed-tools", "--dangerously-skip-permissions"];
 var CODEX_WRITE_FLAGS = ["--sandbox", "-s", "--full-auto", "--dangerously-bypass-approvals-and-sandbox"];
 var flagName = (arg) => arg.split("=")[0];
-async function probe(bin, args, cwd) {
+var probe = async (bin, args, cwd, env) => {
   try {
-    const r = await runProcess(bin, [...args], { cwd, timeoutMs: 6e4 });
+    const r = await runProcess(bin, [...args], { cwd, env, timeoutMs: 6e4 });
     return { ok: r.code === 0, out: r.stdout + r.stderr };
   } catch (e) {
     return { ok: false, out: e.message };
   }
+};
+var claudeHostNeeded = (promptsAsk, clarification) => promptsAsk || clarification;
+async function cliChecks(o) {
+  const run = o.probe ?? probe;
+  const bin = resolveBinary(o.bin, o.backend, o.env, o.platform);
+  if (!bin) return [{ ok: false, required: true, message: `${o.backend} CLI not found (bin: '${o.bin}')` }];
+  const version = await run(bin, ["--version"], o.dir, o.env);
+  const checks = [{ ok: version.ok, required: true, message: `${o.backend} CLI: ${bin} (${version.out.trim().split("\n")[0] || "?"})` }];
+  const spec = PROTOCOL_FLAGS[o.backend];
+  const flags = [...spec.flags, ...o.backend === "claude" && o.hostFlags ? CLAUDE_HOST_FLAGS : []];
+  const help = await run(bin, spec.args, o.dir, o.env);
+  const missing = flags.filter((f) => !help.out.includes(f));
+  checks.push({ ok: help.ok && !missing.length, required: true, message: `${o.backend} supports ${flags.join(", ")}${missing.length ? ` \u2014 missing: ${missing.join(", ")}` : ""}` });
+  return checks;
 }
 function firstToken(command) {
   const m = /^\s*(?:"([^"]+)"|'([^']+)'|(\S+))/.exec(command);
@@ -16426,7 +16457,7 @@ async function runDoctor(o) {
   const add = (ok, message, required = true) => checks.push({ ok, required, message });
   const [major2 = 0, minor2 = 0] = process.versions.node.split(".").map(Number);
   add(major2 > 22 || major2 === 22 && minor2 >= 12, `node ${process.versions.node} (>= 22.12)`);
-  const gitVersion = await probe("git", ["--version"], o.dir);
+  const gitVersion = await probe("git", ["--version"], o.dir, env);
   add(gitVersion.ok, gitVersion.ok ? gitVersion.out.trim() : "git is not installed");
   if (gitVersion.ok) {
     const [gMajor = 0, gMinor = 0] = (/(\d+)\.(\d+)/.exec(gitVersion.out)?.slice(1) ?? []).map(Number);
@@ -16449,20 +16480,10 @@ async function runDoctor(o) {
     const problems = strictProblems(loadSchema(name2));
     add(!problems.length, `schema ${name2}${problems.length ? `: ${problems.join("; ")}` : ""}`);
   }
+  const hostFlags = claudeHostNeeded(o.cfg.claude.permission_prompts === "ask", o.cfg.clarification?.enabled !== false);
   for (const backend of ["codex", "claude"]) {
     if (!Object.values(o.cfg.agents).includes(backend)) continue;
-    const bin = resolveBinary(o.cfg[backend].bin, backend, env);
-    if (!bin) {
-      add(false, `${backend} CLI not found (bin: '${o.cfg[backend].bin}')`);
-      continue;
-    }
-    const version = await probe(bin, ["--version"], o.dir);
-    add(version.ok, `${backend} CLI: ${bin} (${version.out.trim().split("\n")[0] || "?"})`);
-    const spec = PROTOCOL_FLAGS[backend];
-    const flags = [...spec.flags, ...backend === "claude" && (o.cfg.claude.permission_prompts === "ask" || o.cfg.clarification?.enabled !== false) ? CLAUDE_HOST_FLAGS : []];
-    const help = await probe(bin, spec.args, o.dir);
-    const missing = flags.filter((f) => !help.out.includes(f));
-    add(help.ok && !missing.length, `${backend} supports ${flags.join(", ")}${missing.length ? ` \u2014 missing: ${missing.join(", ")}` : ""}`);
+    checks.push(...await cliChecks({ backend, bin: o.cfg[backend].bin, hostFlags, dir: o.dir, env }));
   }
   if (o.cfg.agents.implementer === "claude") {
     const args = [...o.cfg.claude.args, ...o.cfg.claude.role_args.implementer ?? []];
@@ -16481,10 +16502,10 @@ async function runDoctor(o) {
     add(found, `gate '${gate.name}': ${gate.command}${found ? "" : ` \u2014 '${exe}' not found`}`, false);
   }
   if (isRepo) {
-    const shown2 = relative2(o.dir, o.runsDir).split("\\").join("/");
-    const inRepo = posix2.normalize(posix2.join(await git.prefix(), shown2));
-    if (shown2 && !isAbsolute3(shown2) && inRepo !== "." && !inRepo.startsWith("..")) {
-      add(true, await git.isIgnored(shown2) ? `${shown2}/ is git-ignored` : `${shown2}/ gets its own .gitignore on the first run`, false);
+    const shown3 = relative2(o.dir, o.runsDir).split("\\").join("/");
+    const inRepo = posix2.normalize(posix2.join(await git.prefix(), shown3));
+    if (shown3 && !isAbsolute3(shown3) && inRepo !== "." && !inRepo.startsWith("..")) {
+      add(true, await git.isIgnored(shown3) ? `${shown3}/ is git-ignored` : `${shown3}/ gets its own .gitignore on the first run`, false);
     }
   }
   return checks;
@@ -16495,8 +16516,8 @@ var EnvironmentError = class extends Error {
   name = "EnvironmentError";
 };
 function expandHome(path, env) {
-  const home = path === "~" || path.startsWith("~/") || process.platform === "win32" && path.startsWith("~\\");
-  return home ? join9(homeFolder(env), path.slice(1)) : path;
+  const home2 = path === "~" || path.startsWith("~/") || process.platform === "win32" && path.startsWith("~\\");
+  return home2 ? join9(homeFolder(env), path.slice(1)) : path;
 }
 async function prepareEnvironment(o) {
   const workspace = resolve4(o.cwd, o.dir ?? ".");
@@ -16727,7 +16748,7 @@ var RESEARCH_LIMIT_KEYS = [
   ["max_plan_rounds", "rounds", null],
   ["max_duels", "count", null],
   ["max_contract_rounds", "rounds", null],
-  ["max_fix_rounds", "count", null],
+  ["max_fix_rounds", "fixes", null],
   ["max_parallel_runs", "positive", null],
   ["max_paper_rounds", "rounds", null],
   ["max_compute_hours", "positive", null]
@@ -16752,7 +16773,8 @@ var SETTING_KEYS = [
   ...AGENT_ROLES.map((role) => ({ key: `agents.${role}`, path: ["agents", role], kind: "backend", live: "next-run", removable: false })),
   ...LIMIT_KEYS.map(([name2, kind]) => ({ key: `limits.${name2}`, path: ["limits", name2], kind, live: "next-run", removable: false })),
   // Research mode: a run keeps the configuration it started with (its config.json, also on resume), so these reach the
-  // runs started after them. Who plays which role (research.members) is edited in the files only.
+  // runs started after them. Who plays which role (research.members) is edited in the files only; a member's model,
+  // effort and args reach a run going on too (crew/profiles.ts, Chat.followCrew).
   { key: "research.max_parallel", path: ["research", "max_parallel"], kind: "positive", live: "next-run", removable: false },
   ...RESEARCH_LIMIT_KEYS.map(([name2, kind, max]) => ({
     key: `research.limits.${name2}`,
@@ -16801,6 +16823,8 @@ function checkSettingValue(k, value) {
       return value === null || Number.isInteger(value) && value >= 1 && value <= 1e12 ? null : `${k.key} must be a positive integer or null`;
     case "rounds":
       return value === UNTIL_AGREED || Number.isInteger(value) && value >= 1 && value <= 1e9 ? null : `${k.key} must be a positive integer or ${UNTIL_AGREED}`;
+    case "fixes":
+      return value === UNTIL_AGREED || Number.isInteger(value) && value >= 0 && value <= 1e9 ? null : `${k.key} must be an integer >= 0 or ${UNTIL_AGREED}`;
     case "resolvers":
       return Array.isArray(value) && value.length <= RESOLVERS.length * 2 && value.every((r) => RESOLVERS.includes(r)) ? null : `${k.key} must be a list of ${RESOLVERS.join(", ")}`;
     case "env":
@@ -16996,6 +17020,7 @@ function fileChanges(before, after, session2) {
   }
   return out;
 }
+var crewChanged = (before, after) => !isDeepStrictEqual2(before.team, after.team) || !isDeepStrictEqual2(before.research.members, after.research.members);
 function layerValue(raw, path) {
   let at = raw;
   for (const key of path) {
@@ -17427,7 +17452,7 @@ function rankPaths(query, entries, limit = MENTION_LIMITS.results) {
 }
 
 // packages/host/src/protocol.ts
-var PROTOCOL_VERSION = 17;
+var PROTOCOL_VERSION = 18;
 var BACKENDS = ["codex", "claude"];
 var ROUTES = ["message", "pipeline", "discuss", "team", "research"];
 var ARTIFACTS = ["plan", "review", "feedback", "report"];
@@ -17692,7 +17717,7 @@ function parseRequestEnvelope(v) {
 
 // packages/host/src/runtimeSession.ts
 import { join as join32, resolve as resolve12 } from "path";
-import { isDeepStrictEqual as isDeepStrictEqual3 } from "util";
+import { isDeepStrictEqual as isDeepStrictEqual4 } from "util";
 
 // packages/engine/src/chat/chat.ts
 import { homedir as homedir5 } from "os";
@@ -18052,11 +18077,52 @@ var AttachmentStore = class {
 };
 
 // packages/engine/src/agents/claude.ts
-import { readFileSync as readFileSync9 } from "fs";
+import { readFileSync as readFileSync10 } from "fs";
+
+// packages/engine/src/agents/session-totals.ts
+import { mkdirSync as mkdirSync4, readFileSync as readFileSync9, renameSync as renameSync3, writeFileSync as writeFileSync3 } from "fs";
+import { join as join12 } from "path";
+var SessionTotals = class _SessionTotals {
+  constructor(dir) {
+    this.dir = dir;
+  }
+  dir;
+  /** Under the data root of `env`; with none, nothing is kept. */
+  static inDataRoot(folder, env = process.env) {
+    const root2 = dataRoot(env);
+    return new _SessionTotals(root2 ? join12(root2, folder) : null);
+  }
+  get(sessionId) {
+    const file = this.file(sessionId);
+    if (!file) return void 0;
+    try {
+      const total = Number(readFileSync9(file, "utf8").trim());
+      return Number.isFinite(total) && total >= 0 ? total : void 0;
+    } catch {
+      return void 0;
+    }
+  }
+  set(sessionId, total) {
+    const file = this.file(sessionId);
+    if (!file) return;
+    try {
+      mkdirSync4(this.dir, { recursive: true });
+      const tmp = `${file}.${process.pid}.tmp`;
+      writeFileSync3(tmp, `${total}
+`);
+      renameSync3(tmp, file);
+    } catch {
+    }
+  }
+  /** A session id is the CLI's (a UUID): anything else names no file. */
+  file(sessionId) {
+    return this.dir && /^[A-Za-z0-9_-]{1,128}$/.test(sessionId) ? join12(this.dir, sessionId) : null;
+  }
+};
 
 // packages/engine/src/agents/types.ts
 import { realpathSync as realpathSync2 } from "fs";
-import { basename as basename4, dirname as dirname4, isAbsolute as isAbsolute7, join as join12, relative as relative4 } from "path";
+import { basename as basename4, dirname as dirname4, isAbsolute as isAbsolute7, join as join13, relative as relative4 } from "path";
 var AgentFailure = class extends Error {
   /** `reported`: the CLI said what went wrong itself (an error result), which beats its raw output as the reason. */
   constructor(message, meta = {}, reported = false) {
@@ -18073,8 +18139,8 @@ var BinaryNotFound = class extends Error {
 };
 function extractJson(text3) {
   let body = (text3 ?? "").trim();
-  const fence = /^```(?:json)?\s*\n([\s\S]*)\n```$/.exec(body);
-  if (fence) body = fence[1].trim();
+  const fence2 = /^```(?:json)?\s*\n([\s\S]*)\n```$/.exec(body);
+  if (fence2) body = fence2[1].trim();
   try {
     return JSON.parse(body);
   } catch {
@@ -18103,7 +18169,7 @@ function realpathOrSelf(path) {
     return realpathSync2(path);
   } catch {
     try {
-      return join12(realpathSync2(dirname4(path)), basename4(path));
+      return join13(realpathSync2(dirname4(path)), basename4(path));
     } catch {
       return path;
     }
@@ -18125,10 +18191,15 @@ var countLines = (text3) => typeof text3 === "string" && text3.length ? text3.sp
 var USAGE_FIELDS = ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens"];
 var sumUsage = (u) => USAGE_FIELDS.reduce((sum, k) => sum + (Number(u[k]) || 0), 0);
 var ClaudeParser = class {
-  constructor(repo) {
+  constructor(repo, totals = null, session2) {
     this.repo = repo;
+    this.totals = totals;
+    this.session = session2;
+    this.before = session2?.resume ? totals?.get(session2.resume) ?? 0 : 0;
   }
   repo;
+  totals;
+  session;
   result = null;
   /** The model Claude's init event names for this call. */
   model = null;
@@ -18136,10 +18207,26 @@ var ClaudeParser = class {
   messageTokens = /* @__PURE__ */ new Map();
   /** The result envelope's total; the streamed per-message usage undercounts output (it is reported as each message starts). */
   resultTokens;
+  /** This call's cost: its share of the result's `total_cost_usd` (`costOf`). */
+  cost;
+  /** The session's total as Claude last reported it, which this call's cost leaves out (see SessionTotals). */
+  before;
   usage() {
     const tokens = this.resultTokens ?? [...this.messageTokens.values()].reduce((a, b) => a + b, 0);
-    const cost = this.result?.total_cost_usd;
-    return { tokens: tokens || void 0, costUsd: typeof cost === "number" ? cost : void 0 };
+    return { tokens: tokens || void 0, costUsd: this.cost };
+  }
+  /**
+   * The call's share of a result's `total_cost_usd`. After `--resume` that is the session's running total, every earlier
+   * turn included (Claude Code 2.1.318), so a continued call costs what grew since the total its session's previous call
+   * reported; a total that shrank is not that session's, and counts whole. The total is kept for the session's next call
+   * (a session nobody continues keeps none, nor does a result that reports no cost).
+   */
+  costOf(envelope) {
+    const total = envelope.total_cost_usd;
+    if (typeof total !== "number" || !Number.isFinite(total)) return void 0;
+    const id = typeof envelope.session_id === "string" && envelope.session_id ? envelope.session_id : this.session?.resume;
+    if (this.session?.keep && id && total > 0) this.totals?.set(id, total);
+    return total >= this.before ? Math.round((total - this.before) * 1e9) / 1e9 : total;
   }
   /** Assistant events repeat their message's usage once per content block; count each message once. */
   trackUsage(message) {
@@ -18238,10 +18325,11 @@ var ClaudeParser = class {
       }
     }
     if (event.usage && typeof event.usage === "object") this.resultTokens = sumUsage(event.usage) || void 0;
-    if (typeof event.total_cost_usd === "number" || this.resultTokens) {
+    this.cost = this.costOf(event);
+    if (this.cost !== void 0 || this.resultTokens) {
       out.push({
         type: "usage",
-        ...typeof event.total_cost_usd === "number" ? { costUsd: event.total_cost_usd } : {},
+        ...this.cost !== void 0 ? { costUsd: this.cost } : {},
         ...this.resultTokens ? { tokens: this.resultTokens } : {}
       });
     }
@@ -18349,7 +18437,7 @@ var ClaudeBackend = class {
   /** The prompt as one stream-json user message; images come first, as base64 image blocks (Anthropic's advice). */
   hostInput(prompt, images = []) {
     const content = images.length ? [
-      ...images.map((img) => ({ type: "image", source: { type: "base64", media_type: img.mediaType, data: readFileSync9(img.file).toString("base64") } })),
+      ...images.map((img) => ({ type: "image", source: { type: "base64", media_type: img.mediaType, data: readFileSync10(img.file).toString("base64") } })),
       { type: "text", text: prompt }
     ] : prompt;
     return `${JSON.stringify({ type: "user", message: { role: "user", content }, parent_tool_use_id: null, session_id: "" })}
@@ -18377,11 +18465,12 @@ var ClaudeBackend = class {
     return `${JSON.stringify({ type: "control_response", response: { subtype: "success", request_id: raw.request_id, response } })}
 `;
   }
-  createParser() {
-    return new ClaudeParser(this.repo);
+  createParser(session2) {
+    return new ClaudeParser(this.repo, SessionTotals.inDataRoot("claude-sessions"), session2);
   }
   finalize(parser, stdout, _lastMessageFile = "", mode = "structured") {
-    let envelope = parser.result;
+    const p = parser;
+    let envelope = p.result;
     if (!envelope) {
       try {
         const parsed = JSON.parse(stdout.trim().split("\n").at(-1) ?? "");
@@ -18391,7 +18480,8 @@ var ClaudeBackend = class {
     }
     if (!envelope) throw new AgentFailure(`claude did not return a result envelope: ${stdout.trim().slice(0, 300)}`, { tokens: parser.usage?.().tokens });
     const meta = {
-      costUsd: typeof envelope.total_cost_usd === "number" ? envelope.total_cost_usd : void 0,
+      // The parser took the call's share as the result came in; an envelope only stdout had is taken here.
+      costUsd: envelope === p.result ? p.usage().costUsd : p.costOf(envelope),
       tokens: parser.usage?.().tokens,
       sessionId: envelope.session_id,
       numTurns: envelope.num_turns,
@@ -18419,8 +18509,7 @@ var ClaudeBackend = class {
 };
 
 // packages/engine/src/agents/codex.ts
-import { existsSync as existsSync12, mkdirSync as mkdirSync4, readFileSync as readFileSync10, renameSync as renameSync3, writeFileSync as writeFileSync3 } from "fs";
-import { join as join13 } from "path";
+import { existsSync as existsSync12, readFileSync as readFileSync11 } from "fs";
 function unwrapShell(command) {
   const quoted = /^\S*?(?:ba|z)?sh -lc '([\s\S]*)'$/.exec(command);
   if (quoted) return quoted[1].replace(/'\\''/g, "'");
@@ -18430,43 +18519,6 @@ function unwrapShell(command) {
   return bare ? bare[1] : command;
 }
 var CODEX_EPHEMERAL = "--ephemeral";
-var CodexThreadTotals = class _CodexThreadTotals {
-  constructor(dir) {
-    this.dir = dir;
-  }
-  dir;
-  /** Under the data root of `env`; with none, nothing is kept. */
-  static inDataRoot(env = process.env) {
-    const root2 = dataRoot(env);
-    return new _CodexThreadTotals(root2 ? join13(root2, "codex-threads") : null);
-  }
-  get(threadId) {
-    const file = this.file(threadId);
-    if (!file) return void 0;
-    try {
-      const total = Number(readFileSync10(file, "utf8").trim());
-      return Number.isFinite(total) && total >= 0 ? total : void 0;
-    } catch {
-      return void 0;
-    }
-  }
-  set(threadId, total) {
-    const file = this.file(threadId);
-    if (!file) return;
-    try {
-      mkdirSync4(this.dir, { recursive: true });
-      const tmp = `${file}.${process.pid}.tmp`;
-      writeFileSync3(tmp, `${total}
-`);
-      renameSync3(tmp, file);
-    } catch {
-    }
-  }
-  /** A thread id is Codex's (a UUID): anything else names no file. */
-  file(threadId) {
-    return this.dir && /^[A-Za-z0-9_-]{1,128}$/.test(threadId) ? join13(this.dir, threadId) : null;
-  }
-};
 var CodexParser = class {
   constructor(totals = null, session2) {
     this.totals = totals;
@@ -18482,7 +18534,7 @@ var CodexParser = class {
   failed = false;
   /** The thread (session) the call ran in, which `codex exec resume` continues. */
   threadId = null;
-  /** The thread's total as Codex last reported it, which this call's tokens leave out (see CodexThreadTotals). */
+  /** The thread's total as Codex last reported it, which this call's tokens leave out (see SessionTotals). */
   reported;
   usage() {
     return { tokens: this.tokens || void 0 };
@@ -18616,11 +18668,11 @@ var CodexBackend = class {
     ];
   }
   createParser(session2) {
-    return new CodexParser(CodexThreadTotals.inDataRoot(), session2);
+    return new CodexParser(SessionTotals.inDataRoot("codex-threads"), session2);
   }
   finalize(parser, _stdout, lastMessageFile, mode = "structured") {
     const p = parser;
-    const fromFile = lastMessageFile && existsSync12(lastMessageFile) ? readFileSync10(lastMessageFile, "utf8") : "";
+    const fromFile = lastMessageFile && existsSync12(lastMessageFile) ? readFileSync11(lastMessageFile, "utf8") : "";
     const text3 = fromFile.trim() ? fromFile : p.lastAgentMessage ?? "";
     const meta = { tokens: p.tokens || void 0, sessionId: p.threadId ?? void 0, permissionDenials: [] };
     if (mode === "text" && p.failed) throw new AgentFailure(`codex failed: ${p.error}`, meta, true);
@@ -18638,7 +18690,7 @@ var CodexBackend = class {
 var MAX_REJECTED_CHARS = 2e4;
 function rejectionNote(errors, answer, unseen) {
   const json3 = answer == null ? null : JSON.stringify(answer, null, 2);
-  const shown2 = json3 == null ? "" : json3.length > MAX_REJECTED_CHARS ? `
+  const shown3 = json3 == null ? "" : json3.length > MAX_REJECTED_CHARS ? `
 Your rejected answer is ${json3.length} characters long, too long to repeat here: give it again with these corrections.
 ` : `
 Your rejected answer:
@@ -18652,7 +18704,7 @@ ${json3}
 agentduo checked your previous answer to this request${unseen ? ", given in a session you cannot see," : ""} and rejected it:
 ${errors.map((e) => `- ${e}`).join("\n")}
 Correct exactly these points. Keep the rest of the answer as it was, unless a correction needs a change elsewhere: there is no need to redo the work. Return the whole corrected answer as a single JSON object that matches the required schema.
-` + shown2;
+` + shown3;
 }
 var brief = (error) => {
   const line = error.split("\n").map((l) => l.trim()).find(Boolean) ?? "";
@@ -19140,15 +19192,15 @@ Return ONLY a JSON object that matches the required schema exactly.
       let errors = validateOutput(o.schemaName, data);
       if (!errors.length && o.check) errors = o.check(data);
       if (errors.length) {
-        const shown2 = errors.slice(0, 20);
+        const shown3 = errors.slice(0, 20);
         lastError = `output failed validation:
-- ${shown2.join("\n- ")}`;
-        rejections.push({ attempt, errors: shown2 });
-        if (before && sameErrors(before.errors, shown2)) {
+- ${shown3.join("\n- ")}`;
+        rejections.push({ attempt, errors: shown3 });
+        if (before && sameErrors(before.errors, shown3)) {
           return finish(false, attempt, null, `the same invalid answer came back after it was told what to correct, so no further attempt was made:
-- ${shown2.join("\n- ")}`);
+- ${shown3.join("\n- ")}`);
         }
-        rejected = { errors: shown2, answer: data };
+        rejected = { errors: shown3, answer: data };
         continue;
       }
       writeFileSync4(`${stem2}.output.json`, JSON.stringify(data, null, 2));
@@ -19160,7 +19212,7 @@ Return ONLY a JSON object that matches the required schema exactly.
 
 // packages/engine/src/chat/conversation.ts
 import { randomBytes as randomBytes2 } from "crypto";
-import { existsSync as existsSync15, mkdirSync as mkdirSync7, readdirSync as readdirSync5, readFileSync as readFileSync11, renameSync as renameSync4, rmSync as rmSync4, statSync as statSync6 } from "fs";
+import { existsSync as existsSync15, mkdirSync as mkdirSync7, readdirSync as readdirSync5, readFileSync as readFileSync12, renameSync as renameSync4, rmSync as rmSync4, statSync as statSync6 } from "fs";
 import { join as join18 } from "path";
 
 // packages/engine/src/inputs/mentions.ts
@@ -19714,11 +19766,11 @@ function modelText(m, o = {}) {
   if (!m) return "unknown";
   if (!m.isDefault) {
     const requested = m.requested ?? "?";
-    return m.resolved && m.resolved !== requested ? `${requested} \u2192 ${m.resolved}` : requested;
+    return m.resolved && m.resolved !== requested ? `${requested} \u2192 ${modelName(m.resolved)}` : modelName(requested);
   }
   switch (m.status) {
     case "resolved":
-      return `default \u2192 ${m.resolved}`;
+      return `default \u2192 ${modelName(m.resolved ?? "")}`;
     case "configured":
       return o.short ? `default \u2192 ${m.configured}?` : `default \u2192 ${m.configured} (configured${looksLikeAlias(m.configured ?? "") ? " alias" : ""}; awaiting confirmation)`;
     case "resolving":
@@ -19860,9 +19912,9 @@ function planTooLarge(plan) {
   return null;
 }
 function unplannedFiles(plan, changes, workspace) {
-  const named = [...distinctFiles(plan)].map((f) => workspacePath(f, workspace)).filter((p) => !!p).map((p) => p.replace(/\/$/, ""));
-  if (!named.length) return [];
-  return changes.map(([, p]) => p).filter((p) => !named.some((n) => p === n || p.startsWith(`${n}/`)));
+  const named2 = [...distinctFiles(plan)].map((f) => workspacePath(f, workspace)).filter((p) => !!p).map((p) => p.replace(/\/$/, ""));
+  if (!named2.length) return [];
+  return changes.map(([, p]) => p).filter((p) => !named2.some((n) => p === n || p.startsWith(`${n}/`)));
 }
 function profileText(profile) {
   if (!profile) return "standard";
@@ -20284,8 +20336,8 @@ function continuedHeader(role, title, ctx) {
 }
 var holdsOwnAnswer = (ctx) => !!ctx.continued && ctx.continued.knowsAnswer !== false;
 function changeList(changed) {
-  const shown2 = changed.slice(0, MAX_CHANGED_LISTED).map(([status, path]) => `- ${status} ${inlineCode(path)}`).join("\n");
-  return shown2 + (changed.length > MAX_CHANGED_LISTED ? `
+  const shown3 = changed.slice(0, MAX_CHANGED_LISTED).map(([status, path]) => `- ${status} ${inlineCode(path)}`).join("\n");
+  return shown3 + (changed.length > MAX_CHANGED_LISTED ? `
 - \u2026 and ${changed.length - MAX_CHANGED_LISTED} more` : "");
 }
 function changedSection(changed) {
@@ -20615,12 +20667,12 @@ function planner(ctx, round2, version, previousPlan, feedback) {
 The plan you returned earlier in this session.` + (ctx.planFile ? ` It is also in \`${ctx.planFile}\`.` : "") + "\n");
     } else {
       const json3 = JSON.stringify(previousPlan, null, 2);
-      const fence = fenceFor(json3);
+      const fence2 = fenceFor(json3);
       out.push(`
 ## Previous plan (v${version - 1}) as JSON
-${fence}json
+${fence2}json
 ${json3}
-${fence}
+${fence2}
 `);
     }
     out.push(feedbackSection(feedback));
@@ -20754,7 +20806,7 @@ ${rerun ? "Finish implementing the plan" : "Implement the plan now"}. \`addresse
 }
 function codeReviewer(ctx, round2, planMd, base2, snapshot, gateResults, diffStat, diff, truncated, previousFindings, implReport, fullDiff, contract = { attribute: [], accepted: [], kept: [] }) {
   const tests = implReport.tests_run.map((t) => "- `" + t.command + "` passed=" + t.passed + " " + t.notes).join("\n") || "_(none)_";
-  const fence = fenceFor(diff);
+  const fence2 = fenceFor(diff);
   const stat2 = diffStat.trimEnd() || "(no changes)";
   const statFence = fenceFor(stat2);
   const whole = ctx.internalSnapshots && fullDiff ? "read the whole diff in `" + fullDiff + "`" : "run `git diff " + base2 + " " + snapshot + " -- .` for the full diff";
@@ -20772,7 +20824,7 @@ function codeReviewer(ctx, round2, planMd, base2, snapshot, gateResults, diffSta
     const sinceFence = fenceFor(since.diff);
     out.push("## Changes since the revision you last reviewed (`" + since.from + "` \u2192 `" + snapshot + "`)\nYou reviewed the diff up to `" + since.from + "` in your last turn; this is what changed after it. Judge the whole change all the same: " + whole + (since.truncated ? ". This diff is TRUNCATED." : ".") + "\n" + fenceFor(sinceStat) + "\n" + sinceStat + "\n" + fenceFor(sinceStat) + "\n\n" + sinceFence + "diff\n" + since.diff + "\n" + sinceFence + "\n");
   } else {
-    out.push("## Diff" + (truncated ? " (TRUNCATED: " + whole + ")" : "") + "\n" + fence + "diff\n" + diff + "\n" + fence + "\n");
+    out.push("## Diff" + (truncated ? " (TRUNCATED: " + whole + ")" : "") + "\n" + fence2 + "diff\n" + diff + "\n" + fence2 + "\n");
   }
   if (previousFindings?.items.length) {
     const f = previousFindings;
@@ -20880,7 +20932,7 @@ function readConversation(runsDir, id) {
 }
 function readRecord(file) {
   try {
-    const r = JSON.parse(readFileSync11(file, "utf8"));
+    const r = JSON.parse(readFileSync12(file, "utf8"));
     return r && r.version === 1 && typeof r.id === "string" && Array.isArray(r.exchanges) ? r : null;
   } catch {
     return null;
@@ -20890,7 +20942,7 @@ var archiveMark = (runsDir, id) => join18(conversationsDir(runsDir), id, ARCHIVE
 function archiveTime(runsDir, id) {
   const file = archiveMark(runsDir, id);
   try {
-    const text3 = readFileSync11(file, "utf8").trim();
+    const text3 = readFileSync12(file, "utf8").trim();
     return Number.isNaN(Date.parse(text3)) ? statSync6(file).mtime.toISOString() : text3;
   } catch {
     return null;
@@ -21428,7 +21480,7 @@ function parseVerdict(answer) {
 
 // packages/engine/src/config/models.ts
 import { createHash as createHash2 } from "crypto";
-import { existsSync as existsSync16, readFileSync as readFileSync12 } from "fs";
+import { existsSync as existsSync16, readFileSync as readFileSync13 } from "fs";
 import { homedir as homedir4 } from "os";
 import { dirname as dirname5, join as join19, resolve as resolve8 } from "path";
 var DISCOVERY_TIMEOUT_MS = 1e4;
@@ -21466,8 +21518,8 @@ function codexDoctorArgs(args) {
   return out;
 }
 function codexConfigFiles(workspace, env) {
-  const home = env.CODEX_HOME || join19(env.HOME || homedir4(), ".codex");
-  const files = [join19(home, "config.toml"), "/etc/codex/config.toml", "/etc/codex/managed_config.toml"];
+  const home2 = env.CODEX_HOME || join19(env.HOME || homedir4(), ".codex");
+  const files = [join19(home2, "config.toml"), "/etc/codex/config.toml", "/etc/codex/managed_config.toml"];
   for (let dir = resolve8(workspace); ; dir = dirname5(dir)) {
     files.push(join19(dir, ".codex", "config.toml"));
     if (dirname5(dir) === dir) return files;
@@ -21476,7 +21528,7 @@ function codexConfigFiles(workspace, env) {
 function codexLocalSignature(workspace, env) {
   const text3 = (path) => {
     try {
-      return existsSync16(path) ? readFileSync12(path, "utf8") : null;
+      return existsSync16(path) ? readFileSync13(path, "utf8") : null;
     } catch {
       return "unreadable";
     }
@@ -21541,7 +21593,7 @@ function managedSettingsPaths(platform = process.platform) {
 function readJsonFile(path) {
   if (!existsSync16(path)) return { missing: true };
   try {
-    const json3 = JSON.parse(readFileSync12(path, "utf8"));
+    const json3 = JSON.parse(readFileSync13(path, "utf8"));
     return json3 && typeof json3 === "object" && !Array.isArray(json3) ? { json: json3 } : { error: "not a JSON object" };
   } catch (e) {
     return { error: e.message };
@@ -21927,12 +21979,12 @@ function outOfScopeGates(plan, baseline) {
   return new Set(plan.baseline_failures.filter((b) => !b.in_scope && failing.has(b.gate)).map((b) => b.gate));
 }
 function requirementConflicts(o) {
-  const named = o.critique.conflicts.map((c) => `${c.id}: ${c.description}${c.between.length ? ` (between: ${c.between.join("; ")})` : ""}`);
+  const named2 = o.critique.conflicts.map((c) => `${c.id}: ${c.description}${c.between.length ? ` (between: ${c.between.join("; ")})` : ""}`);
   const gates = o.requireTestsPass ? [...outOfScopeGates(o.plan, o.baseline)].map((name2) => {
     const why = o.plan.baseline_failures.find((b) => b.gate === name2)?.rationale.trim();
     return `the required gate '${name2}' fails before any change and the plan leaves fixing it out of scope${why ? ` (${why})` : ""}, but DONE needs every required gate to pass (quality_gates.require_tests_pass)`;
   }) : [];
-  return [...named, ...gates];
+  return [...named2, ...gates];
 }
 function conflictReview(conflicts) {
   return {
@@ -22849,8 +22901,8 @@ var Workflow = class {
     const st = this.state;
     if (!st.budget) return void 0;
     return {
-      stop: (call) => {
-        const used = usageOf(st, { tokens: call.tokens, cost: call.costUsd, calls: call.calls, minutes: Math.max(0, this.stepMinutes() - call.waitedSec / 60) });
+      stop: (call2) => {
+        const used = usageOf(st, { tokens: call2.tokens, cost: call2.costUsd, calls: call2.calls, minutes: Math.max(0, this.stepMinutes() - call2.waitedSec / 60) });
         const reached = reachedLimits(st.budget, used);
         return reached.length ? exhaustedMessage(st, reached, used).message : null;
       },
@@ -24157,7 +24209,7 @@ var Workflow = class {
 };
 
 // packages/engine/src/team/state.ts
-import { existsSync as existsSync17, mkdirSync as mkdirSync8, readdirSync as readdirSync6, readFileSync as readFileSync13 } from "fs";
+import { existsSync as existsSync17, mkdirSync as mkdirSync8, readdirSync as readdirSync6, readFileSync as readFileSync14 } from "fs";
 import { join as join20 } from "path";
 
 // packages/engine/src/team/rule-governance.ts
@@ -24690,7 +24742,7 @@ var TeamStore = class _TeamStore {
     return join20(this.dir, name2);
   }
   load() {
-    const state = JSON.parse(readFileSync13(this.path("state.json"), "utf8"));
+    const state = JSON.parse(readFileSync14(this.path("state.json"), "utf8"));
     if (state.kind !== "team" || state.version !== TEAM_STATE_VERSION) throw new Error(`unsupported team state in ${this.dir}`);
     state.governance = normalizeGovernance(state.governance);
     return state;
@@ -24705,7 +24757,7 @@ var TeamStore = class _TeamStore {
 `);
   }
   readJson(name2) {
-    return JSON.parse(readFileSync13(this.path(name2), "utf8"));
+    return JSON.parse(readFileSync14(this.path(name2), "utf8"));
   }
 };
 var teamsDir = (runsDir) => join20(runsDir, "teams");
@@ -24716,6 +24768,10 @@ import { join as join24 } from "path";
 
 // packages/engine/src/crew/approvals.ts
 var Approvals = class {
+  /**
+   * `auto`: who answers a request instead of the user, when it does (a research run's autopilot): its answers, "dismiss",
+   * or null to ask the user. Such a request is never shown; its answer arrives as the decider's would, a moment later.
+   */
   constructor(o) {
     this.o = o;
   }
@@ -24744,6 +24800,16 @@ var Approvals = class {
   /** Announces `request` and sends it to the decider (when there is one); an answer goes to `done` and wakes the loop. */
   listen(request, done2) {
     this.announced.add(request.id);
+    const auto = this.o.auto?.(request) ?? null;
+    if (auto) {
+      this.open.add(request.id);
+      queueMicrotask(() => {
+        this.open.delete(request.id);
+        done2(auto === "dismiss" ? { kind: "cancelled" } : { kind: "answered", answers: auto });
+        this.o.wake();
+      });
+      return;
+    }
     this.o.bus.emit({ type: "clarification.requested", request });
     if (!this.o.decider) return;
     this.open.add(request.id);
@@ -24948,6 +25014,61 @@ ${text3}` : "";
   return { data: res.data, result: res, callId };
 }
 
+// packages/engine/src/crew/profiles.ts
+import { createHash as createHash5 } from "crypto";
+import { isDeepStrictEqual as isDeepStrictEqual3 } from "util";
+var profileOf2 = (m) => ({ model: m.model, effort: m.effort, args: [...m.args] });
+function applyProfiles(members, state) {
+  for (const m of members) {
+    const p = state.profiles?.[m.name];
+    if (p) Object.assign(m, profileOf2(p));
+  }
+}
+function followProfiles(members, now2) {
+  const changes = [];
+  const kept = [];
+  for (const m of members) {
+    const n = now2.find((x) => x.name === m.name);
+    if (!n) {
+      kept.push(`${m.name} stays in this run (the configuration has no ${m.name} now)`);
+      continue;
+    }
+    if (n.role !== m.role || n.backend !== m.backend) {
+      kept.push(`${m.name} stays ${m.role} on ${m.backend} in this run (the configuration has it ${n.role} on ${n.backend})`);
+      continue;
+    }
+    const from = profileOf2(m);
+    const to = profileOf2(n);
+    if (isDeepStrictEqual3(from, to)) continue;
+    Object.assign(m, to);
+    changes.push({ member: m.name, from, to });
+  }
+  for (const n of now2) if (!members.some((m) => m.name === n.name)) kept.push(`${n.name} joins new runs only`);
+  return { changes, kept };
+}
+var membersDigest = (now2) => createHash5("sha256").update(JSON.stringify(now2.map((m) => [m.name, m.role, m.backend, m.model, m.effort, m.args]))).digest("hex").slice(0, 16);
+function followConfiguration(members, now2, state, run) {
+  const digest4 = membersDigest(now2);
+  if (state.followed === digest4) return { text: null, changed: false };
+  const { changes, kept } = followProfiles(members, now2);
+  state.followed = digest4;
+  if (changes.length) state.profiles = Object.fromEntries(members.map((m) => [m.name, profileOf2(m)]));
+  const lines = [
+    ...changes.length ? [`${run} takes the new configuration from each member's next call: ${changes.map(changeText).join("; ")}.`] : [],
+    ...kept.length ? [`It keeps its team as it started (new runs take the change): ${kept.join("; ")}.`] : []
+  ];
+  return { text: lines.length ? lines.join("\n") : null, changed: true };
+}
+var shown2 = (v) => v ?? "the CLI's default";
+var named = (model) => model ? modelName(model) : shown2(model);
+function changeText(c) {
+  const parts = [];
+  if (c.from.model !== c.to.model) parts.push(`model ${named(c.from.model)} \u2192 ${named(c.to.model)}`);
+  if (c.from.effort !== c.to.effort) parts.push(`effort ${shown2(c.from.effort)} \u2192 ${shown2(c.to.effort)}`);
+  if (!isDeepStrictEqual3(c.from.args, c.to.args)) parts.push(`args ${c.from.args.join(" ") || "none"} \u2192 ${c.to.args.join(" ") || "none"}`);
+  return `${c.member}: ${parts.join(", ")}`;
+}
+
 // packages/engine/src/team/board.ts
 var jobKey = (job) => `${job.kind}:${"member" in job ? job.member : "-"}:${"task" in job ? job.task ?? "-" : "-"}`;
 function heldByException(job, state, heldTasks = heldTaskIds(state)) {
@@ -25136,7 +25257,7 @@ function boardJobs(state, ctx) {
 
 // packages/engine/src/team/identity.ts
 var import_yaml4 = __toESM(require_dist(), 1);
-import { existsSync as existsSync18, mkdirSync as mkdirSync9, readFileSync as readFileSync14, rmSync as rmSync5, writeFileSync as writeFileSync6 } from "fs";
+import { existsSync as existsSync18, mkdirSync as mkdirSync9, readFileSync as readFileSync15, rmSync as rmSync5, writeFileSync as writeFileSync6 } from "fs";
 import { dirname as dirname6, join as join21 } from "path";
 
 // packages/engine/src/team/defaults.ts
@@ -25218,7 +25339,7 @@ var FOLDERS = { role: "roles", level: "levels", agent: "agents" };
 var FILES = { role: "IDENTITY.md", level: "IDENTITY.md", agent: "AGENT.md" };
 var identityPath = (dir, kind, name2) => join21(dir, FOLDERS[kind], name2, FILES[kind]);
 function parseFile(path, warnings) {
-  const raw = readFileSync14(path, "utf8").replace(/^\uFEFF/, "").replace(/\r\n/g, "\n").replace(/<!--[\s\S]*?-->/g, "").trimStart();
+  const raw = readFileSync15(path, "utf8").replace(/^\uFEFF/, "").replace(/\r\n/g, "\n").replace(/<!--[\s\S]*?-->/g, "").trimStart();
   const m = /^---\n([\s\S]*?)\n---\n?/.exec(raw);
   if (!m) return { text: raw.trim(), replace: false };
   let meta;
@@ -25281,8 +25402,8 @@ ${own}`);
 }
 
 // packages/engine/src/team/rules.ts
-import { createHash as createHash5 } from "crypto";
-import { existsSync as existsSync19, mkdirSync as mkdirSync10, readFileSync as readFileSync15, writeFileSync as writeFileSync7 } from "fs";
+import { createHash as createHash6 } from "crypto";
+import { existsSync as existsSync19, mkdirSync as mkdirSync10, readFileSync as readFileSync16, writeFileSync as writeFileSync7 } from "fs";
 import { basename as basename5, join as join22 } from "path";
 var RulesError = class extends Error {
   name = "RulesError";
@@ -25297,7 +25418,7 @@ var RULES_HEADER = "# Team rules\n\nWhat this team learned from disagreements an
 function workspaceKey(workspace, platform = process.platform) {
   const canon = canonicalPath(workspace, platform);
   const name2 = basename5(canon).toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 24) || "workspace";
-  return `${name2}-${createHash5("sha256").update(canon).digest("hex").slice(0, 12)}`;
+  return `${name2}-${createHash6("sha256").update(canon).digest("hex").slice(0, 12)}`;
 }
 function teamRulesDir(env, workspace, teamId2) {
   const root2 = dataRoot(env);
@@ -25360,7 +25481,7 @@ var TeamRules = class {
   /** The whole text of RULES.md, as stored (created first when the team has none). */
   read() {
     this.init();
-    return readFileSync15(this.path, "utf8");
+    return readFileSync16(this.path, "utf8");
   }
   /** The rules the file records, in order. Text the file holds outside a rule is not one. */
   rules() {
@@ -25377,7 +25498,7 @@ var TeamRules = class {
     const text3 = input.text.replace(/\r\n?/g, "\n").trim();
     const incident = oneLine(input.incident);
     return locked(this.dir, this.o.lockWaitMs ?? LOCK_WAIT_MS, () => {
-      const current = existsSync19(this.path) ? readFileSync15(this.path, "utf8") : RULES_HEADER;
+      const current = existsSync19(this.path) ? readFileSync16(this.path, "utf8") : RULES_HEADER;
       const known = parseRules(current);
       const same = known.find((r) => r.opId === input.opId);
       if (same) return { rule: same, added: false };
@@ -25419,8 +25540,8 @@ function parseRules(content) {
 }
 
 // packages/engine/src/crew/parts.ts
-import { createHash as createHash6 } from "crypto";
-var digest3 = (text3) => createHash6("sha256").update(text3).digest("hex").slice(0, 16);
+import { createHash as createHash7 } from "crypto";
+var digest3 = (text3) => createHash7("sha256").update(text3).digest("hex").slice(0, 16);
 var goesOn = (p) => p.identity === null && !!p.since;
 function render(parts, p) {
   const since = goesOn(p) ? p.since : null;
@@ -25955,7 +26076,7 @@ Allowed actions now: ${pmActions(p.state, p.occasion).join(", ")}. \`message\` i
 
 // packages/engine/src/team/worktrees.ts
 import { execFile as execFile3 } from "child_process";
-import { chmodSync, existsSync as existsSync20, lstatSync as lstatSync2, mkdirSync as mkdirSync11, readdirSync as readdirSync7, readFileSync as readFileSync16, rmSync as rmSync6, symlinkSync, unlinkSync as unlinkSync3, writeFileSync as writeFileSync8 } from "fs";
+import { chmodSync, existsSync as existsSync20, lstatSync as lstatSync2, mkdirSync as mkdirSync11, readdirSync as readdirSync7, readFileSync as readFileSync17, rmSync as rmSync6, symlinkSync, unlinkSync as unlinkSync3, writeFileSync as writeFileSync8 } from "fs";
 import { dirname as dirname7, join as join23, posix as posix5, resolve as resolve10 } from "path";
 function teamRefs(runId) {
   const root2 = `refs/agentduo/team/${runId}`;
@@ -26128,7 +26249,7 @@ var TeamGit = class {
     const unmerged = (await git.run(["diff", "--name-only", "--diff-filter=U", "-z"])).stdout.split("\0").filter(Boolean);
     const marked = unmerged.filter((f) => {
       const path = join23(this.worktree(member), ...f.split("/"));
-      return existsSync20(path) && /^(<{7}|>{7})( |$)/m.test(readFileSync16(path, "utf8"));
+      return existsSync20(path) && /^(<{7}|>{7})( |$)/m.test(readFileSync17(path, "utf8"));
     });
     if (marked.length) return { problem: `conflict markers are still in ${marked.join(", ")}` };
     const head = await this.integrationHead();
@@ -26258,6 +26379,7 @@ var TeamRun = class _TeamRun {
     this.env = o.env ?? process.env;
     o.state.rulesStore ??= rulesIdentity(o.cfg, o.workspace);
     this.members = teamMembers(o.cfg.team);
+    applyProfiles(this.members, o.state);
     this.groups = teamGroups(this.members);
     this.head = headPm(this.members);
     this.runner = o.runner ?? new AgentRunner(o.cfg, o.workspace, join24(o.store.dir, "logs"), o.bus, { permissions: o.permissions, runsDir: o.store.runsDir });
@@ -26362,6 +26484,17 @@ var TeamRun = class _TeamRun {
   /** Ends the run for good. */
   abortRun() {
     this.loop.abortRun();
+  }
+  /**
+   * The configuration in force (`cfg`: Settings, the files) for the members: each takes its model, effort and args from
+   * it from its next call on, while the run keeps who plays which role on which CLI, its groups and levels
+   * (crew/profiles.ts). Once per configuration; returns what to tell the user, or null.
+   */
+  followConfig(cfg) {
+    if (teamConfigErrors(cfg.team).length) return null;
+    const { text: text3, changed } = followConfiguration(this.members, teamMembers(cfg.team), this.state, "This team run");
+    if (changed) this.save();
+    return text3;
   }
   /** A reached budget limit raised by one more allowance (the user decided to go on). */
   raiseBudget() {
@@ -26973,7 +27106,7 @@ var TeamRun = class _TeamRun {
   }
   callBudget() {
     return {
-      stop: (call) => this.budgetStop({ tokens: call.tokens, cost: call.costUsd, calls: call.calls }),
+      stop: (call2) => this.budgetStop({ tokens: call2.tokens, cost: call2.costUsd, calls: call2.calls }),
       costCap: () => null
     };
   }
@@ -27600,7 +27733,7 @@ The work waits. Refuse it yourself (team_answer: say why the rules stand), or pa
   exceptionQuestion(ex) {
     const a = ex.assessment;
     const rules = this.rulesStore().rules();
-    const named = a.ruleIds.map((id) => {
+    const named2 = a.ruleIds.map((id) => {
       const r = rules.find((x) => x.id === id);
       return r ? `${id} (${r.text})` : id;
     }).join("; ");
@@ -27608,7 +27741,7 @@ The work waits. Refuse it yourself (team_answer: say why the rules stand), or pa
       id: "decision",
       header: "Exception",
       multiSelect: false,
-      question: `${ex.from} asks to depart from ${named} for ${scopeWords(a.scope, this.state.tasks)} only.
+      question: `${ex.from} asks to depart from ${named2} for ${scopeWords(a.scope, this.state.tasks)} only.
 Reason: ${a.reason}
 Instead: ${a.alternative}
 ${a.summary}
@@ -27625,10 +27758,10 @@ Approve this exception for that work only? The rules stay in force everywhere el
     if (!ex) return false;
     const request = this.request("exception", [this.exceptionQuestion(ex)]);
     ledgerOpen(this.state.clarifications, request);
-    const shown2 = presentException(this.state, ex.id, request.id);
-    if (!shown2.ok) {
+    const shown3 = presentException(this.state, ex.id, request.id);
+    if (!shown3.ok) {
       ledgerClose(this.state.clarifications, request.id, "cancelled", nowIso2(), request.callId);
-      throw new Error(`the exception ${ex.id} could not be shown to the user: ${shown2.reason}`);
+      throw new Error(`the exception ${ex.id} could not be shown to the user: ${shown3.reason}`);
     }
     this.save();
     this.listen(request, (response) => this.exceptionAnswered(request, response));
@@ -27747,7 +27880,7 @@ Approve this exception for that work only? The rules stay in force everywhere el
     const reportsNow = s.reports.length;
     const open = s.escalations.filter((e) => e.answer === null && e.to === pm.name && !e.exceptionId && !this.escalationHeld(e));
     const set = this.planSet() ?? [];
-    const shown2 = occasion.kind === "plan_review" ? set : this.approvedSet();
+    const shown3 = occasion.kind === "plan_review" ? set : this.approvedSet();
     const actions = pmActions(s, occasion);
     const owedBefore = this.lessonsOwedNow();
     const due = occasion.kind === "rule_lesson" ? this.lessonsDue().map((i) => i.id) : [];
@@ -27765,7 +27898,7 @@ Approve this exception for that work only? The rules stay in force everywhere el
       reports,
       openEscalations: open,
       groups: this.groups,
-      plans: shown2,
+      plans: shown3,
       areas: currentAreas(s)
     }), { task: null, cwd, check: (d) => this.pmProblems(d, actions, open, due) });
     s.pmSeen = Math.max(s.pmSeen, messagesNow);
@@ -27873,10 +28006,10 @@ ${mine.map((i) => `- ${i.id}: ${i.issue}`).join("\n")}`;
     }
     const groupNames = this.groups.flatMap((g) => g.name ? [g.name] : []);
     if (a.kind === "areas") {
-      const named = a.areas.map((x) => x.group);
+      const named2 = a.areas.map((x) => x.group);
       const problems = [];
-      for (const g of named) if (!groupNames.includes(g)) problems.push(`'${g}' is not a group (${groupNames.join(", ")})`);
-      for (const g of groupNames) if (named.filter((n) => n === g).length !== 1) problems.push(`give group '${g}' exactly one part`);
+      for (const g of named2) if (!groupNames.includes(g)) problems.push(`'${g}' is not a group (${groupNames.join(", ")})`);
+      for (const g of groupNames) if (named2.filter((n) => n === g).length !== 1) problems.push(`give group '${g}' exactly one part`);
       const ids = this.brief().criteria.map((c) => c.id);
       for (const x of a.areas) for (const c of x.criteria) if (!ids.includes(c)) problems.push(`'${c}' (in ${x.group}'s part) is not an acceptance criterion (${ids.join(", ")})`);
       for (const c of ids) if (!a.areas.some((x) => x.criteria.includes(c))) problems.push(`acceptance criterion ${c} is no group's`);
@@ -28620,7 +28753,7 @@ async function undoTeam(o) {
 }
 
 // packages/engine/src/research/research.ts
-import { existsSync as existsSync26, mkdirSync as mkdirSync16, readdirSync as readdirSync11, readFileSync as readFileSync22, rmdirSync, rmSync as rmSync10, writeFileSync as writeFileSync12 } from "fs";
+import { existsSync as existsSync26, mkdirSync as mkdirSync17, readdirSync as readdirSync12, readFileSync as readFileSync23, renameSync as renameSync7, rmdirSync, rmSync as rmSync10, writeFileSync as writeFileSync12 } from "fs";
 import { dirname as dirname9, join as join30 } from "path";
 
 // packages/engine/src/research/ranking.ts
@@ -28980,7 +29113,7 @@ async function resolveSources(sources, o) {
     }
     throw new Unreachable(`${service} could not be reached: ${last}`);
   };
-  const unreachable = (list2, e) => {
+  const unreachable2 = (list2, e) => {
     if (!(e instanceof Unreachable)) throw e;
     warnings.add(e.message);
     for (const s of list2) set(s, { status: "unchecked", note: e.message });
@@ -29009,7 +29142,7 @@ async function resolveSources(sources, o) {
           else set(s, { status: "not_found", resolver: "arxiv", note: `arXiv has no ${s.ident.value}` });
         }
       } catch (e) {
-        unreachable(batch, e);
+        unreachable2(batch, e);
       }
     }
   }
@@ -29037,7 +29170,7 @@ async function resolveSources(sources, o) {
       if (code === 1) set(s, { status: "unchecked", note: "the DOI exists, but Crossref has no record of it: its title was not checked" });
       else set(s, { status: "not_found", resolver: crossref ? "crossref" : "openalex", note: `no DOI ${doi}` });
     } catch (e) {
-      unreachable([s], e);
+      unreachable2([s], e);
     }
   }
   for (const s of todo.filter((x) => x.ident.kind === "url")) {
@@ -29059,7 +29192,7 @@ async function resolveSources(sources, o) {
       if (alex) set(s, { status: "verified", resolver: "openalex", canonical: openAlexRecord(alex), note: `matched by title: ${alex.doi ?? "no DOI"}` });
       else set(s, { status: "unchecked", note: "no record matched the title" });
     } catch (e) {
-      unreachable([s], e);
+      unreachable2([s], e);
     }
   }
   return { checked: todo.map((s) => s.id), warnings: [...warnings] };
@@ -29115,13 +29248,35 @@ function claimProblems(items, ctx) {
   });
   return problems;
 }
+var statementKey = (kind, text3) => `${kind}|${text3.replace(/\s+/g, " ").trim()}`;
 function addClaims(ledger, items, o) {
   const map = {};
+  const reused = [];
+  if (o.reuse) {
+    const held = /* @__PURE__ */ new Map();
+    for (const c of ledger) if (!c.withdrawn && c.in === o.in && !held.has(statementKey(c.kind, c.text))) held.set(statementKey(c.kind, c.text), c.id);
+    const keys = new Set(items.map((i) => i.key));
+    for (let found = true; found; ) {
+      found = false;
+      for (const item of items) {
+        if (map[item.key]) continue;
+        const text3 = rewriteMarkers(item.text.trim(), { ...o.sourceMap, ...map });
+        if (markers(text3).some((t) => keys.has(t))) continue;
+        const id = held.get(statementKey(item.kind, text3));
+        if (!id) continue;
+        map[item.key] = id;
+        if (!reused.includes(id)) reused.push(id);
+        found = true;
+      }
+    }
+  }
+  const kept = new Set(Object.keys(map));
   let next = ledger.reduce((n, c) => Math.max(n, Number(c.id.slice(1)) || 0), 0);
-  for (const item of items) map[item.key] = `C${++next}`;
+  for (const item of items) map[item.key] ??= `C${++next}`;
   const all = { ...o.sourceMap, ...map };
   const added = [];
   for (const item of items) {
+    if (kept.has(item.key)) continue;
     const id = map[item.key];
     ledger.push({
       id,
@@ -29139,7 +29294,7 @@ function addClaims(ledger, items, o) {
     added.push(id);
   }
   recheckClaims(ledger, o.sources);
-  return { map, added };
+  return { map, added, reused };
 }
 function circular(claims) {
   const by = new Map(claims.map((c) => [c.id, c]));
@@ -29192,6 +29347,167 @@ function recheckClaims(claims, sources) {
   }
 }
 
+// packages/engine/src/research/revisions.ts
+var PLAN_PARTS = [
+  "hypothesis",
+  "predictions",
+  "supports",
+  "refutes",
+  "baselines",
+  "data",
+  "metrics",
+  "ablations",
+  "threats",
+  "steps",
+  "compute",
+  "risks"
+];
+var CONTRACT_PARTS = ["metrics", "runs", "seeds", "aggregate", "supports", "refutes", "eval", "notes", "evaluator"];
+var USER_REQUEST = "user";
+var EVALUATOR_CHECK = "evaluator_check";
+var norm = (v) => typeof v === "string" ? v.replace(/\s+/g, " ").trim() : Array.isArray(v) ? v.map(norm) : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, norm(x)])) : v;
+var sameValue = (a, b) => JSON.stringify(norm(a) ?? null) === JSON.stringify(norm(b) ?? null);
+function changedParts2(before, after, parts) {
+  return parts.filter((k) => !sameValue(before[k], after[k]));
+}
+function unnamedChanges(changed, answers) {
+  const named2 = new Set(answers.flatMap((a) => a.parts ?? []));
+  return changed.filter((p) => !named2.has(p));
+}
+function nextKey(used) {
+  let prefix = null;
+  let max = 0;
+  for (const k of used) {
+    const m = /^([A-Za-z_-]*)(\d+)$/.exec(k);
+    if (!m) continue;
+    prefix ??= m[1];
+    if (m[1] === prefix) max = Math.max(max, Number(m[2]));
+  }
+  return prefix === null ? null : `${prefix}${max + 1}`;
+}
+function reviewContext(versions, reviews, parts, blocking, extra = []) {
+  const version = versions.length;
+  const before = reviews.find((r) => r.version === version - 1);
+  const changed = version >= 2 ? changedParts2(versions[version - 2], versions[version - 1], parts) : [];
+  return {
+    version,
+    previous: before ? before.issues.map((x) => x.id) : null,
+    used: reviews.flatMap((r) => r.issues.map((x) => x.id)),
+    changed: [...changed, ...extra],
+    blocking
+  };
+}
+function keptIssue(x, c) {
+  const kept = !!c.previous?.includes(x.key);
+  return {
+    id: x.key,
+    severity: x.severity,
+    kind: x.kind,
+    issue: x.issue.trim(),
+    parts: [...x.parts],
+    unsettled: kept ? x.unsettled?.trim() || null : null,
+    late: !kept && c.previous ? x.late_reason?.trim() || null : null
+  };
+}
+function reviewProblems(issues, c) {
+  const problems = [];
+  const next = nextKey(c.used);
+  const fresh = next ? ` (${next} or above)` : ", one no review of it used";
+  issues.forEach((x, i) => {
+    const at = `issues[${i}] (${x.key})`;
+    if (!x.parts.length) problems.push(`${at}.parts: name the parts the issue is about`);
+    if (!c.previous) return;
+    if (c.previous.includes(x.key)) {
+      if (!x.unsettled?.trim()) {
+        problems.push(`${at} keeps an issue of your review of v${c.version - 1}: say in unsettled why the PI's answer and change do not settle it as you raised it; a concern that is left after the fix, or that the fix brings, is a new issue with a new key${fresh}`);
+      }
+      return;
+    }
+    if (c.used.includes(x.key)) {
+      problems.push(`${at}: ${x.key} was an issue of an earlier review that a revision settled; a new concern takes a new key${fresh}`);
+    } else if (x.parts.length && !x.parts.some((p) => c.changed.includes(p)) && (x.severity !== "critical" || !x.late_reason?.trim())) {
+      problems.push(`${at} is a new issue on ${x.parts.join(", ")}, which v${c.version} did not change: a revision is reviewed on what it changed (${c.changed.join(", ") || "nothing"}). Leave it out, unless it is critical (what is there cannot be used as it stands); then say in late_reason why you did not raise it on v${c.version - 1}`);
+    }
+  });
+  return problems;
+}
+function diffUnits(v) {
+  const sentences2 = (t) => t.split(/\n+|(?<=[.;!?])\s+(?=\S)/).map((x) => x.replace(/\s+/g, " ").trim()).filter(Boolean);
+  if (Array.isArray(v)) return v.flatMap((item) => sentences2(typeof item === "string" ? item : JSON.stringify(item)).map((x, i) => i ? x : `\u2022 ${x}`));
+  return v === null || v === void 0 ? [] : sentences2(typeof v === "string" ? v : JSON.stringify(v));
+}
+function unitDiff(a, b) {
+  const n = a.length;
+  const m = b.length;
+  const lcs = Array.from({ length: n + 1 }, () => new Array(m + 1).fill(0));
+  for (let i2 = n - 1; i2 >= 0; i2--) for (let j2 = m - 1; j2 >= 0; j2--) lcs[i2][j2] = a[i2] === b[j2] ? lcs[i2 + 1][j2 + 1] + 1 : Math.max(lcs[i2 + 1][j2], lcs[i2][j2 + 1]);
+  const out = [];
+  let same = 0;
+  const flush = () => {
+    if (same) out.push(`  (${same} unchanged)`);
+    same = 0;
+  };
+  let i = 0;
+  let j = 0;
+  while (i < n || j < m) {
+    if (i < n && j < m && a[i] === b[j]) {
+      same++;
+      i++;
+      j++;
+    } else if (j < m && (i >= n || lcs[i][j + 1] >= lcs[i + 1][j])) {
+      flush();
+      out.push(`+${b[j] ? ` ${b[j]}` : ""}`);
+      j++;
+    } else {
+      flush();
+      out.push(`-${a[i] ? ` ${a[i]}` : ""}`);
+      i++;
+    }
+  }
+  if (out.length) flush();
+  return out.join("\n");
+}
+function partsDiff(before, after, changed, answers, title = (p) => p) {
+  const b = before;
+  const a = after;
+  return changed.filter((p) => p in b || p in a).map((p) => {
+    const by = answers.filter((x) => x.parts?.includes(p)).map((x) => x.issue);
+    return `### ${title(p)}${by.length ? ` (for ${by.join(", ")})` : ""}
+${unitDiff(diffUnits(b[p]), diffUnits(a[p])) || "(white space only)"}`;
+  }).join("\n");
+}
+function changesText2(version, changed, all, answers, detail = "") {
+  const by = (p) => answers.filter((a) => a.parts?.includes(p)).map((a) => a.issue);
+  const kept = all.filter((p) => !changed.includes(p));
+  return [
+    `## What changed from v${version - 1}`,
+    changed.length ? `Changed: ${changed.map((p) => by(p).length ? `${p} (for ${by(p).join(", ")})` : p).join("; ")}.` : `Nothing changed: every part is as v${version - 1} had it.`,
+    changed.length && kept.length ? `Unchanged, as v${version - 1} had them: ${kept.join(", ")}.` : "",
+    detail
+  ].filter(Boolean).join("\n");
+}
+var answerLine = (a) => `- ${a.issue}${a.parts ? a.parts.length ? ` (changed: ${a.parts.join(", ")})` : " (changed nothing)" : ""}: ${a.answer}`;
+var reviewIssueLine = (x) => `- ${x.id} [${x.severity}, ${x.kind}${x.parts?.length ? `; ${x.parts.join(", ")}` : ""}] ${x.issue}${x.unsettled ? `
+  Still open: ${x.unsettled}` : ""}`;
+var MAX_FILES_DIFF = 16e3;
+function filesDiff(before, after, prefix = "") {
+  const lines = (t) => t.replace(/\r\n/g, "\n").split("\n").map((l) => l.replace(/\s+$/, "")).filter((l, i, all) => l || i < all.length - 1);
+  const out = [];
+  for (const f of [.../* @__PURE__ */ new Set([...Object.keys(before), ...Object.keys(after)])].sort()) {
+    const a = before[f];
+    const b = after[f];
+    if (a === b && f in before && f in after) continue;
+    if (!(f in after)) out.push(`### ${prefix}${f} (removed)`);
+    else if (a === null || b === null) out.push(`### ${prefix}${f}${f in before ? "" : " (new)"}
+(binary or large: read it)`);
+    else out.push(`### ${prefix}${f}${f in before ? "" : " (new)"}
+${unitDiff(f in before ? lines(a ?? "") : [], lines(b ?? "")) || "(white space only)"}`);
+  }
+  const text3 = out.join("\n");
+  return text3.length > MAX_FILES_DIFF ? `${text3.slice(0, MAX_FILES_DIFF)}
+\u2026 (cut: read the files for the rest)` : text3;
+}
+
 // packages/engine/src/research/defaults.ts
 var ADVISOR = `You are the research team's advisor, and the only member the user talks to.
 
@@ -29209,7 +29525,8 @@ var PI = `You are the research team's principal investigator.
   A gap is a claim like any other: it must rest on statements of the ledger.
 - Write plans whose success and failure criteria are fixed before any result exists: what result would support the
   hypothesis, what would refute it, against which baselines, with which data and metrics.
-- Answer every issue a critic raises, by changing the plan or by saying why not. Never widen the brief yourself.
+- Answer every issue a critic raises, by changing the plan or by saying why not. Fix only what an issue finds wrong,
+  keep everything else word for word, and add nothing no issue or the user asked for. Never widen the brief yourself.
 - Turn a frozen plan into a contract and an evaluator that say exactly what the plan says, no looser, before any
   result exists. Write a paper only from what the ledgers hold: every citation a source of the ledger, every number a
   run's, every claim as strong as its evidence and no stronger.`;
@@ -29233,6 +29550,9 @@ var CRITIC = `You are a critic of the research team.
   used. Name what you find.
 - Criticise plans for validity first: confounds, missing baselines, metrics that do not measure the claim, success
   criteria that could be met by chance.
+- Review a revision on what it changed, not the whole anew: check each change against the issue it answers, and ask
+  for what no issue asked for to be taken out. An issue keeps its id only while the concern you raised stands; a new
+  concern is a new issue, about a change.
 - Judge an experiment by its process, not only its numbers: read the code, the logs and the commands. Name the file
   and line, or the log line, that shows a problem. Judge a paper against the evidence it points to.`;
 var ENGINEER = `You are an engineer of the research team.
@@ -29297,8 +29617,9 @@ function claimLine(c, sources) {
 var claimsIn = (s, where) => inForce2(s.claims).filter((c) => c.in === where).map((c) => claimLine(c, s.sources));
 function outcome(s) {
   if (s.outcome === "planned") {
-    const ids = s.plans.map((p) => p.idea);
-    return `a plan for ${ids.length} idea${ids.length === 1 ? "" : "s"} (${ids.join(", ")})`;
+    const ids = s.plans.filter((p) => p.status !== "dropped").map((p) => p.idea);
+    const dropped = s.plans.filter((p) => p.status === "dropped").map((p) => p.idea);
+    return `a plan for ${ids.length} idea${ids.length === 1 ? "" : "s"}${ids.length ? ` (${ids.join(", ")})` : ""}${dropped.length ? `; ${dropped.length} dropped at your request (${dropped.join(", ")})` : ""}`;
   }
   if (s.outcome === "no_idea") return s.chosen?.length === 0 && s.ideas.some((i) => live(i)) ? "no idea to plan: you chose none" : "no idea to plan: none was new enough";
   return "not finished";
@@ -29339,7 +29660,7 @@ function readme(s, t) {
     "",
     "Your decisions:",
     "",
-    bullets2(s.decisions.map((d) => `${d.at.slice(0, 10)} \u2014 ${d.text}`)),
+    bullets2(s.decisions.map((d) => `${d.at.slice(0, 10)} \u2014 ${d.text}${d.by === "autopilot" ? " (by the autopilot)" : ""}`)),
     "",
     "## Files",
     "",
@@ -29445,12 +29766,12 @@ function planFile(s, p) {
   const i = s.ideas.find((x) => x.id === p.idea);
   if (!p.versions.length) return `# Plan for ${p.idea}${i ? ` \xB7 ${i.title}` : ""}
 
-**Status:** not written yet
+**Status:** ${p.status === "dropped" ? "dropped at your request before its first version" : "not written yet"}
 `;
   const version = p.frozen?.version ?? p.versions.length;
   const body = p.versions[version - 1] ?? p.versions.at(-1);
   const last = p.critiques.at(-1);
-  const status = p.status === "frozen" ? `frozen (version ${p.frozen.version}, digest ${p.frozen.digest})` : p.status === "contested" ? `contested: ${last?.issues.length ?? 0} open issue(s)` : "drafting";
+  const status = p.status === "frozen" ? `frozen (version ${p.frozen.version}, digest ${p.frozen.digest})` : p.status === "contested" ? `contested: ${last?.issues.length ?? 0} open issue(s)` : p.status === "dropped" ? `dropped at your request after version ${p.dropped?.version ?? p.versions.length} (its last version below, as it was)` : "drafting";
   const parts = [
     `# Plan for ${p.idea}${i ? ` \xB7 ${i.title}` : ""}`,
     "",
@@ -29528,13 +29849,13 @@ function renderDossier(s, o = {}) {
 }
 
 // packages/engine/src/research/identity.ts
-import { existsSync as existsSync21, readFileSync as readFileSync17 } from "fs";
+import { existsSync as existsSync21, readFileSync as readFileSync18 } from "fs";
 import { dirname as dirname8, join as join25 } from "path";
 function researchIdentityDirs(workspace, env = process.env) {
   return [join25(workspace, ".agentduo", "research"), join25(dirname8(userConfigPath(env)), "research")];
 }
 function read(path) {
-  const raw = readFileSync17(path, "utf8").replace(/^﻿/, "").replace(/\r\n/g, "\n").replace(/<!--[\s\S]*?-->/g, "").trimStart();
+  const raw = readFileSync18(path, "utf8").replace(/^﻿/, "").replace(/\r\n/g, "\n").replace(/<!--[\s\S]*?-->/g, "").trimStart();
   return raw.replace(/^---\n[\s\S]*?\n---\n?/, "").trim();
 }
 function researchIdentities(dirs) {
@@ -29695,6 +30016,358 @@ function duration(sec) {
   return min < 60 ? `${min} min` : `${Math.floor(min / 60)} h${min % 60 ? ` ${min % 60} min` : ""}`;
 }
 
+// packages/engine/src/research/autopilot.ts
+var AUTOPILOT = "autopilot";
+var RETRY_MINUTES = [5, 15, 45];
+var UNREACHABLE_MS = 30 * 6e4;
+var REMOTE_DIR = "agentduo-runs";
+var HOURS = { h12: { hours: 12, runMinutes: 120 }, h24: { hours: 24, runMinutes: 240 }, h72: { hours: 72, runMinutes: 720 } };
+var TOKENS = { t20: 2e7, t50: 5e7, t100: 1e8 };
+function autopilotOption() {
+  return {
+    id: AUTOPILOT,
+    label: "Autopilot to the paper",
+    description: "With the plans you choose (alone: every one). agentduo answers every later question by its rules, to the paper; a short form next asks where the runs go, their hours and the budget"
+  };
+}
+function formQuestions(problem = null) {
+  return [
+    {
+      id: "where",
+      header: "Where to run",
+      multiSelect: false,
+      question: `${problem ? `Your last answer could not be used: ${problem}. ` : ""}Where should the experiments run? On a server, agentduo copies the experiments folder there over SSH, starts each run detached, looks every minute whether it ended, and brings its outputs back to score them here. It logs in with your SSH key only (it never types a password), and needs timeout and rsync there (tar instead, from Windows).`,
+      options: [
+        { id: "local", label: "This machine", description: "Every batch runs here (choose this when agentduo itself runs on the server)" },
+        { id: "remote", label: "A server over SSH", description: "Write host:folder in your words (a name of ~/.ssh/config, or user@host), then ; and a command each run starts with, if any: gpu1:~/runs; conda activate exp" }
+      ]
+    },
+    {
+      id: "compute",
+      header: "Hours",
+      multiSelect: false,
+      question: "How many hours may the runs take in all? Reached, the run stops and tells you; the autopilot never raises it. Your words may give other numbers: 30 h in all, 3 h per run, 2 at once.",
+      options: Object.entries(HOURS).map(([id, h]) => ({ id, label: `${h.hours} hours`, description: `Of runs in all; each run stops after ${h.runMinutes / 60} h` }))
+    },
+    {
+      id: "budget",
+      header: "Budget",
+      multiSelect: false,
+      question: "How much may the agents use from here to the paper? Reached, the run stops and tells you. Your words may give another number of tokens, or dollars ($40: what Claude Code reports; Codex reports no cost).",
+      options: Object.entries(TOKENS).map(([id, n]) => ({ id, label: `${n / 1e6}M tokens`, description: "Every agent's tokens, both CLIs" }))
+    },
+    {
+      id: "paper",
+      header: "Paper",
+      multiSelect: false,
+      question: "What should the paper be like? Your words may say its language, its length, a template in your folder, or a venue.",
+      options: [
+        { id: "auto", label: "As the plans suggest", description: "English, LaTeX's article, compiled here when latexmk is" },
+        { id: "anon", label: "Anonymous, for review", description: "English, without authors, compiled here when latexmk is" }
+      ]
+    }
+  ];
+}
+function parseRemote(words2) {
+  const [target = "", ...rest] = words2.split(";");
+  const setup = rest.join(";").trim() || null;
+  const t = target.trim();
+  const colon = t.indexOf(":");
+  const host = (colon < 0 ? t : t.slice(0, colon)).trim();
+  const dir = (colon < 0 ? "" : t.slice(colon + 1)).trim() || REMOTE_DIR;
+  if (!host) return "the server is missing: write host:folder (a name of ~/.ssh/config, or user@host)";
+  if (!/^[A-Za-z0-9][A-Za-z0-9._@-]*$/.test(host)) return `'${host}' is not a host name: letters, digits and . _ @ - only`;
+  if (!/^[A-Za-z0-9_.~/-]+$/.test(dir)) return `'${dir}' is not a folder agentduo uses on a server: letters, digits and . _ ~ / - only`;
+  if (setup && /[\r\n]/.test(setup)) return "the command each run starts with must be one line";
+  return { host, dir: dir.replace(/\/+$/, "") || "/", setup };
+}
+var number = (text3) => Number(text3.replace(",", "."));
+function parseCompute(words2) {
+  let rest = ` ${words2} `;
+  let runMinutes = null;
+  const per = /(\d+(?:[.,]\d+)?)\s*(h|hours?|giờ|min|minutes?|phút|m)\s*(?:per run|each|a run|\/\s*run|mỗi run|mỗi lần chạy|một run)/i.exec(rest);
+  if (per) {
+    runMinutes = Math.round(number(per[1]) * (/^(h|hours?|giờ)$/i.test(per[2]) ? 60 : 1));
+    rest = rest.replace(per[0], " ");
+  }
+  let parallel = null;
+  const par = /(\d+)\s*(?:at once|in parallel|parallel|song song|cùng lúc)/i.exec(rest);
+  if (par) {
+    parallel = Number(par[1]);
+    rest = rest.replace(par[0], " ");
+  }
+  const total = /(\d+(?:[.,]\d+)?)\s*(?:h\b|hours?|giờ)?/i.exec(rest);
+  return { hours: total ? number(total[1]) : null, runMinutes: runMinutes && runMinutes > 0 ? runMinutes : null, parallel: parallel && parallel > 0 ? parallel : null };
+}
+function parseBudget(words2) {
+  const dollars = /\$\s*(\d+(?:[.,]\d+)?)|(\d+(?:[.,]\d+)?)\s*(?:usd|dollars?|đô)/i.exec(words2);
+  if (dollars) return { tokens: null, cost: number(dollars[1] ?? dollars[2]) };
+  const tokens = /(\d+(?:[.,]\d+)?)\s*(k|m|tr|triệu|million|b|billion|tỷ)?/i.exec(words2);
+  if (!tokens) return null;
+  const unit = (tokens[2] ?? "").toLowerCase();
+  const scale = unit === "k" ? 1e3 : unit === "b" || unit === "billion" || unit === "t\u1EF7" ? 1e9 : unit ? 1e6 : 1;
+  const n = Math.round(number(tokens[1]) * scale);
+  return n > 0 ? { tokens: n, cost: null } : null;
+}
+function parseForm(answers, at) {
+  const of = (id) => answers.find((a) => a.questionId === id);
+  const words2 = (id) => of(id)?.otherText?.trim() || "";
+  const picked = (id) => of(id)?.optionIds[0] ?? null;
+  const placeWords2 = words2("where");
+  const remoteChosen = picked("where") === "remote" || picked("where") === null && placeWords2.length > 0;
+  let remote = null;
+  if (remoteChosen) {
+    const r = parseRemote(placeWords2);
+    if (typeof r === "string") return { problem: r };
+    remote = r;
+  }
+  const preset = HOURS[picked("compute") ?? ""];
+  const given2 = parseCompute(words2("compute"));
+  const hours = given2.hours ?? preset?.hours ?? null;
+  if (!hours || hours <= 0) return { problem: "say how many hours the runs may take in all (12 h, 30 h\u2026)" };
+  const budget = words2("budget") ? parseBudget(words2("budget")) : null;
+  const tokens = TOKENS[picked("budget") ?? ""];
+  if (!budget && !tokens) return { problem: "say the budget: a number of tokens (80M) or dollars ($40)" };
+  const paperChoice = picked("paper") === "anon" ? "Anonymous, for review" : picked("paper") === "auto" ? "As the plans suggest" : "";
+  return {
+    on: true,
+    at,
+    place: remote ? "remote" : "local",
+    remote,
+    hours,
+    runMinutes: given2.runMinutes ?? preset?.runMinutes ?? null,
+    parallel: given2.parallel,
+    budget: budget ?? { tokens, cost: null },
+    paper: [paperChoice, words2("paper")].filter(Boolean).join(": ") || "As the plans suggest",
+    retries: 0,
+    held: null,
+    checked: null,
+    keyReady: false,
+    serverProblem: null,
+    guided: false
+  };
+}
+var placeText = (ap) => ap.place === "remote" && ap.remote ? `on ${ap.remote.host}, in ${ap.remote.dir}${ap.remote.setup ? ` (each run starts with \`${ap.remote.setup}\`)` : ""}` : "on this machine";
+function autopilotText(ap) {
+  const budget = [ap.budget.tokens !== null ? `${Math.round(ap.budget.tokens / 1e5) / 10}M tokens` : "", ap.budget.cost !== null ? `$${ap.budget.cost}` : ""].filter(Boolean).join(" and ");
+  return `runs ${placeText(ap)}; ${ap.hours} h of runs in all${ap.runMinutes ? `, each at most ${ap.runMinutes} min` : ""}${ap.parallel ? `, ${ap.parallel} at once` : ""}; a budget of ${budget} more; the paper: ${ap.paper}`;
+}
+function autopilotSetup(u, ap) {
+  const place = ap.place === "remote" ? "remote" : "local";
+  const out = {
+    ...u,
+    ideas: u.ideas.map((x) => ({ ...x, pilot: place, full: place })),
+    handover: "each",
+    max_compute_hours: ap.hours,
+    max_run_minutes: ap.runMinutes ?? u.max_run_minutes,
+    notes: [u.notes, `The autopilot runs every batch ${placeText(ap)}.`].filter(Boolean).join(" ")
+  };
+  if (ap.remote) out.remote = structuredClone(ap.remote);
+  else delete out.remote;
+  return out;
+}
+function fitsAutopilot(u, ap) {
+  const place = ap.place === "remote" ? "remote" : "local";
+  if (!u.ideas.every((x) => x.pilot === place && x.full === place)) return false;
+  if (place === "local") return !u.remote;
+  const [r, h] = [u.remote, ap.remote];
+  return !!r && !!h && r.host === h.host && r.dir === h.dir && r.setup === h.setup;
+}
+function autopilotSection(ap) {
+  return [
+    "## The autopilot",
+    "The user turned the autopilot on: agentduo answers every decision of the experiments and the paper by its rules, and the user is asked nothing until the paper is written. So ask nothing (there is no questions action): write what is asked of you from what the user said, and what you cannot know, decide as a careful researcher would and say so in notes.",
+    `- Runs: every batch runs ${placeText(ap)}.${ap.place === "remote" ? " agentduo copies the experiments folder there over SSH, starts each command in its experiment's code/ folder, and brings each run's folder back to score it here with the frozen evaluator. The code must get its data itself there (download it, or read it where the user keeps it on that server)." : ""}`,
+    `- Hours of runs: ${ap.hours} in all${ap.runMinutes ? `; each run is stopped after ${ap.runMinutes} min` : ""}.`,
+    `- The paper: ${ap.paper}.`,
+    "agentduo approves your run setup and your paper setup as you write them, with every batch at the place above."
+  ].join("\n");
+}
+var KEY_READY = "key_ready";
+var KEY_GUIDE = "key_guide";
+var KEY_CHECK = "key_check";
+var KEY_LOCAL = "key_local";
+var KEY_OFF = "key_off";
+function awaitsServer(s) {
+  const ap = s.autopilot;
+  return s.stage === 2 && !!ap?.on && ap.place === "remote" && !!ap.remote && !ap.checked;
+}
+function keyQuestion(host, problem, guided) {
+  const words2 = " Your words may name another server instead (host:folder; setup).";
+  if (!guided) {
+    return {
+      id: "ssh_key",
+      header: "SSH key",
+      multiSelect: false,
+      question: `${problem ? `${problem}. ` : ""}Can \u201Cssh ${host}\u201D log in from this machine without asking for a password? The autopilot logs in with your SSH key only: it never types a password, and it never makes a key or changes anything in ~/.ssh. Until it has logged in, it decides nothing and nothing runs on ${host}.${words2}`,
+      options: [
+        { id: KEY_READY, label: "Yes, it's set up", description: `agentduo checks it now (logs in to ${host}, finds what it needs there), and the autopilot goes on` },
+        { id: KEY_GUIDE, label: "Not yet, show me how", description: "A step-by-step guide for this machine's system, with the commands for this server" }
+      ]
+    };
+  }
+  return {
+    id: "ssh_key",
+    header: "SSH key",
+    multiSelect: false,
+    question: `${problem ? `${problem}. ` : ""}Set the key up with the guide above, then tell agentduo to check it. Until it has logged in to ${host}, the autopilot decides nothing and nothing runs there.${words2}`,
+    options: [
+      { id: KEY_CHECK, label: "Done, check it", description: `agentduo logs in to ${host} with your key now; if it still cannot, it says why` },
+      { id: KEY_LOCAL, label: "Run on this machine instead", description: "The autopilot goes on, with every batch on this machine" },
+      { id: KEY_OFF, label: "Turn the autopilot off", description: "The run asks you at each step again, where each batch runs too" }
+    ]
+  };
+}
+var guideSystem = (platform) => platform === "darwin" ? "macos" : platform === "win32" ? "windows" : "linux";
+function problemHint(problem, host) {
+  if (/permission denied/i.test(problem)) return `${host} refused the key: it is not on the server yet (step 3), or its passphrase is not remembered (step 4).`;
+  if (/host key verification failed|REMOTE HOST IDENTIFICATION/i.test(problem)) {
+    return `This machine does not know ${host}'s host key yet (or it changed): log in once with ssh ${host}, check it, and answer yes.`;
+  }
+  if (/could not resolve|name or service not known|nodename nor servname|no such host/i.test(problem)) {
+    return `The name ${host} is unknown here: write user@address in your answer below, or give it a Host in your SSH config (step 5).`;
+  }
+  if (/timed out|refused|no route|unreachable|network is/i.test(problem)) {
+    return `${host} did not answer: check its address, whether it needs a VPN, and its port (Port in step 5).`;
+  }
+  if (/ has no /.test(problem)) return "The server lacks a program agentduo runs there: install it (step 6).";
+  if (/not installed (on this machine|here)/.test(problem)) return "This machine lacks a program agentduo uses: install it (step 6).";
+  if (/cannot make/.test(problem)) return "agentduo could not make its folder there: choose a folder you may write in (your words below: host:folder).";
+  return "Step 6 checks it the way agentduo does, and says what each answer means.";
+}
+var fence = (lang, ...lines) => ["```" + lang, ...lines, "```"].join("\n");
+function sshGuide(host, system, problem) {
+  const win = system === "windows";
+  const shell = win ? "powershell" : "bash";
+  const terminal = system === "macos" ? "Terminal on this Mac" : win ? "PowerShell on this PC (Windows 10 and 11 have OpenSSH)" : "a terminal on this machine";
+  const ssh2 = win ? "$env:USERPROFILE\\.ssh" : "~/.ssh";
+  const key = `${ssh2}${win ? "\\" : "/"}id_ed25519`;
+  const copier = win ? "tar" : "rsync";
+  const at = host.indexOf("@");
+  const user = at > 0 ? host.slice(0, at) : null;
+  const address = at > 0 ? host.slice(at + 1) : null;
+  const short4 = address ? /^[\d.:]+$/.test(address) ? "server" : address.split(".")[0] : host;
+  const steps = [
+    `## Set up your SSH key for ${host}`,
+    `The autopilot logs in to **${host}** the way \`ssh -o BatchMode=yes ${host}\` does: with your SSH key, never with a password. agentduo never makes a key or changes anything in ${win ? "your .ssh folder" : "~/.ssh"}: you set the key up once, with the steps below, in ${terminal}. Skip the steps you have done.`
+  ];
+  if (problem) steps.push(`**What agentduo got:** ${problem}
+
+${problemHint(problem, host)}`);
+  steps.push(
+    "### 1. Look for a key you have",
+    win ? fence(shell, "ssh -V", `Get-ChildItem ${ssh2}\\*.pub`) : fence(shell, `ls ${ssh2}/*.pub`),
+    (win ? "`ssh -V` prints a version when OpenSSH is there; if it is not found, add it in Settings \u2192 System \u2192 Optional features \u2192 Add a feature \u2192 **OpenSSH Client** (or, in PowerShell as administrator: `Add-WindowsCapability -Online -Name OpenSSH.Client~~~~0.0.1.0`). " : "") + "A file such as `id_ed25519.pub` is a key you have: go to step 3. None: step 2.",
+    "### 2. Make a key",
+    fence(shell, 'ssh-keygen -t ed25519 -C "agentduo"'),
+    `Press Enter to keep the file it offers (\`${key}\`). Then a passphrase: it protects the key if this machine is lost, and step 4 has it remembered, so no run ever waits for it. An empty one works too.`,
+    "### 3. Put the key on the server",
+    win ? fence(shell, `Get-Content ${key}.pub | ssh ${host} "umask 077; mkdir -p ~/.ssh; cat >> ~/.ssh/authorized_keys"`) : fence(shell, `ssh-copy-id -i ${key}.pub ${host}`),
+    `${win ? "Windows has no ssh-copy-id; this line does what it does. " : ""}It asks for your password on ${host} one last time and adds the key to \`~/.ssh/authorized_keys\` there. The first login also asks whether to trust the server's host key: answer yes (agentduo cannot answer that question for you). A key of another name (id_rsa, say): its .pub file in the command. A server that takes no password: ask its admin to add the line of \`${key}.pub\` for you.`,
+    "### 4. Have the passphrase remembered (skip it for a key without one)"
+  );
+  if (system === "macos") {
+    steps.push(
+      fence(shell, `ssh-add --apple-use-keychain ${key}`),
+      "So it holds after a restart too, put these lines at the top of `~/.ssh/config` (`touch ~/.ssh/config && open -e ~/.ssh/config`):",
+      fence("", "Host *", "  UseKeychain yes", "  AddKeysToAgent yes", `  IdentityFile ${key}`)
+    );
+  } else if (win) {
+    steps.push(
+      "In PowerShell **as administrator**, once (the agent then starts with Windows):",
+      fence(shell, "Get-Service ssh-agent | Set-Service -StartupType Automatic", "Start-Service ssh-agent"),
+      "Then, in a normal PowerShell (Windows keeps the key in its agent across restarts):",
+      fence(shell, `ssh-add ${key}`)
+    );
+  } else {
+    steps.push(
+      fence(shell, `ssh-add ${key}`),
+      "Desktops (GNOME, KDE) run an agent that keeps it for the session. In a terminal without one (`Could not open a connection to your authentication agent`), start one first, in the shell you then start agentduo from:",
+      fence(shell, 'eval "$(ssh-agent -s)"', `ssh-add ${key}`)
+    );
+  }
+  steps.push(
+    "### 5. A short name for the server (optional)",
+    `${address ? `Instead of ${host}, a name of your own: put` : `agentduo uses ${host} as you wrote it: a Host of your SSH config, or the server's address. A Host is`} these lines in ${win ? "`$env:USERPROFILE\\.ssh\\config` (`notepad $env:USERPROFILE\\.ssh\\config`; save it without an extension)" : "`~/.ssh/config`"}:`,
+    fence(
+      "",
+      `Host ${short4}`,
+      `  HostName ${address ?? "<the server's address>"}`,
+      `  User ${user ?? "<your user name there>"}`,
+      "  Port 22",
+      `  IdentityFile ${win ? "~/.ssh/id_ed25519" : key}`
+    ),
+    address ? `Then write \`${short4}\` in your answer below (host:folder), and agentduo uses it.` : "",
+    "### 6. Check it the way agentduo will",
+    fence(shell, `ssh -o BatchMode=yes ${host} "command -v ${copier} timeout"`),
+    "Two paths printed, and no question asked: the key works. Otherwise:",
+    [
+      "- `Permission denied (publickey\u2026)`: the key is not on the server (step 3), or its passphrase is not remembered (step 4).",
+      `- \`Host key verification failed\`: log in once with \`ssh ${host}\` and answer yes.`,
+      "- `Could not resolve hostname`: the name is unknown here; use user@address, or a Host (step 5).",
+      "- `Connection timed out` or `refused`: the server does not answer there: its address, a VPN, or `Port` (step 5).",
+      `- One path, or none: install what is missing on the server: \`sudo apt install ${copier} coreutils\` (Debian, Ubuntu), \`sudo dnf install ${copier} coreutils\` (Fedora, RHEL), or ask its admin. The server must run Linux or another Unix: agentduo runs sh there.`
+    ].join("\n"),
+    system === "macos" ? "This Mac has rsync already, which agentduo uses here too." : win ? "On this PC agentduo uses Windows' own ssh and tar: nothing else to install here." : "agentduo uses rsync on this machine too: `sudo apt install rsync` (or `sudo dnf install rsync`) if `rsync --version` finds none.",
+    "Then answer **Done, check it** below."
+  );
+  return steps.filter(Boolean).join("\n\n");
+}
+var one = (questionId, optionId) => ({ questionId, optionIds: [optionId], otherText: null });
+var offers = (q, id) => !!q?.options.some((o) => o.id === id);
+function autopilotAnswers(s, w, request) {
+  const ap = s.autopilot;
+  if (!ap?.on || ap.held || awaitsServer(s)) return null;
+  const q = request.questions;
+  const first = q[0];
+  switch (w.kind) {
+    case "questions":
+      return "dismiss";
+    case "run_setup":
+    case "paper_setup":
+      return offers(first, "approve") ? [one(first.id, "approve")] : null;
+    case "batch": {
+      const ids = (w.subject ?? "").split(",");
+      const evalCheck = s.batches.some((b) => ids.includes(b.id) && b.kind === "eval");
+      const place = evalCheck || ap.place === "local" ? "local" : "remote";
+      return offers(first, place) ? [one(first.id, place)] : null;
+    }
+    case "contracts": {
+      const ids = (w.subject ?? "").split(",");
+      const again = s.experiments.some((e) => ids.includes(e.idea) && e.allowed !== UNTIL_AGREED);
+      const rounds = q.find((x) => x.id === "rounds");
+      const which = q.find((x) => x.id === "which");
+      if (!rounds) return null;
+      const answers = [one(rounds.id, again ? "until_agreed" : "leave")];
+      if (which) {
+        const picked = which.options.filter((o) => s.experiments.some((e) => e.idea === o.id && e.allowed !== UNTIL_AGREED)).map((o) => o.id);
+        answers.push({ questionId: which.id, optionIds: picked.length ? picked : [which.options[0].id], otherText: null });
+      }
+      return answers;
+    }
+    case "fixes": {
+      const ids = (w.subject ?? "").split(",");
+      const again = s.experiments.some((e) => ids.includes(e.idea) && e.fixAllowed !== UNTIL_AGREED);
+      const rounds = q.find((x) => x.id === "rounds");
+      const which = q.find((x) => x.id === "which");
+      if (!rounds) return null;
+      const answers = [one(rounds.id, again ? "until_agreed" : "leave")];
+      if (which) {
+        const picked = which.options.filter((o) => s.experiments.some((e) => e.idea === o.id && e.fixAllowed !== UNTIL_AGREED)).map((o) => o.id);
+        answers.push({ questionId: which.id, optionIds: picked.length ? picked : [which.options[0].id], otherText: null });
+      }
+      return answers;
+    }
+    case "gate": {
+      if (w.subject !== "3" || !first) return null;
+      const ideas2 = first.options.filter((o) => o.id !== "stop").map((o) => o.id);
+      return ideas2.length ? [{ questionId: first.id, optionIds: ideas2, otherText: null }] : null;
+    }
+    default:
+      return null;
+  }
+}
+
 // packages/engine/src/research/experiments/contract.ts
 var NAME3 = /^[A-Za-z][A-Za-z0-9_-]{0,39}$/;
 var inside2 = (p) => !!p.trim() && !/^([/\\]|[A-Za-z]:)/.test(p) && !p.split(/[/\\]/).includes("..");
@@ -29736,11 +30409,25 @@ function contractProblems(c) {
   if (c.eval.sample.trim() && c.eval.sample === c.eval.wrong) problems.push("contract.eval.sample and contract.eval.wrong must be different folders");
   return problems;
 }
-function contractCheckProblems(d, blocking) {
+function contractCheckProblems(d, blocking, review) {
+  const problems = reviewProblems(d.issues, review);
   const blockers = d.issues.filter((x) => blocking.includes(x.severity)).length;
-  if (d.verdict === "pass" && blockers) return [`verdict is pass, but ${blockers} issue(s) are of a blocking severity (${blocking.join(", ")}): revise, or lower them`];
-  if (d.verdict === "revise" && !blockers) return [`verdict is revise, but no issue is of a blocking severity (${blocking.join(", ")}): pass, or say what blocks`];
-  return [];
+  if (d.verdict === "pass" && blockers) problems.unshift(`verdict is pass, but ${blockers} issue(s) are of a blocking severity (${blocking.join(", ")}): revise, or lower them`);
+  if (d.verdict === "revise" && !blockers) problems.unshift(`verdict is revise, but no issue is of a blocking severity (${blocking.join(", ")}): pass, or say what blocks`);
+  return problems;
+}
+function contractReview(e, blocking) {
+  const v = e.contracts.length;
+  return reviewContext(e.contracts, e.checks, CONTRACT_PARTS, blocking, e.evalChanges?.[v - 1]?.length ? ["evaluator"] : []);
+}
+function contractRevisionProblems(previous, n, d, owed, evalChanged) {
+  if (!previous) return [];
+  const problems = d.answers.filter((a) => !owed.includes(a.issue)).map((a) => `answers: '${a.issue}' is not an issue this version answers (${owed.join(", ") || "none"})`);
+  const changed = [...changedParts2(previous, d.contract, CONTRACT_PARTS), ...evalChanged.length ? ["evaluator"] : []];
+  for (const part of unnamedChanges(changed, d.answers)) {
+    problems.push(part === "evaluator" ? `the files of eval/ changed from v${n} (${evalChanged.join(", ")}), but no answer names evaluator in parts: put them back as v${n} had them, or, when an issue needs the change, name evaluator in that issue's answer` : `contract.${part} differs from v${n}, but no answer names it in parts: keep it as v${n} has it, or, when an issue needs the change, name it in that issue's answer`);
+  }
+  return problems;
 }
 function batchProblems(runs, c, kind) {
   const problems = [];
@@ -29857,9 +30544,30 @@ function answersProblems(answers, owed, what) {
   const missing = owed.filter((id) => !given2.has(id));
   return missing.length ? [`answers must answer every ${what} of the last review: ${missing.join(", ")} has no answer`] : [];
 }
+function environmentProblems(env, exists) {
+  if (!env) return [];
+  const problems = [];
+  const files = env.files.map((f) => f.trim().replace(/\\/g, "/")).filter(Boolean);
+  if (!files.length) problems.push("environment.files is empty: name the files that list what the code needs (code/requirements.txt), or give environment null when it needs nothing");
+  for (const f of files) {
+    if (!f.startsWith("code/") || f.split("/").includes("..")) problems.push(`environment.files: ${f} must be a path from your folder into code/ (code/requirements.txt)`);
+    else if (!exists(f)) problems.push(`environment.files: ${f} does not exist; write it first`);
+  }
+  if (!env.check.trim()) problems.push("environment.check is empty: give a command, run in code/, that exits 0 only when everything the runs need is there");
+  if (!env.install.trim()) problems.push("environment.install is empty: give a command, run in code/, that installs what is missing");
+  return problems;
+}
+var batchRuns = (s, id) => s.runs.filter((r) => r.batch === id && r.kind !== "env");
+var FIX_LIMIT = /^the (pilot|full batch) still needed a fix after \d+ round/;
+function stoppedAtFixes(e) {
+  if (e.step !== "done") return null;
+  if (e.fixStopped) return e.fixStopped;
+  const m = FIX_LIMIT.exec(e.ended ?? "");
+  return m ? m[1] === "pilot" ? "pilot" : "audit" : null;
+}
 
 // packages/engine/src/research/experiments/render.ts
-var PLACE = { local: "this machine", elsewhere: "elsewhere" };
+var PLACE = { local: "this machine", elsewhere: "elsewhere", remote: "the server" };
 var posix6 = (p) => p.replace(/\\/g, "/");
 var cell2 = (text3) => String(text3 ?? "\u2014").replace(/\s*\n\s*/g, " ").replace(/\|/g, "\\|");
 var num2 = (v) => Number.isInteger(v) ? String(v) : v.toPrecision(4);
@@ -29872,12 +30580,14 @@ function setupText(u, s) {
     `## Run setup v${u.version}`,
     localLine(u),
     u.elsewhere.kind === "none" ? "Elsewhere: nowhere (every batch runs on this machine)." : `Elsewhere: ${u.elsewhere.kind}${u.elsewhere.hardware ? `, ${u.elsewhere.hardware}` : ""}${u.elsewhere.how ? `: ${u.elsewhere.how}` : ""}.`,
-    "Per idea:",
-    ...u.ideas.map((x) => {
+    u.remote ? `The server: ${u.remote.host}, in ${u.remote.dir}${u.remote.setup ? `; each run starts with \`${u.remote.setup}\`` : ""}. agentduo copies the experiments folder there over SSH, runs each command in its experiment's code/ folder, and brings each run's folder back to score it here.` : "",
+    // The list ends with a blank line, so the lines after it are not read as part of its last item (the chat draws this
+    // text as Markdown).
+    ["Per idea:", ...u.ideas.map((x) => {
       const p = plan(x.idea);
       const compute = p?.frozen ? p.versions[p.frozen.version - 1]?.compute : null;
       return `- ${x.idea}: the pilot on ${PLACE[x.pilot]}, the full batch on ${PLACE[x.full]}; code as ${x.form}${compute ? `; the plan's compute: ${compute}` : ""}`;
-    }),
+    })].join("\n") + "\n",
     u.ideas.some((x) => x.pilot === "elsewhere" || x.full === "elsewhere") ? `Hand-over of batches run ${awayText(u)}: ${u.handover === "together" ? "together (every experiment's pilots at once, then every full batch, with one runbook of every command)" : "each on its own, as soon as it is ready"}.` : "",
     `Data: ${u.data}`,
     runsHere(u) ? `Each run on this machine ${stopsText(u)}; at most ${u.max_compute_hours ?? "the configured"} hour(s) of runs here in all.` : `An evaluator check here ${stopsText(u)}.`,
@@ -29905,9 +30615,15 @@ function batchLines(runs) {
   \`${r.command}\``).join("\n");
 }
 var awayText = (u) => u && u.elsewhere.kind !== "none" ? `on the ${u.elsewhere.kind}` : "elsewhere";
+function envLines(b, away = false) {
+  if (!b.env) return "";
+  const steps = away ? "run_all.sh runs first" : "agentduo runs first, there";
+  return `Its environment (what the code needs: ${b.env.files.join(", ")}), which ${steps}, in code/: \`${b.env.check}\`; if that fails, \`${b.env.install}\`, then the check again. Its runs start only once the check passes.
+`;
+}
 function batchText(b, runs, cwd) {
   const what = b.kind === "eval" ? "the evaluator check" : `the ${b.kind} batch`;
-  return [`## ${b.id}: ${b.idea}, ${what}`, `Proposed by ${b.by}. Each command runs in ${posix6(cwd)}:`, batchLines(runs)].join("\n");
+  return [`## ${b.id}: ${b.idea}, ${what}`, `Proposed by ${b.by}. Each command runs in ${posix6(cwd)}:`, envLines(b).trimEnd(), batchLines(runs)].filter(Boolean).join("\n");
 }
 var stateWord = (r) => {
   if (r.state === "done") return r.exit === null ? "brought back" : `exit ${r.exit}`;
@@ -29931,10 +30647,12 @@ function experimentsDoc(s) {
     if (e.checks.length) out.push("### Contract checks", "", ...e.checks.map((k) => `- v${k.version} by ${k.by}${k.sameCli ? " (same CLI)" : ""}: ${k.verdict}${k.issues.length ? `: ${k.issues.map((x) => `${x.id} [${x.severity}] ${x.issue}`).join("; ")}` : ""}`), "");
     if (e.reviews.length) out.push("### Reviews", "", ...e.reviews.map((r) => `- ${r.kind} of ${r.batch} by ${r.by}${r.sameCli ? " (same CLI)" : ""}: ${r.verdict}${r.findings.length ? `: ${r.findings.map((f) => `${f.id} [${f.severity}] ${f.issue} (${f.evidence})`).join("; ")}` : ""}`), "");
     for (const b of s.batches.filter((x) => x.idea === e.idea)) {
-      const runs = s.runs.filter((r) => r.batch === b.id);
+      const runs = batchRuns(s, b.id);
+      const steps = (b.env?.runs ?? []).map((id) => s.runs.find((r) => r.id === id)).filter((r) => !!r);
       out.push(
         `### ${b.id}: ${b.kind === "eval" ? "the evaluator check" : `${b.kind} batch`} (${b.decision === null ? "not decided" : b.decision === "skip" ? "skipped" : `run ${PLACE[b.decision]}`})`,
         "",
+        ...b.env ? [`Environment: ${b.env.files.join(", ")}; check \`${cell2(b.env.check)}\`, install \`${cell2(b.env.install)}\`${steps.length ? `; ${steps.map((r) => `${r.id} ${r.name.replace(/^environment /, "")}: ${stateWord(r)}`).join(", ")}` : ""}.`, ""] : [],
         "| Run | Name | Seed | Where | State | Took | Metrics | Command |",
         "|---|---|---|---|---|---|---|---|",
         ...runs.map((r) => `| ${r.id} | ${cell2(r.name)} | ${r.seed ?? "\u2014"} | ${r.where ?? "\u2014"} | ${cell2(stateWord(r))} | ${r.startedAt && r.endedAt && r.where === "local" ? `${Math.round((Date.parse(r.endedAt) - Date.parse(r.startedAt)) / 1e3)} s` : "\u2014"} | ${cell2(metricsText(r))} | \`${cell2(r.command)}\` |`),
@@ -29942,7 +30660,7 @@ function experimentsDoc(s) {
       );
     }
     if (c && e.verdict?.batch) {
-      const values2 = aggregated(c, s.runs.filter((r) => r.batch === e.verdict.batch));
+      const values2 = aggregated(c, batchRuns(s, e.verdict.batch));
       const rows = Object.entries(values2).flatMap(([run, ms]) => Object.entries(ms).map(([m, v]) => `| ${cell2(run)} | ${cell2(m)} | ${num2(v.value)} | ${num2(v.sd)} | ${v.n} |`));
       if (rows.length) out.push(`### Aggregated (${c.aggregate} over seeds, ${e.verdict.batch})`, "", "| Run | Metric | Value | SD | n |", "|---|---|---|---|---|", ...rows, "");
     }
@@ -29959,7 +30677,8 @@ function experimentsFacts(s) {
     `agentduo's verdicts, from each contract's rule on the runs' own metrics:
 ${lines.join("\n")}`,
     `${s.runs.length} run(s) in all, ${local} on this machine (${(s.compute.sec / 3600).toFixed(1)} h). Every batch, command and number is in [EXPERIMENTS.md](${dir}/EXPERIMENTS.md); the code and the runs' logs are in [${dir}/experiments](${dir}/experiments).`,
-    s.experiments.some((e) => e.contested && !e.frozen) ? "A contract the checks did not pass ended its experiment without a verdict: `/research continue` asks again whether the PI should revise it (one more version, or until the checks agree)." : ""
+    s.experiments.some((e) => e.contested && !e.frozen) ? "A contract the checks did not pass ended its experiment without a verdict: `/research continue` asks again whether the PI should revise it (one more version, or until the checks agree)." : "",
+    s.experiments.some((e) => stoppedAtFixes(e)) ? "An experiment the critic still sent back at its fix limit ended without a verdict: `/research continue` asks again whether its engineer goes on fixing it (one more round, or until the critic agrees)." : ""
   ].filter(Boolean).join("\n\n");
 }
 var experimentsAnswer = (s) => `The experiments are done.
@@ -29969,7 +30688,7 @@ function verdictsSection(s) {
   return ["## The experiments' verdicts (agentduo's)", ...s.experiments.map((e) => {
     const idea = s.ideas.find((i) => i.id === e.idea);
     const c = e.frozen ? e.contracts[e.frozen.version - 1] : null;
-    const values2 = c && e.verdict?.batch ? aggregated(c, s.runs.filter((r) => r.batch === e.verdict.batch)) : {};
+    const values2 = c && e.verdict?.batch ? aggregated(c, batchRuns(s, e.verdict.batch)) : {};
     const rows = Object.entries(values2).flatMap(([run, ms]) => Object.entries(ms).map(([m, v]) => `- ${run}, ${m}: ${num2(v.value)} (SD ${num2(v.sd)}, n ${v.n})`));
     return [
       `### ${e.idea}${idea ? ` \xB7 ${idea.title}` : ""}`,
@@ -30103,6 +30822,17 @@ function ideaLines(s) {
     ...s.plans.map((p) => `Plan ${p.idea}: ${p.status}${p.frozen ? ` (version ${p.frozen.version}, digest ${p.frozen.digest})` : ""}, ${p.versions.length} version(s), ${p.critiques.length} critique(s)${p.status === "contested" && p.critiques.at(-1) ? `; open: ${p.critiques.at(-1).issues.map((x) => x.id).join(", ")}` : ""}.`)
   ];
 }
+function autopilotNumbers(s) {
+  const ap = s.autopilot;
+  if (!ap) return "";
+  const taken = s.decisions.filter((d) => d.by === "autopilot");
+  const state = !ap.on ? " It was turned off." : ap.held ? ` It stopped: ${ap.held}.` : "";
+  return [
+    "### The autopilot",
+    `Turned on ${when(ap.at)}: ${autopilotText(ap)}.${state} It never granted a deviation, raised a limit or deleted a file.`,
+    taken.length ? taken.map((d) => `- ${when(d.at)} \xB7 ${d.kind}: ${cell3(d.text)}`).join("\n") : "It took no decision."
+  ].join("\n");
+}
 function processRecord(s, end) {
   const phases = phaseRows(s, end);
   const failed2 = s.jobs.filter((j) => j.state !== "done");
@@ -30117,7 +30847,8 @@ function processRecord(s, end) {
     s.jobs.length ? s.jobs.map(jobLine).join("\n") : "- (not recorded: the run began before jobs were recorded)",
     !s.jobs.length ? "" : failed2.length ? `Jobs that failed or stopped: ${failed2.length}, which took ${duration(lost)} in all.` : "No job failed or stopped.",
     "### Your decisions",
-    s.decisions.length ? s.decisions.map((d) => `- ${when(d.at)} \xB7 ${d.kind}: ${d.text}`).join("\n") : "- (none)",
+    s.decisions.length ? s.decisions.map((d) => `- ${when(d.at)} \xB7 ${d.kind}: ${d.text}${d.by === "autopilot" ? " (by the autopilot)" : ""}`).join("\n") : "- (none)",
+    s.autopilot ? `The autopilot (turned on ${when(s.autopilot.at)}, ${s.autopilot.on ? "on" : "off"} at the end): ${autopilotText(s.autopilot)}.${s.autopilot.held ? ` It stopped: ${s.autopilot.held}.` : ""} The decisions it took are marked; it never granted a deviation or raised a limit.` : "",
     "### The ledgers",
     ...ledgerLines(s),
     "### Ideas and plans",
@@ -30162,6 +30893,7 @@ function reportNumbers(s, end) {
       `| All | | | ${u.calls} | ${u.tokens} | ${money(u.costUsd)}${u.unpricedCalls ? ` + ${u.unpricedCalls} call(s) of unknown cost` : ""} |`
     ].join("\n"),
     `Agent work: ${duration(u.workSec)}, waits for you left out.`,
+    autopilotNumbers(s),
     experimentNumbers(s),
     paperNumbers(s)
   ].filter(Boolean).join("\n\n");
@@ -30181,7 +30913,7 @@ function revisionAnswer(s, changed) {
   const title = (id) => s.ideas.find((i) => i.id === id)?.title ?? "";
   const lines = s.plans.map((p) => {
     const last = p.critiques.at(-1);
-    const state = p.status === "frozen" ? `frozen at version ${p.frozen.version}` : `contested after ${p.versions.length} version(s)${last ? `; open: ${last.issues.map((x) => x.id).join(", ")}` : ""}`;
+    const state = p.status === "frozen" ? `frozen at version ${p.frozen.version}` : p.status === "dropped" ? `dropped at your request after ${p.versions.length} version(s)` : `contested after ${p.versions.length} version(s)${last ? `; open: ${last.issues.map((x) => x.id).join(", ")}` : ""}`;
     return `- ${p.idea} \xB7 ${title(p.idea)}: ${state}`;
   });
   const where = changed && dir ? `The dossier in [${dir}](${dir}/README.md) and its [REPORT.md](${dir}/REPORT.md) show the new versions.` : "";
@@ -30235,8 +30967,21 @@ function advisorProblems(d, actions, s) {
     if (!a.report.trim()) return ["action.report is empty"];
     return markerProblems(a.report, { local: /* @__PURE__ */ new Set(), sources: s.sources, claims: s.claims }, "action.report");
   }
+  if (a.kind === "drop_plans") {
+    const open = droppablePlans(s).map((p) => p.idea);
+    const ideas2 = a.drop_plans.ideas.map((x) => x.trim());
+    if (!ideas2.length) return ["action.drop_plans.ideas is empty: name the ideas whose plans the user asked to stop"];
+    return ideas2.flatMap((id, i) => {
+      const plan = s.plans.find((p) => p.idea === id);
+      if (ideas2.indexOf(id) !== i) return [`action.drop_plans.ideas: ${id} is named twice`];
+      if (open.includes(id)) return [];
+      const why = !plan ? "has no plan" : plan.status === "frozen" ? "is frozen" : "is dropped already";
+      return [`action.drop_plans.ideas: ${id} ${why}; only a plan not frozen can be dropped (${open.join(", ") || "none now"})`];
+    });
+  }
   return [];
 }
+var droppablePlans = (s) => s.plans.filter((p) => p.status === "drafting" || p.status === "contested");
 function topicsProblems(d, scouts, max) {
   const problems = [];
   if (!d.topics.length || d.topics.length > max) problems.push(`topics: name 1 to ${max} topics (got ${d.topics.length})`);
@@ -30382,26 +31127,44 @@ function rankingProblems(d, ids, criteria2, duel) {
   if (!duel && d.duel) problems.push("duel: use null (you were asked for a ranking, not a duel)");
   return problems;
 }
-function planProblems2(d, issues, s) {
-  const b = d.plan;
-  const problems = evidenceProblems(d, [["plan.supports", b.supports], ["plan.refutes", b.refutes]], s);
+function revisedPlan(previous, given2) {
+  const body = { ...previous ?? {} };
+  for (const k of PLAN_PARTS) if (given2[k] !== null) body[k] = given2[k];
+  return structuredClone(body);
+}
+function planProblems2(d, issues, s, o) {
+  const given2 = d.plan;
+  const b = revisedPlan(o.previous, given2);
+  const problems = evidenceProblems(d, [["plan.supports", given2.supports], ["plan.refutes", given2.refutes]].filter((x) => x[1] !== null), s);
   d.claims.forEach((c, i) => c.replaces && problems.push(`claims[${i}].replaces: use null`));
-  if (!b.hypothesis.trim()) problems.push("plan.hypothesis is empty");
-  if (!b.supports.trim()) problems.push("plan.supports: say what result would support the hypothesis");
-  if (!b.refutes.trim()) problems.push("plan.refutes: say what result would refute it");
-  if (!b.baselines.length) problems.push("plan.baselines: name what the result is compared with");
-  if (!b.metrics.length) problems.push("plan.metrics: name how the result is measured");
-  if (!b.steps.length) problems.push("plan.steps: say how the work goes, step by step");
+  if (!o.previous) {
+    for (const k of PLAN_PARTS) if (given2[k] === null) problems.push(`plan.${k} is null: the first version gives every part`);
+  }
+  if (!b.hypothesis?.trim()) problems.push("plan.hypothesis is empty");
+  if (!b.supports?.trim()) problems.push("plan.supports: say what result would support the hypothesis");
+  if (!b.refutes?.trim()) problems.push("plan.refutes: say what result would refute it");
+  if (!b.baselines?.length) problems.push("plan.baselines: name what the result is compared with");
+  if (!b.metrics?.length) problems.push("plan.metrics: name how the result is measured");
+  if (!b.steps?.length) problems.push("plan.steps: say how the work goes, step by step");
+  const owed = o.note ? [...issues, USER_REQUEST] : issues;
   const answered = new Set(d.answers.map((a) => a.issue));
-  for (const id of issues) if (!answered.has(id)) problems.push(`answers: answer issue ${id} (what you changed, or why not)`);
-  for (const a of d.answers) if (!issues.includes(a.issue)) problems.push(`answers: '${a.issue}' is not an issue of the critique (${issues.join(", ") || "none"})`);
+  for (const id of owed) {
+    if (!answered.has(id)) problems.push(id === USER_REQUEST ? `answers: answer what the user asked for this version, as the issue ${USER_REQUEST}` : `answers: answer issue ${id} (what you changed, or why not)`);
+  }
+  for (const a of d.answers) if (!owed.includes(a.issue)) problems.push(`answers: '${a.issue}' is not an issue of the critique (${owed.join(", ") || "none"})`);
+  if (o.previous) {
+    for (const part of unnamedChanges(changedParts2(o.previous, b, PLAN_PARTS), d.answers)) {
+      problems.push(`plan.${part} differs from the version before, but no answer names it in parts: give null for ${part} to keep it as it was, or, when an issue needs the change, name it in that issue's answer`);
+    }
+  }
   return problems;
 }
-function critiqueProblems(d, blocking, s) {
+function critiqueProblems(d, blocking, s, review) {
   const problems = [...sourceProblems2(d.sources), ...keysOf(d.issues, /^p\d+$/, "p1, p2\u2026", "issues")];
   if (d.verdict === "pass" && d.issues.some((x) => blocking.includes(x.severity))) problems.push(`a plan with an issue of severity ${blocking.join(" or ")} is not a pass: say revise`);
   if (d.verdict === "revise" && !d.issues.length) problems.push("issues: say what to revise");
   d.issues.forEach((x, i) => !x.issue.trim() && problems.push(`issues[${i}].issue is empty`));
+  problems.push(...reviewProblems(d.issues, review));
   return problems;
 }
 
@@ -30477,7 +31240,18 @@ ${QUOTED}`,
 var messageLine = (m) => `- ${m.from === "user" ? "The user" : "You"}: ${m.text.replace(/\n/g, "\n  ")}`;
 var MILESTONES = ["handover", "experiments_done", "paper_done"];
 var isMilestone = (o) => MILESTONES.includes(o.kind);
+var autopiloted = (s) => !!s.autopilot?.on && !s.autopilot.held && s.stage >= 2 && !awaitsServer(s);
 function advisorActions(s, occasion) {
+  const free = !s.waiting || s.waiting.kind === "questions" || s.waiting.kind === "plans";
+  const drop = occasion.kind === "conversation" && s.approvedBrief !== null && free && droppablePlans(s).length > 0;
+  const actions = [...actionsOf(s, occasion), ...drop ? ["drop_plans"] : []];
+  return autopiloted(s) ? actions.filter((a) => a !== "questions") : actions;
+}
+var dropHow = (s) => {
+  const open = droppablePlans(s).map((p) => `${p.idea} (${p.status}, ${p.versions.length} version(s))`);
+  return ` When the user asks to stop planning ideas (to drop their plans, or to go on with some ideas only), take drop_plans with exactly the ideas they named or clearly meant, among the plans not frozen: ${open.join(", ")}. agentduo asks the user to confirm, then stops their work at once; a dropped plan is planned no further and goes on to no experiment. Never say a plan is stopped before that: say it is asked.`;
+};
+function actionsOf(s, occasion) {
   if (occasion.kind === "summary") return ["summary"];
   if (occasion.kind === "report") return ["report"];
   if (occasion.kind === "ideas" || occasion.kind === "search" || occasion.kind === "failure" || isMilestone(occasion)) return ["none"];
@@ -30488,14 +31262,16 @@ function advisorActions(s, occasion) {
   return s.approvedBrief === null ? ["none", "questions", "brief"] : ["none", "questions", "change_brief"];
 }
 var minutes = (sec) => sec < 90 ? `${Math.round(sec)} s` : `${Math.round(sec / 60)} min`;
-var SETUP_HOW = "Find out what the conversation does not say yet, in this order (action questions). First, where the runs go, as a question of its own: this machine, Colab, a server or a cluster of theirs (several may apply: a pilot here, the full runs on a server); let each option's description ask for the hardware there (the CPU and its cores, the memory, the GPU's model and memory), which the user can write with their choice. Once you have that answer, ask only what it leaves open, about the places chosen: their hardware, as far as the runs need it (this machine's CPU and memory are below, as agentduo reads them); the environment (an existing conda env, or a venv the engineer makes); where the data comes from; the code's form (scripts, a notebook, Slurm jobs); when runs go elsewhere, how they reach the user (handover: each batch as soon as it is ready, or together: every experiment's pilots at once, then every full batch, with one runbook of every command; together when they want all the commands at once); and, only when a run is on this machine, how long one run here may take (max_run_minutes; null when the user sets no limit) and how many hours of runs here in all (max_compute_hours counts this machine only). With no run on this machine, local.hardware is null: ask nothing about it. Then write the run setup (action run_setup), one entry per experiment's idea; agentduo asks the user to approve it, and shows every batch of runs, command by command, before anything runs.";
+var SETUP_HOW = "Find out what the conversation does not say yet, in this order (action questions). First, where the runs go, as a question of its own: this machine, Colab, a server or a cluster of theirs (several may apply: a pilot here, the full runs on a server); let each option's description ask for the hardware there (the CPU and its cores, the memory, the GPU's model and memory), which the user can write with their choice. Once you have that answer, ask only what it leaves open, about the places chosen: their hardware, as far as the runs need it (this machine's CPU and memory are below, as agentduo reads them); the environment (an existing conda env, or the one each engineer declares with its code, which agentduo checks and installs on the machine before the runs); where the data comes from; the code's form (scripts, a notebook, Slurm jobs); when runs go elsewhere, how they reach the user (handover: each batch as soon as it is ready, or together: every experiment's pilots at once, then every full batch, with one runbook of every command; together when they want all the commands at once); and, only when a run is on this machine, how long one run here may take (max_run_minutes; null when the user sets no limit) and how many hours of runs here in all (max_compute_hours counts this machine only). With no run on this machine, local.hardware is null: ask nothing about it. Then write the run setup (action run_setup), one entry per experiment's idea; agentduo asks the user to approve it, and shows every batch of runs, command by command, before anything runs.";
+var AUTO_SETUP = "The user went on to the experiments with the autopilot (its section below): ask nothing. Write the run setup now (action run_setup), one entry per experiment's idea, from what the conversation and the autopilot's section say: every batch's place is the autopilot's (agentduo sets it, with its hours and its time per run); local.hardware is this machine's as agentduo reads it below, the environment to run in (an existing environment the user named, else the one each engineer declares with its code, which agentduo checks and installs on the machine before the runs) and where the data comes from, as the user said or as a careful researcher would choose; the code's form: scripts. agentduo approves it as you write it.";
+var AUTO_PAPER = "The autopilot drives (its section below): ask nothing. Write the paper setup now (action paper_setup) from what the user said of the paper: LaTeX's article unless they named a template; the language they asked for, else English; their page limit, else none; anonymous when they said so; compiled here with latexmk when this machine has it. agentduo approves it as you write it.";
 var PAPER_HOW = "Ask (action questions) what you need to know first, unless the user's words already say it: a venue's template (a folder or a .cls file of theirs), else LaTeX's article; the language; the page limit; anonymous authors or none written (agentduo never writes a name); and whether agentduo compiles it here with latexmk. Then write the paper setup (action paper_setup); agentduo asks the user to approve it.";
 var OCCASION_TASK = {
-  run_setup: () => `The user chose to go on to the experiments (above). Find out how and where to run them. ${SETUP_HOW}`,
-  paper_setup: () => `The user chose to go on to the paper, on the results above. Find out how to write it. ${PAPER_HOW}`,
+  run_setup: (s) => autopiloted(s) ? AUTO_SETUP : `The user chose to go on to the experiments (above). Find out how and where to run them. ${SETUP_HOW}`,
+  paper_setup: (s) => autopiloted(s) ? AUTO_PAPER : `The user chose to go on to the paper, on the results above. Find out how to write it. ${PAPER_HOW}`,
   conversation: (s) => s.stage === 2 ? s.approvedRunSetup === null ? `The user wrote about the experiments' run setup (their words are above). ${SETUP_HOW}` : "The user wrote while the experiments go on (their words are above; words about a waiting decision say which). Do what they ask, and say what you did (message). A question: answer it, and the decision is asked again after your turn. A change of how or where the runs go, or of how batches are handed over (each as soon as it is ready, or together: every experiment's pilots at once, then every full batch, with one runbook of every command), is a new run setup (action run_setup): the user approves it, and the batches not run yet follow it." + (s.batches.some((b) => b.decision === null) ? " A change of a batch waiting for the user's decision (its commands, seeds or settings) goes back to its author with what to change (action send_back)." : "") + " Never decide a batch for the user: approving runs is theirs." : s.stage === 3 ? s.approvedPaperSetup === null ? `The user wrote about the paper's setup (their words are above). ${PAPER_HOW}` : "The user wrote while the paper is written. Answer them (message). A change of the template, the language, the page limit or the compile is a new paper setup (action paper_setup), which the user approves again." : s.approvedBrief === null ? s.briefs.length && s.briefs.at(-1).declined ? "The user asked for changes to your brief (their words are above). Revise it (action brief), or ask what you need to know first (action questions)." : "Find out what the user wants to know. Ask (action questions, at most 4 at a time) until the research question, the scope, what counts as evidence and how to choose between ideas are clear; then write the brief (action brief). agentduo asks the user to approve it." : "The user wrote while the team works. Answer them (message). Only a new research question changes the brief (action change_brief: the user approves it, and the survey starts again); anything else is information for you to pass on or to answer.",
   ideas: () => "The ideas are ranked (above). Write the message that introduces them to the user: what the ranking rests on, where the two critics disagree, and what the flags mean. Do not choose for the user: agentduo asks them to choose next, with each idea's pitch.",
-  summary: () => "The dossier is ready (above). Write its summary for the user (action summary), in the user's language. First what the team found, what it thinks is worth doing, and how far each part can be trusted (count what was checked against full texts, against abstracts only, or not at all): mark each of these sentences with the ids of the statements it rests on, as the ledger writes them (for example [C12], or [C3, C7] for two), and add no new claim of your own. Then a short paragraph for each frozen plan (above): the idea in a sentence or two; what the plan does (its main steps); the data it uses and where that comes from; the baselines it compares with and the metrics it reports. These sentences say what the plan is, so they need no ids. A plan the critic did not pass: one sentence on why it is not frozen. The chat ends phase 1 with this summary, so it is what the user reads first.",
+  summary: () => "The dossier is ready (above). Write its summary for the user (action summary), in the user's language. First what the team found, what it thinks is worth doing, and how far each part can be trusted (count what was checked against full texts, against abstracts only, or not at all): mark each of these sentences with the ids of the statements it rests on, as the ledger writes them (for example [C12], or [C3, C7] for two), and add no new claim of your own. Then a short paragraph for each frozen plan (above): the idea in a sentence or two; what the plan does (its main steps); the data it uses and where that comes from; the baselines it compares with and the metrics it reports. These sentences say what the plan is, so they need no ids. A plan the critic did not pass: one sentence on why it is not frozen; one the user dropped: say so. The chat ends phase 1 with this summary, so it is what the user reads first.",
   search: () => "The scouts could not search the web, so the survey cannot go on. Tell the user what was seen (above) and what they can do: allow web search (and page fetching) in the CLI's own configuration, or answer with the sources to survey (the brief can name them as seeds).",
   report: () => "The user signed the dossier. Write the final report of the run (action report), from the run's record above: what was done, phase by phase, and how long each took; which jobs failed, retried or took long, and what that cost; what the user decided; what the ledgers hold (how much was checked against full texts, against abstracts only, or not at all); what came of the ideas (proposed, duplicates, judged known, chosen) and of the plans (frozen or contested); and who used what. Report only what the record and the dossier show: add no new claim, and mark a statement about the research with the ledger ids it rests on, as the ledger writes them ([C12]). agentduo appends its own table of numbers below your text, so do not copy the tables; write in the user's language. message: null (the report is a file: agentduo ends the chat with your summary of the dossier and where the dossier and the report are).",
   handover: () => "agentduo handed the batches above over to run elsewhere and wrote their runbook. Tell the user (message), in their language and briefly, that you wrote RUNBOOK.md for them and what it holds: each run in a line (by its id) and what it is for, grouped by experiment; then what the results will be used for in the end (above). agentduo adds the links to RUNBOOK.md and run_all.sh below your words and then asks for the outputs, so do not repeat the commands or the runbook's steps.",
@@ -30518,7 +31294,7 @@ ${fresh.map(messageLine).join("\n")}` : "",
 ${p.status}`,
     p.extra,
     `## What to do now
-${OCCASION_TASK[p.occasion.kind](s, p.occasion)}
+${OCCASION_TASK[p.occasion.kind](s, p.occasion)}${actions.includes("drop_plans") ? dropHow(s) : ""}
 Actions you may take now: ${actions.join(", ")}. message is what the user reads (null: nothing); write it in the user's language, plainly.` + (actions.includes("questions") ? ` ${QUESTION_FORM}` : ""),
     json2
   ], p);
@@ -30676,11 +31452,11 @@ ${others.map((i) => `- ${i.id} \xB7 ${i.title}: ${i.hypothesis}`).join("\n")}` :
   ], p);
 }
 function rankingPrompt(p) {
-  const shown2 = p.duel ? p.ideas.filter((i) => p.duel.pair.includes(i.id)) : p.ideas;
+  const shown3 = p.duel ? p.ideas.filter((i) => p.duel.pair.includes(i.id)) : p.ideas;
   return render([
     ...frame2(p.duel ? "duel" : "ranking", p, p.brief),
     `## Ideas
-${shown2.map((i) => ideaLine(i, false)).join("\n")}`,
+${shown3.map((i) => ideaLine(i, false)).join("\n")}`,
     p.duel ? `## Why the two rankings disagree
 ${p.duel.notes.join("\n") || "(no reasons given)"}` : "",
     p.duel ? `## What to do now
@@ -30724,9 +31500,48 @@ function planBodyText(b) {
     list("Risks", b.risks)
   ].join("\n");
 }
-var issueLine = (x) => `- ${x.id} [${x.severity}, ${x.kind}] ${x.issue}`;
+var PART_TITLES = {
+  hypothesis: "Hypothesis",
+  predictions: "Predictions",
+  supports: "Supports it",
+  refutes: "Refutes it",
+  baselines: "Baselines",
+  data: "Data",
+  metrics: "Metrics",
+  ablations: "Ablations",
+  threats: "Threats to validity",
+  steps: "Steps",
+  compute: "Compute",
+  risks: "Risks"
+};
+var planDigest = (b) => digest3(planBodyText(b));
+var partTitle = (k) => PART_TITLES[k] ?? k;
+var versionSeen = (plan, seen) => plan.versions.findIndex((v) => planDigest(v) === seen) + 1;
+function planChanges(plan, k, n) {
+  const from = plan.versions[k - 1];
+  const to = plan.versions[n - 1];
+  return partsDiff(from, to, changedParts2(from, to, PLAN_PARTS), k === n - 1 ? plan.answers?.[n - 1] ?? [] : [], partTitle) || "(no change)";
+}
+function planClaimsPart(s, idea) {
+  const seen = /* @__PURE__ */ new Set();
+  const claims = s.claims.filter((c) => {
+    if (c.withdrawn || c.in !== `plan:${idea}`) return false;
+    const key = statementKey(c.kind, c.text);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  return {
+    key: `plan-claims:${idea}`,
+    items: claims.map((c) => ({ id: c.id, text: `- ${c.id} (${c.kind}): ${c.text}` })),
+    heading: "## Your plan's statements in the ledger\nThe statements earlier versions gave, under their ledger ids. Cite one by its id ([C12]); never give it again in `claims`.",
+    changed: "## Your plan's statements new in the ledger since your last turn"
+  };
+}
 function planPrompt2(p) {
   const last = p.plan.critiques.at(-1);
+  const n = p.plan.versions.length;
+  const current = p.plan.versions.at(-1);
   return render([
     ...frame2("plan", p, p.brief),
     sourcesPart(p.state.sources),
@@ -30735,34 +31550,70 @@ ${ideaLine(p.idea, false)}${p.gap ? `
 
 Its gap:
 ${gapLine(p.gap)}` : ""}` },
-    p.plan.versions.length ? `## Your plan v${p.plan.versions.length}
-${planBodyText(p.plan.versions.at(-1))}` : "",
+    // A session that goes on wrote the latest version: the first whole (it was given none), a later one as the changes its
+    // last answer made to the version it was given.
+    current ? {
+      key: `plan:${p.idea.id}`,
+      digest: planDigest(current),
+      text: goesOn(p) && p.since[`plan:${p.idea.id}`] === void 0 ? `## Your plan v${n}
+As your last answer gave it.` : `## Your plan v${n}
+${planBodyText(current)}`,
+      delta: (seen) => {
+        const k = versionSeen(p.plan, seen);
+        if (k === n) return `## Your plan v${n}
+As in your last turn.`;
+        return k && k === n - 1 ? `## Your plan v${n}
+v${k} as you were given it, with what your last answer changed:
+${planChanges(p.plan, k, n)}` : null;
+      }
+    } : "",
+    n ? planClaimsPart(p.state, p.idea.id) : "",
+    p.plan.repeated?.length ? `## Statements your last answer gave again
+The ledger already held ${p.plan.repeated.length} of the statements in your last answer, word for word (${p.plan.repeated.join(", ")}): agentduo kept them under those ids and added nothing. Give in \`claims\` only statements new in this version.` : "",
     last ? `## The critique of v${last.version} (${last.verdict})
-${last.issues.map(issueLine).join("\n")}
-Answer every issue in \`answers\`: what you changed, or why not.` : "",
+${last.issues.map(reviewIssueLine).join("\n")}
+Answer every issue in \`answers\`: what you changed, or why not, and in \`parts\` the parts you changed for it (none when you changed nothing).` : "",
     p.plan.note ? `## What the user asked for this version
-${p.plan.note}` : "",
-    "## What to do now\n" + (p.plan.versions.length ? "Revise the plan." : "Write the plan to test this idea.") + " Fix its success and failure criteria now, before any result exists: what result would support the hypothesis, what would refute it, against which baselines, with which data and metrics, which ablations. Name the threats to validity and how the plan meets them, and estimate the compute. Cite works the plan relies on (sources, claims) as in a survey.",
+${p.plan.note}
+Answer it too, as the issue \`${USER_REQUEST}\`.` : "",
+    "## What to do now\n" + (n ? `Revise the plan: fix only what the issues${p.plan.note ? " and the user's request" : ""} find wrong, with the smallest change that settles each. Give null for every part you leave as v${n} has it; give a part only when an issue needs it changed, whole, and name it in that issue's answer (\`parts\`): agentduo keeps v${n}'s text of every part given null, and takes no revision that changes a part no answer names. In a part you give, keep every sentence the issue does not need changed word for word. Add nothing no issue asks for: no new prediction, baseline, dataset, metric, ablation, analysis or step beyond what settles an issue, and no criterion loosened or tightened unless an issue asks for it. When an issue can be settled only by a new design rather than a change to what is there, say so in its answer and why a smaller change would not do. An issue you think is wrong: change nothing for it, and say why not. The critic is shown only your changes, sentence by sentence, under the answers that made them; it reviews them, not the plan anew, and asks for anything no issue asked for to be taken out. Cite works the plan relies on as in a survey: a source or a statement of the ledger by its id ([S12], [C31]). In \`claims\` give only statements new in this version: those of earlier versions stay in the ledger under their ids, and agentduo adds none of them again.` : "Write the plan to test this idea. Fix its success and failure criteria now, before any result exists: what result would support the hypothesis, what would refute it, against which baselines, with which data and metrics, which ablations. Name the threats to validity and how the plan meets them, and estimate the compute. Give every part. Cite works the plan relies on (sources, claims) as in a survey."),
     json2
   ], p);
 }
 function critiquePrompt(p) {
   const version = p.plan.versions.length;
+  const current = p.plan.versions.at(-1);
   const previous = p.plan.critiques.at(-1);
   const answers = p.plan.answers?.[version - 1] ?? [];
+  const review = reviewContext(p.plan.versions, p.plan.critiques, PLAN_PARTS, p.blocking);
+  const revision = version >= 2;
+  const next = nextKey(review.used) ?? "p1";
   return render([
     ...frame2("critique", p, p.brief),
     sourcesPart(p.state.sources),
     { key: `idea:${p.idea.id}`, text: `## The idea
 ${ideaLine(p.idea, false)}` },
-    `## The plan, v${version}
-${planBodyText(p.plan.versions.at(-1))}`,
+    // The whole plan only to a session that was not given the version before; to one that was, only the changes below.
+    {
+      key: `plan:${p.idea.id}`,
+      digest: planDigest(current),
+      text: revision ? `## The plan as it stands, v${version}, for reference (review what changed, below)
+${planBodyText(current)}` : `## The plan, v${version}
+${planBodyText(current)}`,
+      delta: (seen) => {
+        const k = versionSeen(p.plan, seen);
+        if (k === version) return `## The plan, v${version}
+As in your last turn.`;
+        return revision && k === version - 1 ? `## The plan, v${version}
+The plan of your last review (v${k}), changed as shown below.` : null;
+      }
+    },
     previous ? `## Your critique of v${previous.version}
-${previous.issues.map(issueLine).join("\n")}` : "",
+${previous.issues.map(reviewIssueLine).join("\n") || "(no issue)"}` : "",
     answers.length ? `## The PI's answers
-${answers.map((a) => `- ${a.issue}: ${a.answer}`).join("\n")}` : "",
-    `## What to do now
-Criticise the plan: validity first (confounds, missing baselines, metrics that do not measure the claim, success criteria that could be met by chance), then feasibility and scope. An issue your earlier critique raised keeps its id; drop it when the revision settles it. pass when nothing of severity ${p.blocking.join(" or ")} is left, else revise.`,
+${answers.map(answerLine).join("\n")}` : "",
+    revision ? changesText2(version, review.changed, PLAN_PARTS, answers, planChanges(p.plan, version - 1, version)) : "",
+    "## What to do now\n" + (revision ? `Review the revision, not the plan anew: you reviewed v${version - 1}, and what v${version} did not change stands as you reviewed it. First, for each issue of your critique of v${version - 1}: drop it when the PI's answer and change settle it as you raised it; keep its id only while that same concern stands, and say in \`unsettled\` why the answer does not settle it. Then check each change shown above: a change no issue (or the user's request) asked for, or more than its issue needs (a new prediction, baseline, dataset, metric, ablation, analysis or design no issue called for, or a criterion loosened or tightened), is an issue of kind scope that asks for it to be taken out, of severity high when it changes what the plan tests or claims. A problem a change brings (validity first) is a new issue with a new key (${next} or above), never an old id with a new demand. Raise nothing on the parts v${version} did not change: agentduo refuses it, unless it is critical (the plan cannot test its hypothesis as it stands) and says in \`late_reason\` why you did not raise it on v${version - 1}. ` : "Criticise the plan: validity first (confounds, missing baselines, metrics that do not measure the claim, success criteria that could be met by chance), then feasibility and scope. ") + `Name in \`parts\` the parts each issue is about. pass when nothing of severity ${p.blocking.join(" or ")} is left, else revise.`,
     json2
   ], p);
 }
@@ -30778,7 +31629,7 @@ Outcome: ${s.outcome === "planned" ? "plans for the chosen ideas" : "no idea to 
 }
 
 // packages/engine/src/research/experiments/stage.ts
-import { existsSync as existsSync24, mkdirSync as mkdirSync14, readdirSync as readdirSync10, readFileSync as readFileSync20, rmSync as rmSync8, statSync as statSync8, writeFileSync as writeFileSync10 } from "fs";
+import { existsSync as existsSync24, mkdirSync as mkdirSync15, readdirSync as readdirSync11, readFileSync as readFileSync21, rmSync as rmSync8, statSync as statSync8, writeFileSync as writeFileSync10 } from "fs";
 import { arch, cpus, totalmem, type } from "os";
 import { isAbsolute as isAbsolute9, join as join28, relative as relative8 } from "path";
 
@@ -30795,7 +31646,7 @@ function versionOf(version, limit) {
 }
 
 // packages/engine/src/research/state.ts
-import { existsSync as existsSync22, mkdirSync as mkdirSync12, readdirSync as readdirSync8, readFileSync as readFileSync18 } from "fs";
+import { existsSync as existsSync22, mkdirSync as mkdirSync12, readdirSync as readdirSync8, readFileSync as readFileSync19 } from "fs";
 import { join as join26 } from "path";
 var RESEARCH_STATE_VERSION = 1;
 var researchDir = (runsDir) => join26(runsDir, "research");
@@ -30846,7 +31697,8 @@ function newResearchState(id, request) {
     phases: [{ phase: "BRIEF", at }],
     report: null,
     ...laterStages(),
-    told: []
+    told: [],
+    autopilot: null
   };
 }
 var laterStages = () => ({
@@ -30913,13 +31765,15 @@ var ResearchStore = class _ResearchStore {
     return join26(this.dir, name2);
   }
   load() {
-    const state = JSON.parse(readFileSync18(this.path("state.json"), "utf8"));
+    const state = JSON.parse(readFileSync19(this.path("state.json"), "utf8"));
     if (state.kind !== "research" || state.version !== RESEARCH_STATE_VERSION) throw new Error(`unsupported research state in ${this.dir}`);
     state.jobs ??= [];
     state.phases ??= [];
     state.report ??= null;
     for (const [key, value] of Object.entries(laterStages())) state[key] ??= value;
     state.told ??= state.answered.map((n) => `phase ${n}`);
+    state.autopilot ??= null;
+    if (state.autopilot) Object.assign(state.autopilot, { keyReady: state.autopilot.keyReady ?? !!state.autopilot.checked, serverProblem: state.autopilot.serverProblem ?? null, guided: state.autopilot.guided ?? false });
     return state;
   }
   save(state) {
@@ -30932,7 +31786,7 @@ var ResearchStore = class _ResearchStore {
 `);
   }
   readJson(name2) {
-    return JSON.parse(readFileSync18(this.path(name2), "utf8"));
+    return JSON.parse(readFileSync19(this.path(name2), "utf8"));
   }
   /** The dossier as it stands, in the run's folder (refreshed after every phase). */
   writeDossier(files) {
@@ -30946,8 +31800,8 @@ var ResearchStore = class _ResearchStore {
 
 // packages/engine/src/research/experiments/procs.ts
 import { spawn as spawn2 } from "child_process";
-import { createHash as createHash7 } from "crypto";
-import { existsSync as existsSync23, mkdirSync as mkdirSync13, readdirSync as readdirSync9, readFileSync as readFileSync19, renameSync as renameSync5, statSync as statSync7, writeFileSync as writeFileSync9 } from "fs";
+import { createHash as createHash8 } from "crypto";
+import { existsSync as existsSync23, mkdirSync as mkdirSync13, readdirSync as readdirSync9, readFileSync as readFileSync20, renameSync as renameSync5, statSync as statSync7, writeFileSync as writeFileSync9 } from "fs";
 import { join as join27, relative as relative7 } from "path";
 var isWindows2 = process.platform === "win32";
 var WRAPPER = `import { spawn } from "node:child_process";
@@ -30993,7 +31847,7 @@ for (const sig of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(sig, () => { stopp
 `;
 function wrapperPath(dir) {
   const path = join27(dir, "run-wrapper.mjs");
-  if (!existsSync23(path) || readFileSync19(path, "utf8") !== WRAPPER) {
+  if (!existsSync23(path) || readFileSync20(path, "utf8") !== WRAPPER) {
     mkdirSync13(dir, { recursive: true });
     writeFileSync9(path, WRAPPER);
   }
@@ -31017,7 +31871,7 @@ function launchRun(toolsDir, spec, env = process.env) {
 }
 function readExit(dir) {
   try {
-    const rec = JSON.parse(readFileSync19(join27(dir, "exit.json"), "utf8"));
+    const rec = JSON.parse(readFileSync20(join27(dir, "exit.json"), "utf8"));
     return typeof rec === "object" && rec && typeof rec.endedAt === "string" ? rec : null;
   } catch {
     return null;
@@ -31051,7 +31905,7 @@ function evalCommand(command, outputs, metrics) {
 }
 function readMetrics(path) {
   try {
-    const data = JSON.parse(readFileSync19(path, "utf8"));
+    const data = JSON.parse(readFileSync20(path, "utf8"));
     if (typeof data !== "object" || data === null || Array.isArray(data)) return null;
     const out = {};
     for (const [k, v] of Object.entries(data)) if (typeof v === "number" && Number.isFinite(v)) out[k] = v;
@@ -31095,12 +31949,30 @@ function filesUnder(dir, skip = () => false) {
   walk2("");
   return out;
 }
+function fileDigests(dir) {
+  const out = {};
+  for (const rel of filesUnder(dir)) out[rel] = createHash8("sha256").update(readFileSync20(join27(dir, rel))).digest("hex").slice(0, 16);
+  return out;
+}
+function textFiles(dir, max = 2e5) {
+  const out = {};
+  for (const rel of filesUnder(dir)) {
+    const path = join27(dir, rel);
+    const text3 = statSync7(path).size > max ? null : readFileSync20(path, "utf8");
+    out[rel] = text3 === null || text3.includes("\0") ? null : text3;
+  }
+  return out;
+}
+function filesChanged(before, after) {
+  const names = [.../* @__PURE__ */ new Set([...Object.keys(before), ...Object.keys(after)])].sort();
+  return names.filter((f) => before[f] !== after[f]).map((f) => !(f in before) ? `${f} (new)` : !(f in after) ? `${f} (removed)` : f);
+}
 function treeDigest(dir, skip) {
   if (!existsSync23(dir)) return null;
-  const h = createHash7("sha256");
+  const h = createHash8("sha256");
   for (const rel of filesUnder(dir, skip)) {
     h.update(`${rel}\0`);
-    h.update(readFileSync19(join27(dir, rel)));
+    h.update(readFileSync20(join27(dir, rel)));
     h.update("\0");
   }
   return h.digest("hex").slice(0, 16);
@@ -31110,16 +31982,22 @@ function copyTree(from, to) {
   for (const rel of filesUnder(from)) {
     const dest = join27(to, ...rel.split("/"));
     mkdirSync13(join27(dest, ".."), { recursive: true });
-    writeFileSync9(dest, readFileSync19(join27(from, ...rel.split("/"))));
+    writeFileSync9(dest, readFileSync20(join27(from, ...rel.split("/"))));
   }
 }
 
 // packages/engine/src/research/experiments/prompts.ts
 var posix7 = (p) => p.replace(/\\/g, "/");
 var frozenBody = (plan) => plan.versions[(plan.frozen?.version ?? plan.versions.length) - 1];
+var contractSeen = (e, seen) => e.contracts.findIndex((c) => digest3(contractText(c)) === seen) + 1;
 function folderSection(e, dossier) {
   return `## Your folder
 You run in ${posix7(e.dir)}, the experiment's folder in the user's workspace. The dossier is in ${posix7(dossier)} (../../ from here: README.md, plans/). Inside this folder: eval/ is the PI's evaluator, code/ the engineer's code, runs/ agentduo's runs (runs/R12/: run.json, stdout.log, stderr.log, exit.json, outputs/, metrics.json).`;
+}
+function placeWords(u, place) {
+  if (place === "local") return "this machine";
+  if (place === "remote" && u.remote) return `the server ${u.remote.host} (over SSH, in ${u.remote.dir}${u.remote.setup ? `; each command there starts with \`${u.remote.setup}\`` : ""})`;
+  return "elsewhere";
 }
 function setupSection(u, idea) {
   if (!u) return "";
@@ -31128,7 +32006,7 @@ function setupSection(u, idea) {
     "## How the runs run (the run setup the user approved)",
     localLine(u),
     u.elsewhere.kind !== "none" ? `Elsewhere: ${u.elsewhere.kind}${u.elsewhere.hardware ? `, ${u.elsewhere.hardware}` : ""}${u.elsewhere.how ? `: ${u.elsewhere.how}` : ""}.` : "",
-    x ? `This idea: the pilot runs on ${x.pilot === "local" ? "this machine" : "elsewhere"}, the full batch on ${x.full === "local" ? "this machine" : "elsewhere"}; the code is ${x.form}.` : "",
+    x ? `This idea: the pilot runs on ${placeWords(u, x.pilot)}, the full batch on ${placeWords(u, x.full)}; the code is ${x.form}.` : "",
     `Data: ${u.data}`,
     `A run on this machine ${stopsText(u)}.`,
     u.notes ? `Notes: ${u.notes}` : ""
@@ -31146,40 +32024,76 @@ function contractPrompt(p) {
     { key: `plan:${e.idea}`, text: `## The frozen plan of ${e.idea}
 ${planBodyText(frozenBody(p.plan))}` },
     setupSection(p.setup, e.idea),
-    last ? `## Your contract v${e.contracts.length}
-${contractText(last)}` : "",
+    // A session that goes on has the latest version: its own last answer.
+    last ? {
+      key: `contract-version:${e.idea}`,
+      digest: digest3(contractText(last)),
+      text: goesOn(p) ? `## Your contract v${e.contracts.length}
+As your last answer gave it.` : `## Your contract v${e.contracts.length}
+${contractText(last)}`,
+      delta: (seen) => contractSeen(e, seen) >= e.contracts.length - 1 && contractSeen(e, seen) > 0 ? `## Your contract v${e.contracts.length}
+As your last answer gave it.` : null
+    } : "",
     check && check.version === e.contracts.length && check.verdict === "revise" ? `## The critic's check of v${check.version} (revise)
-${check.issues.map((x) => `- ${x.id} [${x.severity}, ${x.kind}] ${x.issue}`).join("\n")}
-Answer every issue in \`answers\`: what you changed, or why not.` : "",
+${check.issues.map(reviewIssueLine).join("\n")}
+Answer every issue in \`answers\`: what you changed, or why not, and in \`parts\` the parts you changed for it (\`evaluator\` for the files of eval/; none when you changed nothing).` : "",
     e.evalFailure ? `## The evaluator check failed
 agentduo ran your evaluator on eval/${last?.eval.sample} and eval/${last?.eval.wrong}:
-${e.evalFailure}` : "",
+${e.evalFailure}
+Answer it in \`answers\` as the issue \`${EVALUATOR_CHECK}\`, with the parts you changed for it.` : "",
     e.contractNote ? `## What the user asked for this version
-${e.contractNote}` : "",
-    "## What to do now\n" + (revising ? `Revise the contract and the evaluator (${versionOf(e.contracts.length + 1, p.maxRounds)}). ` : "") + "Turn the frozen plan into a contract and an evaluator, before any result exists, saying exactly what the plan says and no looser. The contract names the metrics (each one's key in metrics.json, what it measures, which way is better), the required runs (a baseline, the idea's own run, the ablations the plan names), the seeds per run, how seeds aggregate, and the verdict rule: `supports` and `refutes`, each a list of clauses that must all hold, each `of.metric op value` (value a number, vs and margin null) or `of.metric op vs.metric + margin` (value null). Write the evaluator into eval/: its command runs in a frozen copy of eval/ with {outputs} (a run's output folder) and {metrics} (the metrics.json it must write, one number per metric key), and two output folders of eval/ that you make: `sample` (what a run's output looks like) and `wrong` (an output that must not satisfy `supports`). agentduo runs the evaluator on both before any experiment runs, and every result is scored by that frozen copy.",
+${e.contractNote}
+Answer it in \`answers\` as the issue \`${USER_REQUEST}\`, with the parts you changed for it.` : "",
+    "## What to do now\n" + (revising ? `Revise the contract and the evaluator (${versionOf(e.contracts.length + 1, p.maxRounds)}): fix only what the issues find wrong, with the smallest change that settles each. Keep every other part of the contract, and every line of eval/'s files, as v${e.contracts.length} has them, and name in each answer's \`parts\` the parts you changed for it: agentduo compares the versions and the files of eval/, and takes no revision that changes a part no answer names. Add nothing no issue asks for: no new metric, run, clause or check beyond what settles an issue, and no rule loosened or tightened unless an issue asks for it. The critic is shown only your changes, line by line, under the answers that made them, and reviews them, not the contract anew. What follows is what any version must be. ` : "") + "Turn the frozen plan into a contract and an evaluator, before any result exists, saying exactly what the plan says and no looser. The contract names the metrics (each one's key in metrics.json, what it measures, which way is better), the required runs (a baseline, the idea's own run, the ablations the plan names), the seeds per run, how seeds aggregate, and the verdict rule: `supports` and `refutes`, each a list of clauses that must all hold, each `of.metric op value` (value a number, vs and margin null) or `of.metric op vs.metric + margin` (value null). Write the evaluator into eval/: its command runs in a frozen copy of eval/ with {outputs} (a run's output folder) and {metrics} (the metrics.json it must write, one number per metric key), and two output folders of eval/ that you make: `sample` (what a run's output looks like) and `wrong` (an output that must not satisfy `supports`). agentduo runs the evaluator on both before any experiment runs, and every result is scored by that frozen copy.",
     json2
   ], p);
 }
 function contractCheckPrompt(p) {
   const e = p.exp;
+  const n = e.contracts.length;
   const c = e.contracts.at(-1);
   const previous = e.checks.at(-1);
-  const answers = e.answers?.[e.contracts.length - 1] ?? [];
+  const answers = e.answers?.[n - 1] ?? [];
+  const review = contractReview(e, p.blocking);
+  const before = n >= 2 ? e.contracts[n - 2] : null;
+  const evalDiff = e.evalDiffs?.[n - 1] ?? (e.evalChanges?.[n - 1]?.length ? `Files of eval/ changed: ${e.evalChanges[n - 1].join(", ")}.` : "");
+  const next = (() => {
+    const k = nextKey(review.used);
+    return k ? `${k} or above` : "one no check used";
+  })();
+  const lines = (x) => contractText(x).split("\n");
   return render([
     ...frame2("contract_check", p, p.brief),
     folderSection(e, p.dossier),
     { key: `plan:${e.idea}`, text: `## The frozen plan of ${e.idea}
 ${planBodyText(frozenBody(p.plan))}` },
-    `## The contract, v${e.contracts.length}
+    // The whole contract only to a session that was not given the version before; to one that was, only the changes below.
+    {
+      key: `contract-version:${e.idea}`,
+      digest: digest3(contractText(c)),
+      text: before ? `## The contract as it stands, v${n}, for reference (review what changed, below)
+${contractText(c)}` : `## The contract, v${n}
 ${contractText(c)}`,
+      delta: (seen) => {
+        const k = contractSeen(e, seen);
+        if (k === n) return `## The contract, v${n}
+As in your last turn.`;
+        return before && k === n - 1 ? `## The contract, v${n}
+The contract of your last check (v${k}), changed as shown below.` : null;
+      }
+    },
     `## The evaluator's files (read them in eval/)
 ${p.evalFiles.map((f) => `- eval/${f}`).join("\n") || "(none)"}`,
     previous ? `## Your check of v${previous.version}
-${previous.issues.map((x) => `- ${x.id} [${x.severity}, ${x.kind}] ${x.issue}`).join("\n") || "(no issue)"}` : "",
+${previous.issues.map(reviewIssueLine).join("\n") || "(no issue)"}` : "",
     answers.length ? `## The PI's answers
-${answers.map((a) => `- ${a.issue}: ${a.answer}`).join("\n")}` : "",
-    `## What to do now
-Check the contract against the frozen plan, before any result exists. Does the rule say what the plan's *supports it* and *refutes it* say, no looser (a margin smaller than the plan's, a baseline or a metric left out, a clause that chance alone could meet)? Does the evaluator (read its files) compute each metric as the plan defines it, from a run's outputs alone? Are the required runs and the seeds enough to test the plan? An issue your earlier check raised keeps its id; drop it when the revision settles it. pass when nothing of severity ${p.blocking.join(" or ")} is left, else revise.`,
+${answers.map(answerLine).join("\n")}` : "",
+    before ? changesText2(n, review.changed, CONTRACT_PARTS, answers, [
+      review.changed.some((x) => x !== "evaluator") ? `### The contract
+${unitDiff(lines(before), lines(c)) || "(white space only)"}` : "",
+      evalDiff
+    ].filter(Boolean).join("\n")) : "",
+    "## What to do now\n" + (before ? `Review the revision, not the contract anew: you checked v${n - 1}, and what v${n} did not change stands as you checked it. First, for each issue of your check of v${n - 1}: drop it when the PI's answer and change settle it as you raised it; keep its id only while that same concern stands, and say in \`unsettled\` why the answer does not settle it. Then check each change shown above against the frozen plan: a change no issue (or the user's request, or the failed evaluator check) asked for, or more than its issue needs (a new metric, run, clause or check no issue called for, or a rule loosened or tightened), is an issue that asks for it to be taken out, of severity high when it changes what counts as a result. A problem a change brings is a new issue with a new key (${next}), never an old id with a new demand. Raise nothing on the parts v${n} did not change: agentduo refuses it, unless it is critical (the contract cannot test the plan as it stands) and says in \`late_reason\` why you did not raise it on v${n - 1}. ` : "Check the contract against the frozen plan, before any result exists. Does the rule say what the plan's *supports it* and *refutes it* say, no looser (a margin smaller than the plan's, a baseline or a metric left out, a clause that chance alone could meet)? Does the evaluator (read its files) compute each metric as the plan defines it, from a run's outputs alone? Are the required runs and the seeds enough to test the plan? ") + `Name in \`parts\` the parts each issue is about (\`evaluator\` for the files of eval/). pass when nothing of severity ${p.blocking.join(" or ")} is left, else revise.`,
     json2
   ], p);
 }
@@ -31188,6 +32102,7 @@ function engineerPrompt(p) {
   const c = e.contracts[(e.frozen?.version ?? e.contracts.length) - 1];
   const form = p.setup?.ideas.find((x) => x.idea === e.idea)?.form ?? "scripts";
   const fix = p.review && p.review.verdict === "fix" ? p.review : null;
+  const env = e.envFailure ?? null;
   return render([
     ...frame2("code", p, p.brief, "into code/ of your folder"),
     folderSection(e, p.dossier),
@@ -31202,7 +32117,10 @@ ${p.earlier.map(runLine).join("\n")}` : "",
 ${fix.findings.map((f) => `- ${f.id} [${f.severity}] ${f.issue} (evidence: ${f.evidence})`).join("\n")}${fix.note ? `
 Note: ${fix.note}` : ""}
 Fix what it found, and answer every finding in \`answers\` (finding: its id): what you changed, or why not.` : "",
-    "## What to do now\n" + (p.kind === "pilot" ? `${fix ? "Fix the code" : `Write the experiment's code into code/ (as ${form})`}, then propose the pilot batch: runs on a subset of the data (subset true), at least the idea's own run and a baseline, each named by the contract's runs. ` : `${fix ? "Fix the code, then propose" : "Propose"} the full batch: every required run of the contract \xD7 ${c.seeds} seed(s) (seed 1 to ${c.seeds}), on the whole data (subset false). `) + "Each run is one command, run in code/, that writes its outputs into {out} (agentduo puts the run's output folder there); give the seed in the command when the code takes one, and an estimate of its minutes. agentduo shows the batch to the user, who approves it and chooses where it runs; only the listed commands run, and the frozen evaluator scores their outputs. summary says what the code does; files lists the files you wrote.",
+    env ? `## The environment was not ready
+${env}
+Mend the environment (its files, its check or its install) so that its check passes after the install there, then propose the batch again.` : "",
+    "## What to do now\n" + (p.kind === "pilot" ? `${fix ? "Fix the code" : env ? "Mend the environment" : `Write the experiment's code into code/ (as ${form})`}, then propose the pilot batch: runs on a subset of the data (subset true), at least the idea's own run and a baseline, each named by the contract's runs. ` : `${fix ? "Fix the code, then propose" : env ? "Mend the environment, then propose" : "Propose"} the full batch: every required run of the contract \xD7 ${c.seeds} seed(s) (seed 1 to ${c.seeds}), on the whole data (subset false). `) + "Each run is one command, run in code/, that writes its outputs into {out} (agentduo puts the run's output folder there); give the seed in the command when the code takes one, and an estimate of its minutes. agentduo shows the batch to the user, who approves it and chooses where it runs; only the listed commands run, and the frozen evaluator scores their outputs. summary says what the code does; files lists the files you wrote.\nWhat the code needs goes into `environment`: write the files that list it into code/ (requirements.txt, environment.yml), a `check` that exits 0 only when everything the runs need is there (the language's version, each package the code imports, each tool it calls), and an `install` that installs what is missing, into code/.venv unless the run setup names an environment. agentduo runs them in code/ on the machine the batch is approved for, before any of its runs: the check; when it fails, the install, then the check again; the runs start only once the check passes. There nobody types a password or answers a prompt, agentduo never copies a .venv between machines, and a language version your packages publish builds for avoids compiling them (uv can install one). Every run uses that environment (code/.venv/bin/python, not the system's) and installs nothing itself: a batch's runs start at once. A run that failed for something missing means the check missed it: add it to the files and to the check. environment is null only when the code needs nothing beyond what the language itself comes with.",
     json2
   ], p);
 }
@@ -31229,6 +32147,235 @@ ${earlier2.findings.map((f) => `- ${f.id} [${f.severity}] ${f.issue}`).join("\n"
   ], p);
 }
 
+// packages/engine/src/research/experiments/remote.ts
+import { spawn as spawn3 } from "child_process";
+import { mkdirSync as mkdirSync14, readdirSync as readdirSync10 } from "fs";
+var UNREACHABLE = 255;
+var SSH_OPTIONS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=20", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=4"];
+var CALL_MS = 10 * 6e4;
+var sshProgram = (env) => env.AGENTDUO_SSH || "ssh";
+var rsyncProgram = (env) => env.AGENTDUO_RSYNC || "rsync";
+var transferOf = (env, platform = process.platform) => env.AGENTDUO_TRANSFER === "tar" || env.AGENTDUO_TRANSFER === "rsync" ? env.AGENTDUO_TRANSFER : platform === "win32" ? "tar" : "rsync";
+var serverTools = (t) => [t, "timeout"];
+var unreachable = (o) => o.code === null || o.code === UNREACHABLE;
+var reasonOf = (o) => (o.stderr.trim().split("\n").filter(Boolean).at(-1) ?? (o.code === null ? "it could not start" : `exit ${o.code}`)).slice(0, 300);
+function call(program, args, env, input, signal) {
+  return new Promise((resolve14) => {
+    let stdout = "";
+    let stderr = "";
+    let settled = false;
+    const finish = (o) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", stop);
+      resolve14(o);
+    };
+    const child = spawn3(program, args, { env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+    const stop = () => child.kill("SIGTERM");
+    const timer = setTimeout(stop, CALL_MS);
+    signal?.addEventListener("abort", stop);
+    child.stdout.on("data", (d) => stdout += d.toString("utf8"));
+    child.stderr.on("data", (d) => stderr += d.toString("utf8"));
+    child.on("error", (e) => finish({ code: null, stdout, stderr: `${stderr}${e.code === "ENOENT" ? `${program} is not installed here` : e.message}` }));
+    child.on("close", (code) => finish({ code, stdout, stderr }));
+    child.stdin.on("error", () => void 0);
+    child.stdin.end(input ?? "");
+  });
+}
+function ssh(host, script, env, signal) {
+  return call(sshProgram(env), [...SSH_OPTIONS, "--", host.host, "sh -s"], env, script, signal);
+}
+function piped(from, to, sshAt, env, signal) {
+  return new Promise((resolve14) => {
+    const outcomes = [null, null];
+    const children2 = [from, to].map((step, i) => {
+      const child = spawn3(step.program, step.args, { env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+      let stderr = "";
+      child.stderr.on("data", (d) => stderr += d.toString("utf8"));
+      child.on("error", (e) => {
+        const missing = e.code === "ENOENT";
+        settle(i, { code: missing && i !== sshAt ? 127 : null, stdout: "", stderr: `${stderr}${missing ? `${step.program} is not installed here` : e.message}` });
+      });
+      child.on("close", (code) => settle(i, { code, stdout: "", stderr }));
+      child.stdin.on("error", () => void 0);
+      child.stdout.on("error", () => void 0);
+      return child;
+    });
+    const [a, b] = children2;
+    a.stdin.end();
+    a.stdout.pipe(b.stdin);
+    b.stdout.resume();
+    const stop = () => {
+      for (const c of children2) c.kill("SIGTERM");
+    };
+    const timer = setTimeout(stop, CALL_MS);
+    signal?.addEventListener("abort", stop);
+    function settle(i, o) {
+      if (outcomes[i]) return;
+      outcomes[i] = o;
+      if (o.code !== 0) {
+        if (i === 0) b.stdin.end();
+        else a.kill("SIGTERM");
+      }
+      const [x, y] = outcomes;
+      if (!x || !y) return;
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", stop);
+      const viaSsh = outcomes[sshAt];
+      const failed2 = unreachable(viaSsh) ? viaSsh : [x, y].find((z) => z.code !== 0);
+      const stderr = [x.stderr, y.stderr].map((t) => t.trim()).filter(Boolean).join("\n");
+      resolve14(failed2 ? { ...failed2, stderr: failed2 === viaSsh && unreachable(viaSsh) ? viaSsh.stderr : stderr } : { code: 0, stdout: "", stderr });
+    }
+  });
+}
+function rsync(args, env, signal) {
+  return call(rsyncProgram(env), ["-az", "-e", [sshProgram(env), ...SSH_OPTIONS].join(" "), ...args], env, null, signal);
+}
+var plain = (p) => {
+  if (!/^[A-Za-z0-9_.~/-]+$/.test(p)) throw new Error(`'${p}' is not a plain path`);
+  return p;
+};
+var home = (dir) => dir === "~" ? "." : dir.startsWith("~/") ? dir.slice(2) || "." : dir;
+var remoteRoot = (host, runId) => `${home(host.dir)}/${plain(runId)}`;
+async function checkServer(host, env, signal) {
+  const transfer = transferOf(env);
+  const here = await call(transfer === "rsync" ? rsyncProgram(env) : "tar", ["--version"], env, null, signal);
+  if (here.code === null && !signal?.aborted) {
+    return transfer === "rsync" ? "rsync is not installed on this machine, and agentduo copies the experiments folder with it" : "tar is not installed on this machine (Windows 10 and 11 have it), and agentduo copies the experiments folder with it";
+  }
+  const o = await ssh(host, [
+    `for p in ${serverTools(transfer).join(" ")}; do command -v "$p" >/dev/null 2>&1 || echo "missing $p"; done`,
+    `mkdir -p ${plain(home(host.dir))} || echo "cannot make ${host.dir}"`,
+    "echo agentduo-ok"
+  ].join("\n"), env, signal);
+  if (unreachable(o)) return `${host.host} could not be reached with your SSH key: ${reasonOf(o)}`;
+  const missing = o.stdout.split("\n").filter((l) => l.startsWith("missing ") || l.startsWith("cannot ")).map((l) => l.replace(/^missing /, "no "));
+  if (missing.length) return `${host.host} has ${missing.join(", ")}`;
+  return o.stdout.includes("agentduo-ok") ? null : `${host.host} did not answer as expected: ${reasonOf(o)}`;
+}
+var sshStep = (host, command, env) => ({ program: sshProgram(env), args: [...SSH_OPTIONS, "--", host.host, command] });
+function push(host, local, root2, env, signal) {
+  if (transferOf(env) === "tar") {
+    let runs = [];
+    try {
+      runs = readdirSync10(local, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => `${d.name}/runs`);
+    } catch {
+    }
+    const tar = { program: "tar", args: ["-cf", "-", "--exclude", ".git", "--exclude", ".venv", ...runs.flatMap((r) => ["--exclude", r]), "-C", local, "."] };
+    return piped(tar, sshStep(host, `mkdir -p ${plain(root2)} && tar -xf - -C ${plain(root2)}`, env), 1, env, signal);
+  }
+  return ssh(host, `mkdir -p ${plain(root2)}`, env, signal).then((o) => o.code !== 0 ? o : rsync(["--exclude", "/*/runs/", "--exclude", ".git/", "--exclude", ".venv/", `${local.replace(/\/*$/, "")}/`, `${host.host}:${plain(root2)}/`], env, signal));
+}
+function fetch2(host, remote, local, env, signal) {
+  if (transferOf(env) === "tar") {
+    mkdirSync14(local, { recursive: true });
+    return piped(sshStep(host, `cd ${plain(remote)} && tar -cf - .`, env), { program: "tar", args: ["-xf", "-", "-C", local] }, 0, env, signal);
+  }
+  return rsync([`${host.host}:${plain(remote)}/`, `${local.replace(/\/*$/, "")}/`], env, signal);
+}
+var EOF_CMD = "AGENTDUO_CMD_EOF";
+var EOF_RUN = "AGENTDUO_RUN_EOF";
+function cmdScript(spec, setup) {
+  return [
+    `# agentduo: ${spec.label}, the command as approved, run by run.sh in this folder.`,
+    ...setup ? [`{ ${setup}
+} || { echo "agentduo: the setup command failed" >&2; exit 1; }`] : [],
+    `cd ${plain(spec.cwd)} || exit 1`,
+    spec.command,
+    ""
+  ].join("\n");
+}
+function runScript(spec) {
+  const limit = Math.max(0, Math.round(spec.timeoutSec));
+  return [
+    "#!/bin/sh",
+    `# agentduo's wrapper of ${spec.label}: cmd.sh under timeout (${limit ? `${limit} s` : "no limit"}), its output into stdout.log`,
+    "# and stderr.log, and exit.json (as on agentduo's own machine) when it ends.",
+    'cd "$(dirname "$0")" || exit 1',
+    "echo $$ > pid",
+    "started=$(date -u +%Y-%m-%dT%H:%M:%SZ)",
+    "error=null",
+    "child=",
+    `trap 'error="\\"stopped\\""; [ -n "$child" ] && kill -TERM "$child" 2>/dev/null' TERM INT HUP`,
+    `timeout -k 30 ${limit} bash cmd.sh >> stdout.log 2>> stderr.log &`,
+    "child=$!",
+    'wait "$child"',
+    "code=$?",
+    'if [ "$error" != null ]; then wait "$child"; code=$?; fi',
+    "timed=false",
+    `if [ ${limit} -gt 0 ] && [ "$code" -eq 124 ]; then timed=true; fi`,
+    "ended=$(date -u +%Y-%m-%dT%H:%M:%SZ)",
+    `printf '{"code": %s, "signal": null, "timedOut": %s, "error": %s, "startedAt": "%s", "endedAt": "%s"}\\n' "$code" "$timed" "$error" "$started" "$ended" > exit.json.tmp && mv exit.json.tmp exit.json`,
+    ""
+  ].join("\n");
+}
+async function launch(host, specs, env, signal) {
+  for (const spec of specs) {
+    if (spec.command.split("\n").includes(EOF_CMD) || (host.setup ?? "").includes(EOF_CMD)) throw new Error(`${spec.label}: its command holds the line ${EOF_CMD}`);
+  }
+  const script = ["top=$(pwd)", ...specs.map((spec) => [
+    `if mkdir -p ${plain(spec.dir)}/outputs && cd ${plain(spec.dir)}; then`,
+    "rm -f exit.json exit.json.tmp pid",
+    `cat > cmd.sh <<'${EOF_CMD}'`,
+    cmdScript(spec, host.setup).replace(/\n$/, ""),
+    EOF_CMD,
+    `cat > run.sh <<'${EOF_RUN}'`,
+    runScript(spec).replace(/\n$/, ""),
+    EOF_RUN,
+    "nohup sh run.sh > /dev/null 2>&1 < /dev/null &",
+    "echo $! > pid",
+    `echo "started ${spec.dir} $!"`,
+    'cd "$top" || exit 1',
+    `else echo "failed ${spec.dir}"; fi`
+  ].join("\n"))].join("\n");
+  const o = await ssh(host, script, env, signal);
+  if (unreachable(o)) return { unreachable: reasonOf(o) };
+  const out = /* @__PURE__ */ new Map();
+  for (const spec of specs) {
+    const line = o.stdout.split("\n").find((l) => l.startsWith(`started ${spec.dir} `) || l === `failed ${spec.dir}`);
+    const pid = line?.startsWith("started ") ? Number(line.split(" ").at(-1)) : NaN;
+    out.set(spec.dir, Number.isInteger(pid) && pid > 0 ? { pid } : { error: line ? `could not make its folder ${spec.dir} there` : reasonOf(o) });
+  }
+  return out;
+}
+async function poll(host, dirs, env, signal) {
+  const script = dirs.map((d) => [
+    `if [ ! -f ${plain(d)}/exit.json ] && [ -f ${plain(d)}/pid ] && kill -0 "$(cat ${plain(d)}/pid)" 2>/dev/null; then echo "running ${plain(d)}"`,
+    `elif [ -f ${plain(d)}/exit.json ]; then printf 'exit %s ' ${plain(d)}; tr -d '\\n' < ${plain(d)}/exit.json; echo`,
+    `else echo "lost ${plain(d)}"; fi`
+  ].join("\n")).join("\n");
+  const o = await ssh(host, script || "true", env, signal);
+  if (unreachable(o)) return { unreachable: reasonOf(o) };
+  const out = /* @__PURE__ */ new Map();
+  for (const line of o.stdout.split("\n")) {
+    const [word, dir, ...rest] = line.split(" ");
+    if (!dir || !dirs.includes(dir)) continue;
+    if (word === "running") out.set(dir, "running");
+    else if (word === "lost") out.set(dir, "lost");
+    else if (word === "exit") {
+      try {
+        const rec = JSON.parse(rest.join(" "));
+        out.set(dir, typeof rec.endedAt === "string" ? { ended: rec } : "lost");
+      } catch {
+        out.set(dir, "running");
+      }
+    }
+  }
+  return out;
+}
+function stopRemote(host, dirs, env) {
+  if (!dirs.length) return;
+  const script = dirs.map((d) => `[ -f ${plain(d)}/pid ] && kill -TERM "$(cat ${plain(d)}/pid)" 2>/dev/null`).join("\n");
+  const child = spawn3(sshProgram(env), [...SSH_OPTIONS, "--", host.host, "sh -s"], { env, stdio: ["pipe", "ignore", "ignore"], detached: true, windowsHide: true });
+  child.on("error", () => void 0);
+  child.stdin.on("error", () => void 0);
+  child.stdin.end(`${script}
+true
+`);
+  child.unref();
+}
+
 // packages/engine/src/research/experiments/stage.ts
 var APPROVE2 = "approve";
 var CHANGE2 = "change";
@@ -31248,6 +32395,8 @@ function thisMachine() {
 var contractContested = (e) => e.step === "done" && !e.frozen && e.verdict === null && (e.contested ?? (e.ended ?? "").startsWith(CONTESTED));
 var SCORE_MS = 10 * 6e4;
 var ENDED = /* @__PURE__ */ new Set(["done", "failed", "lost", "timed_out", "skipped"]);
+var ENV_STEP = { check: "environment check", install: "environment install", again: "environment check again" };
+var ENV_TRIES = 3;
 var posix8 = (p) => p.replace(/\\/g, "/");
 var latestSetup = (s) => s.runSetups.at(-1) ?? null;
 var approvedSetup = (s) => s.runSetups.find((u) => u.version === s.approvedRunSetup) ?? null;
@@ -31274,13 +32423,14 @@ function handoverGroup(s, b, held) {
   return group.includes(b) ? group : [b];
 }
 function batchSettled(s, id) {
-  const runs = s.runs.filter((r) => r.batch === id);
+  const runs = batchRuns(s, id);
   return runs.length > 0 && runs.every((r) => ENDED.has(r.state) && (r.state !== "done" || r.kind === "eval" || r.metrics !== null || r.scoreError !== null));
 }
 function stepLine(s, e) {
   const b = e.batch ? s.batches.find((x) => x.id === e.batch) : null;
-  const runs = b ? s.runs.filter((r) => r.batch === b.id) : [];
-  const count2 = b ? ` ${b.id} (${runs.filter((r) => ENDED.has(r.state)).length}/${runs.length} ended)` : "";
+  const runs = b ? batchRuns(s, b.id) : [];
+  const readying = !!b?.env?.runs.some((id) => !ENDED.has(s.runs.find((r) => r.id === id)?.state ?? "skipped"));
+  const count2 = b ? ` ${b.id} (${readying ? "readying its environment" : `${runs.filter((r) => ENDED.has(r.state)).length}/${runs.length} ended`})` : "";
   switch (e.step) {
     case "contract":
       return `${e.idea}: contract v${e.contracts.length + 1}`;
@@ -31297,7 +32447,7 @@ function stepLine(s, e) {
     case "audit":
       return `${e.idea}: audit`;
     default:
-      return `${e.idea}: ${e.verdict ? e.verdict.result : "no verdict"}`;
+      return `${e.idea}: ${e.verdict ? e.verdict.result : stoppedAtFixes(e) ? "stopped at the fix limit" : "no verdict"}`;
   }
 }
 var Experiments = class {
@@ -31305,6 +32455,8 @@ var Experiments = class {
     this.h = h;
   }
   h;
+  /** Since when the server could not be reached (ms; null: it answered last time). */
+  unreachableSince = null;
   get s() {
     return this.h.state;
   }
@@ -31338,7 +32490,7 @@ var Experiments = class {
     ideas2.forEach((idea, i) => {
       if (s.experiments.some((e) => e.idea === idea)) return;
       const dir = join28(s.written.dir, "experiments", idea);
-      mkdirSync14(this.abs(dir), { recursive: true });
+      mkdirSync15(this.abs(dir), { recursive: true });
       s.experiments.push({
         idea,
         dir,
@@ -31369,12 +32521,12 @@ var Experiments = class {
   setupProblems(u) {
     const problems = [];
     const ideas2 = this.s.experiments.map((e) => e.idea);
-    const named = u.ideas.map((x) => x.idea);
-    const missing = ideas2.filter((i) => !named.includes(i));
-    const extra = named.filter((i) => !ideas2.includes(i));
+    const named2 = u.ideas.map((x) => x.idea);
+    const missing = ideas2.filter((i) => !named2.includes(i));
+    const extra = named2.filter((i) => !ideas2.includes(i));
     if (missing.length) problems.push(`action.run_setup.ideas must give every experiment's idea: ${missing.join(", ")} is missing`);
     if (extra.length) problems.push(`action.run_setup.ideas names ${extra.join(", ")}, which is not an experiment of this run (${ideas2.join(", ")})`);
-    if (new Set(named).size !== named.length) problems.push("action.run_setup.ideas names an idea twice");
+    if (new Set(named2).size !== named2.length) problems.push("action.run_setup.ideas names an idea twice");
     if (u.max_run_minutes !== null && (!Number.isInteger(u.max_run_minutes) || u.max_run_minutes < 1)) {
       problems.push("action.run_setup.max_run_minutes must be a whole number of minutes, 1 or more, or null when the user sets no limit");
     }
@@ -31392,7 +32544,8 @@ var Experiments = class {
   }
   setupQuestion() {
     const u = latestSetup(this.s);
-    const where = u.ideas.map((x) => `${x.idea}: pilot ${x.pilot === "local" ? "here" : "elsewhere"}, full ${x.full === "local" ? "here" : "elsewhere"}`).join("; ");
+    const at = (p) => p === "local" ? "here" : p === "remote" ? `on ${u.remote?.host ?? "the server"}` : "elsewhere";
+    const where = u.ideas.map((x) => `${x.idea}: pilot ${at(x.pilot)}, full ${at(x.full)}`).join("; ");
     return {
       id: "decision",
       header: "Run setup",
@@ -31406,12 +32559,20 @@ var Experiments = class {
   advance(advisorBusy) {
     const s = this.s;
     const u = latestSetup(s);
+    const ap = s.autopilot;
+    if (u && !u.declined && ap && autopiloted(s) && !fitsAutopilot(u, ap) && !advisorBusy) {
+      const { version: _version, declined: _declined, ...rest } = u;
+      this.newSetup(autopilotSetup(rest, ap));
+      this.h.autopilotLine(`wrote run setup v${s.runSetups.length}: v${u.version} with every batch ${placeText(ap)}, and the autopilot's hours.`);
+      return true;
+    }
     if (u && !u.declined && u.version !== s.approvedRunSetup && !s.waiting && !advisorBusy) {
       this.h.ask("run_setup", this.setupQuestion());
       return true;
     }
     if (s.approvedRunSetup === null) return false;
     if (this.poll()) return true;
+    if (this.prepare()) return true;
     for (const e of s.experiments) {
       if (e.step === "eval" && !e.batch) {
         this.proposeEvalCheck(e);
@@ -31421,6 +32582,10 @@ var Experiments = class {
     if (!s.waiting) {
       if (this.contestedToAsk().length) {
         this.askContracts();
+        return true;
+      }
+      if (this.fixesToAsk().length) {
+        this.askFixes();
         return true;
       }
       const held = (b) => b.heldUntil !== void 0 && (advisorBusy || s.advisorSeen < b.heldUntil);
@@ -31451,8 +32616,8 @@ var Experiments = class {
   /** Every experiment ended, and nothing of phase 2 runs: the phase's record, its numbers and its last answer. */
   finish() {
     const s = this.s;
-    if (s.answered.includes(2) || !s.experiments.length || s.experiments.some((e) => e.step !== "done") || this.contestedToAsk().length) return false;
-    if (s.waiting?.kind === "contracts") return false;
+    if (s.answered.includes(2) || !s.experiments.length || s.experiments.some((e) => e.step !== "done") || this.contestedToAsk().length || this.fixesToAsk().length) return false;
+    if (s.waiting?.kind === "contracts" || s.waiting?.kind === "fixes") return false;
     if (s.runs.some((r) => r.state === "running" || r.state === "queued" || r.state === "waiting")) return false;
     const doc = experimentsDoc(s);
     this.h.writeDossierFile("EXPERIMENTS.md", doc);
@@ -31478,7 +32643,7 @@ var Experiments = class {
         if (r.kind === "eval") {
           r.metrics = readMetrics(join28(dir, "metrics.json"));
           if (r.state === "done" && !r.metrics) r.scoreError = "the evaluator wrote no metrics.json of numbers";
-        } else r.outputsDigest = treeDigest(join28(dir, "outputs"));
+        } else if (r.kind !== "env") r.outputsDigest = treeDigest(join28(dir, "outputs"));
       } else if (!r.pid || !alive(r.pid)) {
         r.state = "lost";
         r.error = "its wrapper ended without an exit record (the machine restarted, or it was killed)";
@@ -31495,10 +32660,10 @@ var Experiments = class {
     }
     return changed;
   }
-  /** Hours of runs on this machine so far, the running ones' time included. */
+  /** Hours of runs on this machine (and on the autopilot's server) so far, the running ones' time included. */
   usedHours() {
     const now2 = Date.now();
-    const running = this.s.runs.filter((r) => r.state === "running" && r.where === "local" && r.startedAt).reduce((n, r) => n + Math.max(0, (now2 - Date.parse(r.startedAt)) / 1e3), 0);
+    const running = this.s.runs.filter((r) => r.state === "running" && (r.where === "local" || r.where === "remote") && r.startedAt).reduce((n, r) => n + Math.max(0, (now2 - Date.parse(r.startedAt)) / 1e3), 0);
     return (this.s.compute.sec + running) / 3600;
   }
   limitHours() {
@@ -31527,13 +32692,14 @@ var Experiments = class {
     const minutes2 = approvedSetup(s)?.max_run_minutes ?? null;
     let started = false;
     for (const r of s.runs) {
-      if (r.state !== "queued") continue;
+      if (r.state !== "queued" || r.where !== "local" || !this.startable(r, this.envRunning("local"))) continue;
       if (s.runs.filter((x) => x.state === "running" && x.where === "local").length >= max) break;
       if (this.computeStop()) break;
       const dir = this.abs(r.dir);
       try {
         rmSync8(join28(dir, "exit.json"), { force: true });
-        if (r.kind !== "eval") mkdirSync14(join28(dir, "outputs"), { recursive: true });
+        if (r.kind === "env") mkdirSync15(dir, { recursive: true });
+        else if (r.kind !== "eval") mkdirSync15(join28(dir, "outputs"), { recursive: true });
         if (!existsSync24(this.abs(r.cwd))) throw new Error(`its folder ${posix8(r.cwd)} does not exist`);
         r.pid = launchRun(join28(this.h.storeDir, "tools"), { command: r.command, cwd: this.abs(r.cwd), dir, timeoutMs: minutes2 ? minutes2 * 6e4 : null }, this.h.env);
         r.state = "running";
@@ -31615,7 +32781,119 @@ var Experiments = class {
     this.progress();
   }
   runsOf(b) {
-    return this.s.runs.filter((r) => r.batch === b.id);
+    return batchRuns(this.s, b.id);
+  }
+  /** The steps of a batch's environment so far, in order. */
+  envRunsOf(b) {
+    return (b.env?.runs ?? []).map((id) => this.s.runs.find((r) => r.id === id)).filter((r) => !!r);
+  }
+  /**
+   * Where a batch's environment stands on its machine: ready (its runs may start), failed, a step still running, or the
+   * step to run next (its check; after a failed check, its install; after the install, its check again).
+   */
+  envState(b) {
+    if (!b.env) return "ready";
+    const last = this.envRunsOf(b).at(-1);
+    if (!last) return "check";
+    if (!ENDED.has(last.state)) return "running";
+    const passed = last.state === "done";
+    if (last.name === ENV_STEP.check) return passed ? "ready" : "install";
+    if (last.name === ENV_STEP.install) return passed ? "again" : "failed";
+    return passed ? "ready" : "failed";
+  }
+  /**
+   * A queued run may start: one of a batch once the batch's environment is ready; a step of an environment while no
+   * other one runs at its place (two installs into one environment at once could break it).
+   */
+  startable(r, envRunning) {
+    if (r.kind === "env") return !envRunning;
+    const b = this.s.batches.find((x) => x.id === r.batch);
+    return !b || this.envState(b) === "ready";
+  }
+  envRunning(where) {
+    return this.s.runs.some((x) => x.kind === "env" && x.where === where && x.state === "running");
+  }
+  /**
+   * Each approved batch's environment, on the machine it runs on, before its runs: its check; when the check fails,
+   * its install, then its check again. Its next step is queued here; a failed install, or a check that fails after it,
+   * sends the experiment back to its engineer with the steps' logs.
+   */
+  prepare() {
+    let changed = false;
+    for (const b of this.s.batches) {
+      const e = this.exp(b.idea);
+      if (!b.env || b.decision !== "local" && b.decision !== "remote" || e.batch !== b.id) continue;
+      const st = this.envState(b);
+      if (st === "ready" && e.envRounds) {
+        e.envRounds = 0;
+        changed = true;
+      }
+      if (st === "ready" || st === "running") continue;
+      if (st === "failed") this.envFailed(b);
+      else this.addEnvRun(b, st);
+      changed = true;
+    }
+    if (changed) {
+      this.h.save();
+      this.progress();
+    }
+    return changed;
+  }
+  addEnvRun(b, step) {
+    const e = this.exp(b.idea);
+    const id = this.nextRunId();
+    const purpose = step === "check" ? `checks that what ${b.id}'s runs need is there, before they start` : step === "install" ? "installs what the check found missing" : `checks again after the install: ${b.id}'s runs start only if it passes`;
+    const r = {
+      id,
+      idea: b.idea,
+      batch: b.id,
+      name: ENV_STEP[step],
+      kind: "env",
+      purpose,
+      command: step === "install" ? b.env.install : b.env.check,
+      cwd: join28(e.dir, "code"),
+      seed: null,
+      subset: false,
+      minutes: null,
+      where: b.decision,
+      state: "queued",
+      dir: join28(e.dir, "runs", id),
+      pid: null,
+      startedAt: null,
+      endedAt: null,
+      exit: null,
+      error: null,
+      outputsDigest: null,
+      metrics: null,
+      scoredWith: null,
+      scoreError: null
+    };
+    this.s.runs.push(r);
+    b.env.runs.push(id);
+    this.runChanged(r);
+  }
+  /** A batch whose environment could not be readied: its runs never start, and its engineer mends the environment and proposes it again. */
+  envFailed(b) {
+    const e = this.exp(b.idea);
+    const steps = this.envRunsOf(b);
+    const last = steps.at(-1);
+    const place = b.decision === "remote" ? `on ${this.serverOf()?.host ?? "the server"}` : "on this machine";
+    const why = last.name === ENV_STEP.install ? "its install failed" : "its check still failed after the install";
+    for (const r of this.runsOf(b)) {
+      if (ENDED.has(r.state)) continue;
+      Object.assign(r, { state: "skipped", error: `not run: ${b.id}'s environment was not ready ${place}`, endedAt: nowIso3() });
+      this.runChanged(r);
+    }
+    e.envFailure = `${b.id}'s environment was not ready ${place}: ${why}. Its steps, each run in code/:
+` + steps.map((r) => `- ${r.id} ${r.name}: \`${r.command}\` \u2014 ${r.state}${r.exit !== null ? `, exit ${r.exit}` : ""}${r.error ? ` (${r.error})` : ""}; its logs: ${posix8(r.dir)}/${this.tail(r, 20)}`).join("\n");
+    e.batch = null;
+    e.envRounds = (e.envRounds ?? 0) + 1;
+    const log = `${posix8(last.dir)}/stderr.log`;
+    this.h.warn(`${b.id} (${b.idea}, ${b.kind}): its environment was not ready ${place} (${why}; ${log}). Its runs did not start; ${e.engineer} mends the environment and proposes the batch again.`);
+    if (autopiloted(this.s) && e.envRounds >= ENV_TRIES) {
+      e.envRounds = 0;
+      this.h.hold(`${e.idea}'s environment could not be readied ${place} in ${ENV_TRIES} tries (the last: ${why}; ${log}); it may need something only you can do there`);
+    }
   }
   /** How batches are named in your words and the questions: "B2, I1's pilot batch", or "B8 and B9, the pilot batches of I1 and I3". */
   aboutText(bs) {
@@ -31643,10 +32921,16 @@ Your own words alone go to the advisor, who answers them; this is asked again af
     }
     const away = awayText(u);
     const elsewhere = { id: "elsewhere", label: `I'll run them ${away}`, description: "You run each command there and bring back its outputs; agentduo scores them here with the frozen evaluator" };
+    const server = u?.remote ? {
+      id: "remote",
+      label: `Run on ${u.remote.host}`.slice(0, 200),
+      description: "Over SSH: agentduo copies the code there, starts each run, and brings its outputs back to score them here"
+    } : null;
     const authors = [...new Set(bs.map((x) => x.by))];
     const back = several ? { id: BACK, label: "Send them back", description: `${andList(authors)} propose${authors.length === 1 ? "s" : ""} them again; your words say what to change` } : { id: BACK, label: `Send it back to ${b.by}`, description: `${b.by} proposes the batch again; your words say what to change` };
     const where = placeOf(u, b);
-    const places = where === "local" ? [local, ...!u || u.elsewhere.kind !== "none" ? [elsewhere] : []] : [elsewhere, ...!u || runsHere(u) ? [local] : []];
+    const places = where === "remote" && server ? [server, ...runsHere(u) ? [local] : []] : where === "local" ? [local, ...!u || u.elsewhere.kind !== "none" ? [elsewhere] : [], ...server ? [server] : []] : [elsewhere, ...!u || runsHere(u) ? [local] : []];
+    const whereText = where === "local" ? "on this machine" : where === "remote" && u?.remote ? `on ${u.remote.host}` : away;
     const tail2 = "\nYour own words alone go to the advisor, who answers them; this is asked again after.";
     if (several) {
       return {
@@ -31655,7 +32939,7 @@ Your own words alone go to the advisor, who answers them; this is asked again af
         multiSelect: false,
         question: `Approve ${this.aboutText(bs)}, together (${runs.length} runs)? The approved run setup hands them over together, ${away}: agentduo writes RUNBOOK.md and run_all.sh with every command into the experiments folder, then asks once for all their outputs. Only these commands run:
 ` + bs.map((x) => `${x.id}, ${x.idea}'s ${x.kind} batch (by ${x.by}), each in ${posix8(this.runsOf(x)[0]?.cwd ?? "")}:
-${batchLines(this.runsOf(x))}`).join("\n") + tail2,
+${envLines(x, true)}${batchLines(this.runsOf(x))}`).join("\n") + tail2,
         options: [...places, back, skip]
       };
     }
@@ -31663,8 +32947,8 @@ ${batchLines(this.runsOf(x))}`).join("\n") + tail2,
       id: "decision",
       header: `Batch ${b.id}`,
       multiSelect: false,
-      question: `Approve ${b.id}, ${b.idea}'s ${b.kind} batch (${runs.length} run${runs.length === 1 ? "" : "s"}, by ${b.by})? The approved run setup runs ${b.idea}'s ${b.kind === "pilot" ? "pilot" : "full batch"} ${where === "local" ? "on this machine" : away}. Only these commands run, each in ${posix8(runs[0]?.cwd ?? "")}:
-${batchLines(runs)}${tail2}`,
+      question: `Approve ${b.id}, ${b.idea}'s ${b.kind} batch (${runs.length} run${runs.length === 1 ? "" : "s"}, by ${b.by})? The approved run setup runs ${b.idea}'s ${b.kind === "pilot" ? "pilot" : "full batch"} ${whereText}. Only these commands run, each in ${posix8(runs[0]?.cwd ?? "")}:
+${envLines(b, where === "elsewhere")}${batchLines(runs)}${tail2}`,
       options: [...places, back, skip]
     };
   }
@@ -31754,11 +33038,34 @@ ${batchLines(this.runsOf(b))}`),
       "# Each command runs in its experiment's code/ folder, as approved; what it prints goes into log.txt beside its outputs.",
       'here="$(cd "$(dirname "$0")" && pwd)"',
       "failed=0",
-      ...runs.map((r) => [
-        `echo "== ${r.id} ${r.idea} ${r.name}"`,
-        `mkdir -p "$here/${rel(r.dir)}/outputs"`,
-        `(cd "$here/${rel(r.cwd)}" && ${r.command}) > "$here/${rel(r.dir)}/log.txt" 2>&1 || { echo "${r.id} failed: see ${rel(r.dir)}/log.txt"; failed=1; }`
-      ].join("\n")),
+      ...bs.flatMap((b) => {
+        const run = (r) => [
+          `echo "== ${r.id} ${r.idea} ${r.name}"`,
+          `mkdir -p "$here/${rel(r.dir)}/outputs"`,
+          `(cd "$here/${rel(r.cwd)}" && ${r.command}) > "$here/${rel(r.dir)}/log.txt" 2>&1 || { echo "${r.id} failed: see ${rel(r.dir)}/log.txt"; failed=1; }`
+        ].join("\n");
+        if (!b.env) return this.runsOf(b).map(run);
+        const e = this.exp(b.idea);
+        const log = rel(join28(e.dir, "runs", `${b.id}-environment.log`));
+        const ready2 = `ready_${b.id}`;
+        return [
+          [
+            `echo "== ${b.id} ${b.idea}: its environment"`,
+            `mkdir -p "$here/${rel(join28(e.dir, "runs"))}"`,
+            `if (cd "$here/${rel(join28(e.dir, "code"))}" || exit 1`,
+            `  if { ${b.env.check}
+  }; then exit 0; fi`,
+            `  { ${b.env.install}
+  } || exit 2`,
+            `  { ${b.env.check}
+  } || exit 3`,
+            `) > "$here/${log}" 2>&1; then ${ready2}=1; else ${ready2}=0; echo "${b.id}'s environment is not ready (see ${log}): its runs are left out"; failed=1; fi`
+          ].join("\n"),
+          ...this.runsOf(b).map((r) => `if [ "$${ready2}" = 1 ]; then
+${run(r)}
+fi`)
+        ];
+      }),
       'exit "$failed"',
       ""
     ].join("\n");
@@ -31768,10 +33075,21 @@ ${batchLines(this.runsOf(b))}`),
       `${this.aboutText(bs)}, handed over ${when2} UTC to run ${awayText(u)}${u?.elsewhere.how ? ` (${u.elsewhere.how})` : ""}.`,
       "",
       `1. Copy this folder, \`${posix8(root2)}\`, ${awayText(u)}: every experiment's code/ and runs/ are in it.`,
-      "2. There, in the copy: `bash run_all.sh`. It runs every command below in order, each in its experiment's code/ folder, and writes what it prints into log.txt beside the run's outputs.",
+      "2. There, in the copy: `bash run_all.sh`. It readies each batch's environment first (below), then runs every command below in order, each in its experiment's code/ folder, and writes what it prints into log.txt beside the run's outputs.",
       `3. Copy each run's folder back here (its outputs/ and log.txt), into the same place under \`${posix8(root2)}\`.`,
       "4. Answer Done in agentduo: it scores them here with each experiment's frozen evaluator.",
       "",
+      ...bs.some((b) => b.env) ? [
+        "## Environments",
+        "",
+        "Before a batch's runs, run_all.sh readies its environment in its experiment's code/ folder: the check; when it fails, the install, then the check again. A batch whose check still fails is left out; its log says why.",
+        "",
+        ...bs.filter((b) => b.env).map((b) => `- ${b.id} \xB7 ${b.idea}: what its code needs is in ${b.env.files.join(", ")}
+  check: \`${b.env.check}\`
+  install: \`${b.env.install}\`
+  log: ${rel(join28(this.exp(b.idea).dir, "runs", `${b.id}-environment.log`))}`),
+        ""
+      ] : [],
       "## Runs",
       "",
       ...runs.map((r) => `- ${r.id} \xB7 ${r.idea} ${r.name}${r.subset ? " (subset)" : ""}${r.minutes ? `, about ${r.minutes} min` : ""}: ${r.purpose.replace(/\s*\n\s*/g, " ").trim()}
@@ -31842,21 +33160,22 @@ ${batchLines(this.runsOf(b))}`),
         for (const x of open) x.heldUntil = s.messages.length;
         return;
       }
-      if (picked === "local" || picked === "elsewhere") {
+      if (picked === "local" || picked === "elsewhere" || picked === "remote" && approvedSetup(s)?.remote) {
+        const at = picked === "local" ? "on this machine" : picked === "remote" ? `on ${approvedSetup(s).remote.host}` : "elsewhere";
         for (const b of open) {
           b.decision = picked;
           b.decidedAt = nowIso3();
           if (picked === "elsewhere") b.handover = open.map((x) => x.id).join(",");
           for (const r of this.runsOf(b)) {
             r.where = picked;
-            r.state = picked === "local" ? "queued" : "waiting";
-            if (picked === "elsewhere") mkdirSync14(this.abs(join28(r.dir, "outputs")), { recursive: true });
+            r.state = picked === "elsewhere" ? "waiting" : "queued";
+            if (picked === "elsewhere") mkdirSync15(this.abs(join28(r.dir, "outputs")), { recursive: true });
             this.runChanged(r);
           }
-          s.decisions.push({ kind: "batch", at: nowIso3(), text: `${b.id} (${b.idea}, ${b.kind}): run ${picked === "local" ? "on this machine" : "elsewhere"}${words2 ? `: ${words2}` : ""}` });
+          s.decisions.push({ kind: "batch", at: nowIso3(), text: `${b.id} (${b.idea}, ${b.kind}): run ${at}${words2 ? `: ${words2}` : ""}` });
         }
         if (picked === "elsewhere") this.writeRunbook(open);
-        if (words2) this.h.userWords(`(about ${about}, run ${picked === "local" ? "on this machine" : "elsewhere"}) ${words2}`);
+        if (words2) this.h.userWords(`(about ${about}, run ${at}) ${words2}`);
       } else if (picked === BACK) {
         for (const b of open) this.sendBack(b, words2, "");
       } else {
@@ -31922,7 +33241,7 @@ ${batchLines(this.runsOf(b))}`),
     for (const b of s.batches) {
       if (b.kind === "eval" || b.decision === null || b.decision === SKIP) continue;
       const runs = this.runsOf(b);
-      const unrun = runs.every((r) => r.state === "queued" || r.state === "waiting" && !this.broughtBack(r));
+      const unrun = runs.every((r) => r.state === "queued" || r.state === "waiting" && !this.broughtBack(r)) && !this.envRunsOf(b).some((r) => r.state === "running");
       const changed = placeOf(before, b) !== placeOf(now2, b) || b.decision === "elsewhere" && handoverOf(before) !== handoverOf(now2);
       if (!runs.length || !unrun || !changed) continue;
       b.decision = null;
@@ -31936,13 +33255,15 @@ ${batchLines(this.runsOf(b))}`),
         r.where = null;
         this.runChanged(r);
       }
+      this.skipRuns(this.envRunsOf(b));
+      if (b.env) b.env.runs = [];
       s.decisions.push({ kind: "batch", at: nowIso3(), text: `${b.id} (${b.idea}, ${b.kind}): asked again under run setup v${now2.version}` });
     }
   }
   /** A run elsewhere whose outputs folder holds something. */
   broughtBack(r) {
     const out = this.abs(join28(r.dir, "outputs"));
-    return existsSync24(out) && readdirSync10(out).length > 0;
+    return existsSync24(out) && readdirSync11(out).length > 0;
   }
   skipRuns(runs) {
     for (const r of runs) {
@@ -32024,21 +33345,21 @@ ${batchLines(this.runsOf(b))}`),
       const open = (check?.issues ?? []).filter((x) => blocking.includes(x.severity));
       return check ? `version ${e.contracts.length}, ${open.length} blocking issue(s) open: ${open.map((x) => `${x.id} ${x.issue}`).join("; ")}` : `version ${e.contracts.length}, its evaluator check failed: ${(e.evalFailure ?? "").replace(/\n/g, " ")}`;
     };
-    const one = due.length === 1 ? due[0] : null;
+    const one2 = due.length === 1 ? due[0] : null;
     const names = due.map((e) => e.idea);
-    const named = names.length === 1 ? names[0] : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
+    const named2 = names.length === 1 ? names[0] : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
     const rounds = {
       id: "rounds",
       header: "Contracts",
       multiSelect: false,
-      question: (one ? `The checks did not pass the contract of ${one.idea} (${title(one.idea)}) at ${state(one)}.`.slice(0, 700) : `The checks did not pass the contracts of ${named}.`) + ` Revise ${one ? "it" : "them"}? Each new version answers the last check, and the critic and agentduo's run of the evaluator check it again; only a frozen contract runs experiments.`,
+      question: (one2 ? `The checks did not pass the contract of ${one2.idea} (${title(one2.idea)}) at ${state(one2)}.`.slice(0, 700) : `The checks did not pass the contracts of ${named2}.`) + ` Revise ${one2 ? "it" : "them"}? Each new version answers the last check, and the critic and agentduo's run of the evaluator check it again; only a frozen contract runs experiments.`,
       options: [
         { id: ONE_MORE, label: "One more version", description: "The PI writes one more version; still not passed, you are asked again" },
         { id: UNTIL, label: "Until agreed", description: "Versions go on until the checks pass one, or stop once two in a row leave no fewer problems" },
         { id: LEAVE, label: "Leave contested", description: "The experiment ends without a verdict" }
       ]
     };
-    const which = one ? null : {
+    const which = one2 ? null : {
       id: "which",
       header: "Which contracts",
       multiSelect: true,
@@ -32074,6 +33395,134 @@ ${batchLines(this.runsOf(b))}`),
     s.decisions.push({ kind: "contracts", at: nowIso3(), text: `${text3}${words2 ? `: ${words2}` : ""}` });
     this.progress();
   }
+  // ------------------------------------------------------------------ the experiments stopped at the fix limit
+  /** The fix rounds an experiment may have: what you allowed when you let its fixes go on, else the run's limit. */
+  fixLimit(e) {
+    return e.fixAllowed ?? this.h.cfg.research.limits.max_fix_rounds;
+  }
+  /** Each review of this kind that asked for a fix, by its blocking findings, the latest last. */
+  fixCounts(e, kind) {
+    const blocking = this.h.cfg.quality_gates.blocking_severities;
+    return e.reviews.filter((r) => r.kind === kind && r.verdict === "fix").map((r) => r.findings.filter((f) => blocking.includes(f.severity)).length);
+  }
+  /**
+   * A fix the critic asked for, counted: whether it is one round more than allowed, or (until agreed) the fixes stopped
+   * getting better, two reviews of this kind in a row leaving no fewer blocking findings (`research/rounds.ts`).
+   */
+  fixesOver(e, kind) {
+    e.fixRounds++;
+    const limit = this.fixLimit(e);
+    return limit === UNTIL_AGREED ? stalled(this.fixCounts(e, kind)) : e.fixRounds > limit;
+  }
+  /**
+   * The experiment ends without a verdict: a pilot that needs a fix tests nothing yet, and a full batch whose audit still
+   * asks for one has a verdict nobody found sound. You are asked whether the fixes go on (`askFixes`).
+   */
+  stopAtFixes(e, kind, unaudited) {
+    const stall = this.fixLimit(e) === UNTIL_AGREED ? ", and two reviews in a row left no fewer blocking findings" : "";
+    e.fixStopped = kind;
+    this.end(e, `the ${kind === "pilot" ? "pilot" : "full batch"} still needed a fix after ${e.fixRounds - 1} round(s)${stall}${unaudited ? ` (its unaudited verdict: ${unaudited.result})` : ""}`, null);
+  }
+  /** The experiments stopped at the fix limit that you were not asked about since. */
+  fixesToAsk() {
+    return this.s.experiments.filter((e) => stoppedAtFixes(e) && e.fixAsked !== e.fixRounds);
+  }
+  /** Experiments stopped at the fix limit, whose dossier is in your folder: /research continue asks again about them, also once the paper is written. */
+  fixable() {
+    const s = this.s;
+    return s.stage >= 2 && s.experiments.some((e) => stoppedAtFixes(e)) && !!s.written && existsSync24(this.abs(s.written.dir));
+  }
+  /**
+   * /research continue: phase 2 again, the experiments stopped at the fix limit asked about again; its end and the gate to
+   * the paper come after them (a paper already written is set aside when the next one starts).
+   */
+  reopenFixes() {
+    const s = this.s;
+    for (const e of s.experiments) if (stoppedAtFixes(e)) delete e.fixAsked;
+    if (s.gates.some((g) => g.from === 2 && g.go)) s.reopenedAfter = s.gates.length;
+    s.stage = 2;
+    s.answered = s.answered.filter((n) => n !== 2 && n !== 3);
+    s.told = s.told.filter((x) => x !== "phase 2" && x !== "phase 3");
+    this.progress();
+  }
+  /**
+   * Where an experiment stopped at the fix limit, in words: its batch, its rounds, how the blocking findings went review
+   * by review, then those still open (each by its id and first sentence: a critic's findings run long, and a question is short).
+   */
+  fixState(e) {
+    const kind = stoppedAtFixes(e);
+    const review = [...e.reviews].reverse().find((r) => r.verdict === "fix");
+    const blocking = this.h.cfg.quality_gates.blocking_severities;
+    const open = (review?.findings ?? []).filter((f) => blocking.includes(f.severity));
+    const limit = this.fixLimit(e);
+    const first = (text3) => {
+      const line = text3.trim().split(/(?<=\.)\s/)[0];
+      return line.length > 100 ? `${line.slice(0, 99)}\u2026` : line;
+    };
+    return `${e.idea}'s ${kind === "pilot" ? "pilot" : "full batch"}${review ? ` (${review.batch})` : ""} after ${e.fixRounds - 1} fix round(s) (${limit === UNTIL_AGREED ? "until the critic agrees" : `at most ${limit}`}); blocking findings by review: ${this.fixCounts(e, review?.kind ?? kind).join(", ")}; ${open.length} open: ${open.map((f) => `${f.id} (${first(f.issue)})`).join(", ")}`;
+  }
+  /**
+   * Asks whether the engineers of the experiments stopped at the fix limit go on fixing them: one more round, rounds until
+   * the critic agrees (`research/rounds.ts` ends them once they stop getting better), or left without a verdict; with
+   * several, which of them. The experiments asked about are the request's subject.
+   */
+  askFixes() {
+    const s = this.s;
+    const due = this.fixesToAsk().slice(0, MAX_OPTIONS);
+    const title = (id) => s.ideas.find((i) => i.id === id)?.title ?? "";
+    const one2 = due.length === 1 ? due[0] : null;
+    const names = due.map((e) => e.idea);
+    const named2 = names.length === 1 ? names[0] : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
+    const rounds = {
+      id: "rounds",
+      header: "Fixes",
+      multiSelect: false,
+      question: (one2 ? `The critic still asks for a fix of ${this.fixState(one2)}.`.slice(0, 700) : `The critic still asks for fixes of ${named2} at their fix limit.`) + ` Go on fixing ${one2 ? "it" : "them"}? Each round, the engineer answers the findings and a new batch runs; the contract and the evaluator stay frozen, so a fix makes the code follow the contract and never changes what counts as a result.`,
+      options: [
+        { id: ONE_MORE, label: "One more round", description: "Its engineer fixes it once more; sent back again, you are asked again" },
+        { id: UNTIL, label: "Until agreed", description: "Rounds go on until the critic passes it, or stop once two reviews in a row leave no fewer blocking findings" },
+        { id: LEAVE, label: "Leave without a verdict", description: "The experiment ends without a verdict, and no paper reports it; /research continue asks again" }
+      ]
+    };
+    const which = one2 ? null : {
+      id: "which",
+      header: "Which experiments",
+      multiSelect: true,
+      question: "Which of them should their engineers go on fixing?",
+      options: due.map((e) => ({ id: e.idea, label: `${e.idea} \xB7 ${title(e.idea)}`.slice(0, 200), description: this.fixState(e).slice(0, 1e3) }))
+    };
+    this.h.ask("fixes", which ? [rounds, which] : rounds, names.join(","));
+  }
+  /** Your answer about the experiments stopped at the fix limit: the chosen ones go back to their engineers with the rounds you allowed, the rest stay without a verdict. */
+  fixesDecided(answers, subject) {
+    const s = this.s;
+    const asked = (subject ?? "").split(",").map((id) => s.experiments.find((e) => e.idea === id && stoppedAtFixes(e))).filter((e) => !!e);
+    const rounds = answers.find((a) => a.questionId === "rounds");
+    const which = answers.find((a) => a.questionId === "which");
+    const words2 = rounds?.otherText?.trim() || null;
+    const ids = rounds?.optionIds ?? [];
+    const mode = ids.includes(UNTIL) ? "until" : ids.includes(ONE_MORE) || words2 && !ids.includes(LEAVE) ? "one" : "leave";
+    const picked = mode === "leave" ? [] : which ? asked.filter((e) => which.optionIds.includes(e.idea)) : asked;
+    for (const e of asked) e.fixAsked = e.fixRounds;
+    for (const e of picked) {
+      const kind = stoppedAtFixes(e);
+      e.step = kind === "pilot" ? "code" : "full";
+      e.batch = null;
+      e.verdict = null;
+      e.ended = null;
+      delete e.fixStopped;
+      e.fixAllowed = mode === "until" ? UNTIL_AGREED : e.fixRounds;
+      e.fixNote = words2;
+    }
+    const goes = picked.map((e) => e.idea).join(", ");
+    const left = asked.filter((e) => !picked.includes(e)).map((e) => e.idea);
+    const text3 = [
+      picked.length ? mode === "until" ? `let the fixes of ${goes} go on until the critic agrees` : `let ${goes} have one more fix round` : "",
+      left.length ? `left ${left.join(", ")} without a verdict` : ""
+    ].filter(Boolean).join("; ");
+    s.decisions.push({ kind: "fixes", at: nowIso3(), text: `${text3}${words2 ? `: ${words2}` : ""}` });
+    this.progress();
+  }
   /** The step after a batch whose runs all ended and were scored; true when it took one. */
   settle(e) {
     const b = this.s.batches.find((x) => x.id === e.batch);
@@ -32105,20 +33554,25 @@ ${batchLines(this.runsOf(b))}`),
     return true;
   }
   /** The last lines of a run's stderr, for whoever must fix it. */
-  tail(r) {
-    try {
-      const text3 = readFileSync20(this.abs(join28(r.dir, "stderr.log")), "utf8").trim();
-      return text3 ? `
-  stderr: ${text3.split("\n").slice(-5).join("\n  ")}` : "";
-    } catch {
-      return "";
-    }
+  tail(r, lines = 5) {
+    const read2 = (name3) => {
+      try {
+        return readFileSync21(this.abs(join28(r.dir, name3)), "utf8").trim();
+      } catch {
+        return "";
+      }
+    };
+    const [name2, text3] = read2("stderr.log") ? ["stderr", read2("stderr.log")] : ["stdout", read2("stdout.log")];
+    return text3 ? `
+  ${name2}: ${text3.split("\n").slice(-lines).join("\n  ")}` : "";
   }
   // ------------------------------------------------------------------ jobs
   jobs(busy2, running) {
     const s = this.s;
-    if (s.stage !== 2 || s.approvedRunSetup === null) return [];
     const jobs = [];
+    const ap = s.autopilot;
+    if (awaitsServer(s) && !ap.held && ap.keyReady && !running.has(researchJobKey({ kind: "server" }))) jobs.push({ kind: "server" });
+    if (s.stage !== 2 || s.approvedRunSetup === null) return jobs;
     const runningOn2 = (kind, unit) => [...running].some((k) => k.startsWith(`${kind}:`) && k.endsWith(`:${unit}`));
     const cliOf = (name2) => this.h.members.find((m) => m.name === name2)?.backend ?? "claude";
     const taken = new Set(busy2);
@@ -32143,10 +33597,11 @@ ${batchLines(this.runsOf(b))}`),
       }
     }
     if (s.runs.some((r) => r.state === "running" && r.where === "local") && !running.has(researchJobKey({ kind: "watch" }))) jobs.push({ kind: "watch" });
+    if (this.remoteDue() && !running.has(researchJobKey({ kind: "remote" }))) jobs.push({ kind: "remote" });
     const scoring = [...running].filter((k) => k.startsWith("score:")).length;
     for (const r of s.runs) {
       if (scoring + jobs.filter((j) => j.kind === "score").length >= this.h.cfg.research.limits.max_parallel_runs) break;
-      if (r.kind === "eval" || r.state !== "done" || r.metrics || r.scoreError || running.has(researchJobKey({ kind: "score", unit: r.id }))) continue;
+      if (r.kind === "eval" || r.kind === "env" || r.state !== "done" || r.metrics || r.scoreError || running.has(researchJobKey({ kind: "score", unit: r.id }))) continue;
       jobs.push({ kind: "score", unit: r.id });
     }
     return jobs;
@@ -32165,9 +33620,200 @@ ${batchLines(this.runsOf(b))}`),
         return this.watch();
       case "score":
         return this.scoreRun(job.unit);
+      case "server":
+        return this.checkServer();
+      case "remote":
+        return this.remote();
       default:
         return Promise.resolve();
     }
+  }
+  // ------------------------------------------------------------------ runs on the autopilot's server (remote.ts)
+  /** Runs on the server to look at, or queued ones that may start there (the hours not reached). */
+  remoteDue() {
+    if (awaitsServer(this.s)) return false;
+    const runs = this.s.runs.filter((r) => r.where === "remote");
+    const env = this.envRunning("remote");
+    return runs.some((r) => r.state === "running") || runs.some((r) => r.state === "queued" && this.startable(r, env)) && !this.computeStop();
+  }
+  serverOf() {
+    return approvedSetup(this.s)?.remote ?? this.s.autopilot?.remote ?? null;
+  }
+  /** A run's folder on the server. */
+  remoteDir(host, r) {
+    return `${remoteRoot(host, this.s.id)}/${posix8(relative8(this.abs(this.experimentsDir()), this.abs(r.dir)))}`;
+  }
+  /** The server you said your key logs in to: ready (the autopilot goes on), or the guide and the question again. */
+  async checkServer() {
+    const ap = this.s.autopilot;
+    if (!ap?.remote) return;
+    const host = ap.remote;
+    const problem = await checkServer(host, this.h.env, this.h.signal);
+    if (this.h.signal.aborted || this.s.autopilot !== ap || ap.remote !== host || !ap.on) return;
+    if (problem) {
+      this.h.keyRefuted(problem);
+      return;
+    }
+    Object.assign(ap, { checked: nowIso3(), serverProblem: null });
+    this.h.autopilotLine(`${host.host} is ready: agentduo logged in with your SSH key and found ${serverTools(transferOf(this.h.env)).join(" and ")} there. You are asked nothing more until the paper is written; /research autopilot off hands the decisions back to you.`);
+    this.h.save();
+  }
+  /** The server did not answer: told once; out of reach for 30 minutes, the run stops (its runs there go on, and are looked at again). */
+  offline(host, reason) {
+    const now2 = Date.now();
+    if (this.unreachableSince === null) {
+      this.unreachableSince = now2;
+      this.h.autopilotLine(`${host.host} could not be reached (${reason}); agentduo tries again every minute, for 30 minutes.`);
+    } else if (now2 - this.unreachableSince >= UNREACHABLE_MS) {
+      this.unreachableSince = null;
+      this.h.halt(`${host.host} could not be reached for 30 minutes (${reason})`);
+    }
+  }
+  online(host) {
+    if (this.unreachableSince === null) return;
+    this.unreachableSince = null;
+    this.h.autopilotLine(`${host.host} answers again.`);
+  }
+  /**
+   * The server's runs: queued ones started (the experiments folder copied there first), running ones looked at, ended
+   * ones brought back. Waits between looks until something changed, or the run stops.
+   */
+  async remote() {
+    const s = this.s;
+    const host = this.serverOf();
+    if (!host) {
+      for (const r of s.runs.filter((x) => x.where === "remote" && (x.state === "queued" || x.state === "running"))) {
+        Object.assign(r, { state: "failed", error: "the run setup names no server", endedAt: nowIso3(), pid: null });
+        this.runChanged(r);
+      }
+      this.h.save();
+      this.progress();
+      return;
+    }
+    const signal = this.h.signal;
+    for (; ; ) {
+      if (signal.aborted) return;
+      const started = await this.startRemote(host);
+      const ended = await this.pollRemote(host);
+      if (started || ended || signal.aborted || !this.remoteDue()) return;
+      await new Promise((resolve14) => {
+        const t = setTimeout(done2, this.h.remotePollMs);
+        function done2() {
+          clearTimeout(t);
+          signal.removeEventListener("abort", done2);
+          resolve14();
+        }
+        signal.addEventListener("abort", done2);
+      });
+    }
+  }
+  async startRemote(host) {
+    const s = this.s;
+    const signal = this.h.signal;
+    const max = s.autopilot?.parallel ?? this.h.cfg.research.limits.max_parallel_runs;
+    const room = max - s.runs.filter((r) => r.where === "remote" && r.state === "running").length;
+    const queued = [];
+    let env = this.envRunning("remote");
+    for (const r of s.runs) {
+      if (queued.length >= room) break;
+      if (r.where !== "remote" || r.state !== "queued" || !this.startable(r, env)) continue;
+      if (r.kind === "env") env = true;
+      queued.push(r);
+    }
+    if (!queued.length || this.computeStop()) return false;
+    const fail = (why) => {
+      for (const r of queued) {
+        Object.assign(r, { state: "failed", error: why, endedAt: nowIso3() });
+        this.runChanged(r);
+      }
+      this.h.save();
+      this.progress();
+      return true;
+    };
+    const copied = await push(host, this.abs(this.experimentsDir()), remoteRoot(host, s.id), this.h.env, signal);
+    if (signal.aborted) return false;
+    if (unreachable(copied)) {
+      this.offline(host, reasonOf(copied));
+      return false;
+    }
+    if (copied.code !== 0) return fail(`could not copy the experiments folder to ${host.host}: ${reasonOf(copied)}`);
+    this.online(host);
+    const minutes2 = approvedSetup(s)?.max_run_minutes ?? null;
+    const specs = queued.map((r) => ({
+      dir: this.remoteDir(host, r),
+      cwd: posix8(relative8(this.abs(r.dir), this.abs(r.cwd))) || ".",
+      command: r.command,
+      timeoutSec: minutes2 ? minutes2 * 60 : 0,
+      label: `run ${r.id} (${r.idea} ${r.name}) of research run ${s.id}`
+    }));
+    let res;
+    try {
+      res = await launch(host, specs, this.h.env, signal);
+    } catch (e) {
+      return fail(`could not start on ${host.host}: ${e.message}`);
+    }
+    if (signal.aborted) return false;
+    if (!(res instanceof Map)) {
+      this.offline(host, res.unreachable);
+      return false;
+    }
+    queued.forEach((r, i) => {
+      const x = res.get(specs[i].dir);
+      if (x && "pid" in x) Object.assign(r, { pid: x.pid, state: "running", startedAt: nowIso3() });
+      else Object.assign(r, { state: "failed", error: `could not start on ${host.host}: ${x?.error ?? "no answer"}`, endedAt: nowIso3() });
+      this.runChanged(r);
+    });
+    this.h.save();
+    this.progress();
+    return true;
+  }
+  async pollRemote(host) {
+    const s = this.s;
+    const signal = this.h.signal;
+    const running = s.runs.filter((r) => r.where === "remote" && r.state === "running");
+    if (!running.length) return false;
+    const dirs = running.map((r) => this.remoteDir(host, r));
+    const res = await poll(host, dirs, this.h.env, signal);
+    if (signal.aborted) return false;
+    if (!(res instanceof Map)) {
+      this.offline(host, res.unreachable);
+      return false;
+    }
+    this.online(host);
+    const minutes2 = approvedSetup(s)?.max_run_minutes ?? null;
+    let changed = false;
+    for (const [i, r] of running.entries()) {
+      const st = res.get(dirs[i]) ?? "lost";
+      if (st === "running") continue;
+      const back = await fetch2(host, dirs[i], this.abs(r.dir), this.h.env, signal);
+      if (signal.aborted) break;
+      if (unreachable(back)) {
+        this.offline(host, reasonOf(back));
+        break;
+      }
+      if (st === "lost") Object.assign(r, { state: "lost", error: `its wrapper on ${host.host} ended without an exit record (the server restarted, or it was killed)`, endedAt: nowIso3() });
+      else {
+        const ex = st.ended;
+        r.state = ex.timedOut ? "timed_out" : ex.code === 0 && !ex.error ? "done" : "failed";
+        r.exit = ex.code;
+        r.error = ex.timedOut ? `stopped after ${minutes2 ?? "its"} min` : ex.error ?? null;
+        r.endedAt = ex.endedAt;
+      }
+      if (back.code !== 0) {
+        r.state = r.state === "done" ? "failed" : r.state;
+        r.error = [r.error, `its folder could not be brought back from ${host.host}: ${reasonOf(back)}`].filter(Boolean).join("; ");
+      }
+      r.pid = null;
+      r.outputsDigest = treeDigest(join28(this.abs(r.dir), "outputs"));
+      this.s.compute.sec += Math.max(0, (Date.parse(r.endedAt) - Date.parse(r.startedAt ?? r.endedAt)) / 1e3);
+      this.runChanged(r);
+      changed = true;
+    }
+    if (changed) {
+      this.h.save();
+      this.progress();
+    }
+    return changed;
   }
   /** Waits until a run on this machine ended (its exit record, or its wrapper gone), or the run stops. */
   async watch() {
@@ -32231,8 +33877,16 @@ ${batchLines(this.runsOf(b))}`),
     const plan = s.plans.find((p) => p.idea === idea);
     const n = e.contracts.length;
     const check = e.checks.at(-1);
-    const owed = check && check.version === n && check.verdict === "revise" ? check.issues.map((x) => x.id) : [];
+    const owed = [
+      ...check && check.version === n && check.verdict === "revise" ? check.issues.map((x) => x.id) : [],
+      ...n && e.contractNote ? [USER_REQUEST] : [],
+      ...n && e.evalFailure ? [EVALUATOR_CHECK] : []
+    ];
     const dir = this.abs(e.dir);
+    const previous = e.contracts.at(-1) ?? null;
+    const evalBefore = fileDigests(join28(dir, "eval"));
+    const evalTexts = previous ? textFiles(join28(dir, "eval")) : {};
+    const evalChanged = () => filesChanged(evalBefore, fileDigests(join28(dir, "eval")));
     const out = await this.h.call(pi, "contract", "research_contract", (session2) => contractPrompt({
       ...this.h.parts(pi),
       ...session2,
@@ -32247,9 +33901,18 @@ ${batchLines(this.runsOf(b))}`),
       purpose: "contract",
       cwd: dir,
       title: `Write ${idea}'s contract and evaluator, version ${n + 1}`,
-      check: (d) => [...contractProblems(d.contract), ...this.evalFolderProblems(dir, d.contract), ...answersProblems(d.answers, owed, "issue")]
+      check: (d) => [
+        ...contractProblems(d.contract),
+        ...this.evalFolderProblems(dir, d.contract),
+        ...answersProblems(d.answers, owed, "issue"),
+        ...contractRevisionProblems(previous, n, d, owed, previous ? evalChanged() : [])
+      ]
     });
     if (e.step !== "contract" || e.contracts.length !== n) return;
+    if (previous) {
+      (e.evalChanges ??= [])[n] = evalChanged();
+      (e.evalDiffs ??= [])[n] = filesDiff(evalTexts, textFiles(join28(dir, "eval")), "eval/");
+    }
     e.contracts.push(structuredClone(out.contract));
     (e.answers ??= [])[n] = out.answers;
     e.evalFailure = null;
@@ -32271,6 +33934,7 @@ ${batchLines(this.runsOf(b))}`),
     const blocking = this.h.cfg.quality_gates.blocking_severities;
     const version = e.contracts.length;
     const dir = this.abs(e.dir);
+    const review = contractReview(e, blocking);
     const out = await this.h.call(m, "contract_check", "research_contract_check", (session2) => contractCheckPrompt({
       ...this.h.parts(m),
       ...session2,
@@ -32280,9 +33944,9 @@ ${batchLines(this.runsOf(b))}`),
       dossier: this.dossier(),
       evalFiles: filesUnder(join28(dir, "eval")),
       blocking
-    }), { unit: idea, purpose: "contract_check", cwd: dir, title: `Check ${idea}'s contract, version ${version}`, check: (d) => contractCheckProblems(d, blocking) });
+    }), { unit: idea, purpose: "contract_check", cwd: dir, title: `Check ${idea}'s contract, version ${version}`, check: (d) => contractCheckProblems(d, blocking, review) });
     if (e.step !== "check" || e.contracts.length !== version) return;
-    e.checks.push({ version, by: m.name, sameCli: m.backend === this.pi.backend, verdict: out.verdict, issues: out.issues.map((x) => ({ id: x.key, severity: x.severity, kind: x.kind, issue: x.issue.trim() })) });
+    e.checks.push({ version, by: m.name, sameCli: m.backend === this.pi.backend, verdict: out.verdict, issues: out.issues.map((x) => keptIssue(x, review)) });
     if (out.verdict === "pass") e.step = "eval";
     else this.contractRound(e, "the critic's check asked for a revision");
     this.h.save();
@@ -32300,10 +33964,13 @@ ${batchLines(this.runsOf(b))}`),
     const review = last && last.verdict === "fix" ? last : null;
     const owed = review && !review.answered ? review.findings.map((f) => f.id) : [];
     const dir = this.abs(e.dir);
-    const asked = e.asked ? `
+    const asked = (e.asked ? `
 
 ## You asked for changes to the last batch
-${e.asked}` : "";
+${e.asked}` : "") + (e.fixNote ? `
+
+## What the user said, letting the fixes go on
+${e.fixNote}` : "");
     const out = await this.h.call(m, "code", "research_engineer", (session2) => engineerPrompt({
       ...this.h.parts(m),
       ...session2,
@@ -32322,6 +33989,7 @@ ${e.asked}` : "";
       title: `${kind === "pilot" ? "Write the code and the pilot batch" : "Propose the full batch"} of ${idea}`,
       check: (d) => [
         ...existsSync24(join28(dir, "code")) ? [] : ["write the code into code/ of your folder first: there is no code/ folder"],
+        ...environmentProblems(d.environment, (p) => existsSync24(join28(dir, ...p.trim().split(/[\\/]/)))),
         ...batchProblems(d.batch.runs, c, kind),
         ...answersProblems(d.answers, owed, "finding")
       ]
@@ -32330,7 +33998,11 @@ ${e.asked}` : "";
     if (review && owed.length) review.answered = out.answers;
     e.notes = out.note;
     e.asked = null;
+    e.fixNote = null;
+    e.envFailure = null;
     const b = this.newBatch(e, kind, m.name);
+    const env = out.environment;
+    if (env) b.env = { files: env.files.map((f) => f.trim().replace(/\\/g, "/")).filter(Boolean), check: env.check.trim(), install: env.install.trim(), runs: [] };
     const cwd = join28(e.dir, "code");
     for (const run of out.batch.runs) {
       const id = this.nextRunId();
@@ -32374,7 +34046,7 @@ ${e.asked}` : "";
       runs: this.runsOf(b),
       verdict: kind === "audit" ? e.verdict : null,
       blocking,
-      approved: `${b.decision === "local" ? "run on this machine" : "run elsewhere"}${b.decidedAt ? ` on ${b.decidedAt.slice(0, 16).replace("T", " ")} UTC` : ""}`
+      approved: `${b.decision === "local" ? "run on this machine" : b.decision === "remote" ? `run on ${approvedSetup(s)?.remote?.host ?? "the server"}` : "run elsewhere"}${b.decidedAt ? ` on ${b.decidedAt.slice(0, 16).replace("T", " ")} UTC` : ""}`
     }), {
       unit: idea,
       purpose: "review",
@@ -32394,7 +34066,6 @@ ${e.asked}` : "";
       at: nowIso3(),
       findings: out.findings.map((f) => ({ id: f.key, severity: f.severity, issue: f.issue.trim(), evidence: f.evidence.trim() }))
     });
-    const max = this.h.cfg.research.limits.max_fix_rounds;
     const first = out.findings[0];
     const why = first ? `: ${first.key} ${first.issue.trim()}` : "";
     if (kind === "pilot") {
@@ -32403,8 +34074,8 @@ ${e.asked}` : "";
         e.batch = null;
       } else if (out.verdict === "bad") {
         this.end(e, `the pilot review found it cannot test the plan${why}`, this.pilotVerdict(e));
-      } else if (++e.fixRounds > max) {
-        this.end(e, `the pilot still needed a fix after ${max} round(s)`, { result: "inconclusive", reasons: [`the pilot review asked for a fix ${e.fixRounds} times (at most ${max})`], pilot: true, batch: b.id, at: nowIso3() });
+      } else if (this.fixesOver(e, "pilot")) {
+        this.stopAtFixes(e, "pilot", null);
       } else {
         e.step = "code";
         e.batch = null;
@@ -32416,8 +34087,8 @@ ${e.asked}` : "";
         e.batch = null;
       } else if (out.verdict === "bad") {
         this.end(e, `the audit found the process unsound${why}`, { ...v, result: "inconclusive", reasons: [`the audit by ${m.name} found the process unsound${why}`, ...v.reasons] });
-      } else if (++e.fixRounds > max) {
-        this.end(e, `the full batch still needed a fix after ${max} round(s)`, { ...v, result: "inconclusive", reasons: [`the audit asked for a fix ${e.fixRounds} times (at most ${max})`, ...v.reasons] });
+      } else if (this.fixesOver(e, "audit")) {
+        this.stopAtFixes(e, "audit", v);
       } else {
         e.step = "full";
         e.batch = null;
@@ -32427,10 +34098,12 @@ ${e.asked}` : "";
     this.h.save();
     this.progress();
   }
-  /** /research abort: every run on this machine is stopped. */
+  /** /research abort: every run on this machine (and on the autopilot's server) is stopped. */
   abort() {
+    const host = this.serverOf();
+    if (host) stopRemote(host, this.s.runs.filter((r) => r.where === "remote" && r.state === "running").map((r) => this.remoteDir(host, r)), this.h.env);
     for (const r of this.s.runs) {
-      if (r.state === "running" && r.pid) killRun(r.pid);
+      if (r.state === "running" && r.pid && r.where === "local") killRun(r.pid);
       if (!ENDED.has(r.state)) {
         r.state = r.state === "running" ? "failed" : "skipped";
         r.error = "the research run was aborted";
@@ -32441,9 +34114,15 @@ ${e.asked}` : "";
     }
   }
 };
-function killRuns(s) {
+function killRuns(s, workspace) {
+  const host = approvedSetup(s)?.remote ?? s.autopilot?.remote ?? null;
+  if (host && s.written) {
+    const root2 = join28(workspace, s.written.dir, "experiments");
+    const dirs = s.runs.filter((r) => r.where === "remote" && r.state === "running").map((r) => `${remoteRoot(host, s.id)}/${posix8(relative8(root2, isAbsolute9(r.dir) ? r.dir : join28(workspace, r.dir)))}`);
+    stopRemote(host, dirs, process.env);
+  }
   for (const r of s.runs) {
-    if (r.state === "running" && r.pid) killRun(r.pid);
+    if (r.state === "running" && r.pid && r.where === "local") killRun(r.pid);
     if (!ENDED.has(r.state)) {
       r.state = r.state === "running" ? "failed" : "skipped";
       r.error = "the research run was aborted";
@@ -32455,7 +34134,7 @@ function killRuns(s) {
 
 // packages/engine/src/research/paper/stage.ts
 import { spawnSync as spawnSync2 } from "child_process";
-import { copyFileSync as copyFileSync2, existsSync as existsSync25, mkdirSync as mkdirSync15, readFileSync as readFileSync21, rmSync as rmSync9, statSync as statSync9, writeFileSync as writeFileSync11 } from "fs";
+import { copyFileSync as copyFileSync2, existsSync as existsSync25, mkdirSync as mkdirSync16, readFileSync as readFileSync22, renameSync as renameSync6, rmSync as rmSync9, statSync as statSync9, writeFileSync as writeFileSync11 } from "fs";
 import { basename as basename6, isAbsolute as isAbsolute10, join as join29 } from "path";
 
 // packages/engine/src/research/paper/latex.ts
@@ -32492,7 +34171,7 @@ function resultValues(s, ideas2) {
     out[`${idea}.verdict`] = e.verdict.result;
     const c = e.frozen ? e.contracts[e.frozen.version - 1] : null;
     if (!c) continue;
-    const runs = s.runs.filter((r) => r.batch === e.verdict.batch);
+    const runs = batchRuns(s, e.verdict.batch ?? "");
     out[`${idea}.seeds`] = String(c.seeds);
     out[`${idea}.runs`] = String(runs.length);
     for (const [run, ms] of Object.entries(aggregated(c, runs))) {
@@ -32523,7 +34202,7 @@ function dataCsv(s, idea) {
   const e = s.experiments.find((x) => x.idea === idea);
   const c = e?.frozen ? e.contracts[e.frozen.version - 1] : null;
   if (!e?.verdict?.batch || !c) return null;
-  const runs = s.runs.filter((r) => r.batch === e.verdict.batch);
+  const runs = batchRuns(s, e.verdict.batch ?? "");
   const keys = c.metrics.map((m) => m.key);
   return `${[["run", "name", "seed", ...keys].join(","), ...runs.map((r) => [r.id, r.name, r.seed, ...keys.map((k) => r.metrics?.[k] ?? null)].map(csvCell).join(","))].join("\n")}
 `;
@@ -32648,7 +34327,7 @@ function experimentsSection(p, ideas2) {
     if (i) out.push(`Hypothesis: ${i.hypothesis}`);
     if (e.verdict) out.push(...e.verdict.reasons.map((r) => `- ${r}`));
     if (c) out.push(contractText(c));
-    const runs = s.runs.filter((r) => r.idea === idea && r.kind !== "eval");
+    const runs = s.runs.filter((r) => r.idea === idea && r.kind !== "eval" && r.kind !== "env");
     if (runs.length) out.push(`Runs: ${runs.map((r) => `${r.id} ${r.name}${r.seed !== null ? ` seed ${r.seed}` : ""} (${r.state}, ${r.batch})`).join("; ")}.`);
     out.push(`Its folder: ${posix9(e.dir)} (code/, eval/, runs/); its reviews: ${e.reviews.map((r) => `${r.kind} ${r.batch} ${r.verdict}`).join(", ") || "none"}.`);
   }
@@ -32663,7 +34342,7 @@ function bodyText(b) {
 ${b.abstract}`, ...b.sections.map((x) => `### ${x.title} (${x.kind})
 ${x.latex}`)].join("\n\n");
 }
-var issueLine2 = (x) => `- ${x.id} [${x.severity}] ${x.where}: ${x.issue}${x.evidence ? ` (evidence: ${x.evidence})` : ""}`;
+var issueLine = (x) => `- ${x.id} [${x.severity}] ${x.where}: ${x.issue}${x.evidence ? ` (evidence: ${x.evidence})` : ""}`;
 function paperPrompt(p) {
   const s = p.state;
   const supported = s.claims.filter((c) => !c.withdrawn && (c.check.status === "supported" || c.check.status === "partly"));
@@ -32683,7 +34362,7 @@ ${s.deviations.map((d) => `- ${d.id} (${d.idea}): ${d.text}`).join("\n")}` : "",
 ${bodyText(p.last)}` : "",
     p.review ? `## The review of version ${p.review.version} (${p.review.overall}/10), by ${p.review.by}
 ${p.review.summary}
-${p.review.issues.map(issueLine2).join("\n")}
+${p.review.issues.map(issueLine).join("\n")}
 Answer every issue in \`answers\` (issue: its id): what you changed, or why not.` : "",
     p.compileErrors ? `## Your last draft did not compile
 ${p.compileErrors}` : "",
@@ -32744,6 +34423,24 @@ var PaperStage = class {
     const last = p.reviews.at(-1);
     const text3 = p.status === "done" ? `paper: done${p.best ? ` (v${p.best} kept)` : ""}` : p.status === "reviewing" ? `paper: reviewing v${p.versions.length}` : `paper: writing v${p.versions.length + 1}${last ? ` (v${last.version} scored ${last.overall}/10)` : ""}`;
     this.h.bus.emit({ type: "research.progress", runId: this.s.id, text: text3 });
+  }
+  /**
+   * The paper written before /research continue reopened phase 2: set aside in paper-<n>/ of the dossier (its drafts too,
+   * in the run's folder), so the next one starts afresh beside it. Returns that folder.
+   */
+  setAside() {
+    const s = this.s;
+    const p = s.paper;
+    const dossier = s.written ? join29(this.h.workspace, s.written.dir) : null;
+    const taken = (name2) => existsSync25(join29(this.h.storeDir, name2)) || existsSync25(join29(this.h.storeDir, "dossier", name2)) || !!dossier && existsSync25(join29(dossier, name2));
+    let n = (s.earlierPapers?.length ?? 0) + 1;
+    while (taken(`paper-${n}`)) n++;
+    const folder = `paper-${n}`;
+    this.h.moveDossierFolder("paper", folder);
+    if (existsSync25(join29(this.h.storeDir, "paper"))) renameSync6(join29(this.h.storeDir, "paper"), join29(this.h.storeDir, folder));
+    s.earlierPapers = [...s.earlierPapers ?? [], { folder, at: nowIso3(), ideas: [...p.ideas], best: p.best }];
+    s.paper = null;
+    return folder;
   }
   start(ideas2) {
     const s = this.s;
@@ -32823,9 +34520,9 @@ var PaperStage = class {
     if (p.best) {
       const draft = this.draftDir(p.best);
       for (const rel of filesUnder(draft, (r) => /^(main\.(aux|log|fls|fdb_latexmk|out|bbl|blg|toc|synctex\.gz|pdf))$/.test(r))) {
-        this.h.writeDossierFile(`paper/${rel}`, readFileSync21(join29(draft, ...rel.split("/"))));
+        this.h.writeDossierFile(`paper/${rel}`, readFileSync22(join29(draft, ...rel.split("/"))));
       }
-      if (p.compiled && existsSync25(join29(draft, "main.pdf"))) this.h.writeDossierFile("paper/main.pdf", readFileSync21(join29(draft, "main.pdf")));
+      if (p.compiled && existsSync25(join29(draft, "main.pdf"))) this.h.writeDossierFile("paper/main.pdf", readFileSync22(join29(draft, "main.pdf")));
     }
     const review = reviewDoc(p);
     this.h.writeDossierFile("paper/REVIEW.md", review);
@@ -32872,7 +34569,7 @@ var PaperStage = class {
     const s = this.s;
     const dir = this.draftDir(version);
     rmSync9(dir, { recursive: true, force: true });
-    mkdirSync15(dir, { recursive: true });
+    mkdirSync16(dir, { recursive: true });
     const t = this.templatePath(u);
     if (t && existsSync25(t)) {
       if (statSync9(t).isDirectory()) copyTree(t, dir);
@@ -32884,7 +34581,7 @@ var PaperStage = class {
     for (const idea of s.paper.ideas) {
       const csv = dataCsv(s, idea);
       if (csv) {
-        mkdirSync15(join29(dir, "data"), { recursive: true });
+        mkdirSync16(join29(dir, "data"), { recursive: true });
         writeFileSync11(join29(dir, "data", `${idea}.csv`), csv);
       }
     }
@@ -32903,7 +34600,7 @@ var PaperStage = class {
     });
     const log = (() => {
       try {
-        return readFileSync21(join29(dir, "main.log"), "latin1");
+        return readFileSync22(join29(dir, "main.log"), "latin1");
       } catch {
         return `${res.stdout}
 ${res.stderr}`;
@@ -33055,9 +34752,11 @@ var NONE = "none";
 var ONE_MORE2 = "one_more";
 var UNTIL2 = "until_agreed";
 var LEAVE2 = "leave";
+var DROP = "drop";
+var KEEP = "keep";
 var FILES_ALONE2 = "Look at the attached file(s).";
 var jobKey2 = (job) => job.kind === "advisor" ? "advisor::" : researchJobKey(job);
-var OWN_JOB = /^(advisor|resolve|watch|score):/;
+var OWN_JOB = /^(advisor|resolve|watch|score|server|remote):/;
 function waitingText(kind) {
   switch (kind) {
     case "questions":
@@ -33068,8 +34767,12 @@ function waitingText(kind) {
       return "choice of ideas";
     case "plans":
       return "decision on the plans the critic did not pass";
+    case "drop_plans":
+      return "confirmation of the plans to drop";
     case "contracts":
       return "decision on the contracts the checks did not pass";
+    case "fixes":
+      return "decision on the experiments the critic still sent back at the fix limit";
     case "brief":
       return "approval of the brief";
     case "gate":
@@ -33082,6 +34785,10 @@ function waitingText(kind) {
       return "outputs of a batch run elsewhere";
     case "paper_setup":
       return "approval of the paper setup";
+    case "autopilot":
+      return "answers to the autopilot's form";
+    case "ssh_key":
+      return "answer about the SSH key to the autopilot's server";
   }
 }
 var RESEARCH_FILES = "The user attached these files to their messages to the team. agentduo keeps a copy of each at the path given, outside your folder. The images your CLI can take are also attached to this message as images; read any other file (text, PDF\u2026) at its path. If you cannot read a file, say so.";
@@ -33096,6 +34803,7 @@ var ResearchRun = class _ResearchRun {
     this.o = o;
     this.env = o.env ?? process.env;
     this.members = researchMembers(o.cfg.research, o.cfg.team.levels);
+    applyProfiles(this.members, o.state);
     this.advisor = this.members.find((m) => m.role === "advisor");
     this.runner = o.runner ?? new AgentRunner(o.cfg, o.workspace, join30(o.store.dir, "logs"), o.bus, { permissions: o.permissions, runsDir: o.store.runsDir });
     this.loop = new JobLoop({
@@ -33105,7 +34813,7 @@ var ResearchRun = class _ResearchRun {
       idle: (member) => o.bus.emit({ type: "research.member", member, state: "idle", job: null, unit: null }),
       failed: (job, member, e, n) => this.jobFailed(job, member, e, n)
     });
-    this.approvals = new Approvals({ bus: o.bus, decider: o.decider, wake: () => this.loop.wake() });
+    this.approvals = new Approvals({ bus: o.bus, decider: o.decider, wake: () => this.loop.wake(), auto: (request) => this.autoAnswer(request) });
     const host = this.stageHost();
     this.experiments = new Experiments(host);
     this.paper = new PaperStage(host, o.latexmk ? { latexmk: o.latexmk } : {});
@@ -33119,8 +34827,16 @@ var ResearchRun = class _ResearchRun {
   approvals;
   /** Why nothing more may start in this process: a budget limit reached, or the advisor failing again and again. */
   budgetReached = null;
+  /** Each plan's own stop (by idea), which its plan and critique calls listen to beside Esc: dropping it ends them at once. */
+  planStops = /* @__PURE__ */ new Map();
   /** A job that failed twice in this process, and whether the advisor's turn about it has started. */
   failure = null;
+  /** The key of the job whose failures stopped the run (null: none, or a limit stopped it): what the autopilot starts again. */
+  failedKey = null;
+  /** Requests the autopilot answered in this process (their decisions are marked as its own). */
+  autoIds = /* @__PURE__ */ new Set();
+  /** You stopped the run (Esc), as opposed to its process ending: the autopilot then waits for /resume. */
+  stoppedByUser = false;
   env;
   experiments;
   paper;
@@ -33138,6 +34854,7 @@ var ResearchRun = class _ResearchRun {
       bus: this.o.bus,
       env: this.env,
       pollMs: this.o.pollMs ?? 1e3,
+      remotePollMs: this.o.remotePollMs ?? 6e4,
       get signal() {
         return run.loop.signal;
       },
@@ -33152,8 +34869,16 @@ var ResearchRun = class _ResearchRun {
         this.o.bus.emit({ type: "warning", text: text3 });
       },
       writeDossierFile: (path, content) => this.writeDossierFile(path, content),
+      moveDossierFolder: (from, to) => this.moveDossierFolder(from, to),
       refreshReport: () => this.writeReportFile(),
-      busy: (member) => this.loop.busy.has(member)
+      busy: (member) => this.loop.busy.has(member),
+      halt: (reason) => {
+        this.budgetReached = reason;
+        this.holdAutopilot(reason);
+      },
+      hold: (reason) => this.holdAutopilot(reason),
+      keyRefuted: (problem) => this.keyRefuted(problem),
+      autopilotLine: (text3) => this.autopilotLine(text3)
     };
   }
   /**
@@ -33207,9 +34932,44 @@ var ResearchRun = class _ResearchRun {
     this.save();
     this.loop.wake();
   }
-  /** Esc: the running calls stop; the run returns "stopped" and a later run continues it. */
-  stop() {
+  /** Esc (`byUser`), or its process ending: the running calls stop; the run returns "stopped" and a later run continues it. */
+  stop(byUser = false) {
+    if (byUser) this.stoppedByUser = true;
     this.loop.stop();
+  }
+  /**
+   * /research autopilot on|off. Off: every later stop is asked of you again. On: the autopilot it had drives again (what
+   * waits for you now is asked again, and it answers), or its form is asked first. Returns what happened, in a line.
+   */
+  autopilot(on) {
+    const s = this.state;
+    const ap = s.autopilot;
+    if (s.phase === "DONE" || s.phase === "ABORTED") return `Research run ${s.id} is over: the autopilot has nothing to drive.`;
+    if (!on) {
+      if (!ap?.on) return "The autopilot is off: the run asks you at each step.";
+      ap.on = false;
+      this.closeRequest((w) => w.kind === "ssh_key");
+      s.decisions.push({ kind: "autopilot", at: nowIso3(), text: "turned the autopilot off" });
+      this.save();
+      this.loop.wake();
+      return "Autopilot off: the run asks you again at each step.";
+    }
+    if (s.stage === 1) return "The autopilot starts at the gate to the experiments: choose \u201CAutopilot to the paper\u201D there.";
+    if (ap) {
+      Object.assign(ap, { on: true, held: null, retries: 0 });
+      s.decisions.push({ kind: "autopilot", at: nowIso3(), text: `turned the autopilot on again: ${autopilotText(ap)}` });
+      this.closeRequest((w) => w.kind !== "upload" && w.kind !== "autopilot" && w.kind !== "ssh_key");
+      this.save();
+      this.loop.wake();
+      const waits = awaitsServer(s) && ap.remote ? ` It first asks whether your SSH key logs in to ${ap.remote.host}.` : "";
+      return `Autopilot on again: ${autopilotText(ap)}.${waits} /research autopilot off hands the decisions back to you.`;
+    }
+    if (s.waiting?.kind !== "autopilot") {
+      this.closeRequest(() => true);
+      this.askForm(null);
+    }
+    this.loop.wake();
+    return "The autopilot's form is asked: where the runs go, their hours, the budget and the paper.";
   }
   /** Ends the run for good: its runs on this machine are stopped too. */
   abortRun() {
@@ -33225,6 +34985,13 @@ var ResearchRun = class _ResearchRun {
     const s = this.state;
     if (s.phase === "ABORTED") return "it was aborted";
     if (s.phase !== "DONE") return null;
+    if (this.experiments.fixable()) {
+      if (this.experiments.revisable()) this.experiments.reopenContested();
+      this.experiments.reopenFixes();
+      this.setPhase("EXPERIMENTS");
+      this.save();
+      return null;
+    }
     if (s.stage === 3) return "its paper is written: the run is done";
     const from = s.stage;
     if (from === 1 && this.revisable()) {
@@ -33245,6 +35012,23 @@ var ResearchRun = class _ResearchRun {
     this.setPhase(from === 1 ? "DOSSIER" : "EXPERIMENTS");
     this.save();
     return null;
+  }
+  /**
+   * The configuration in force (`cfg`: Settings, the files) for the members: each takes its model, effort and args from
+   * it from its next call on, while the run keeps who plays which role on which CLI (crew/profiles.ts). Once per
+   * configuration; returns what to tell the user, or null.
+   */
+  followConfig(cfg) {
+    if (researchConfigErrors(cfg.research, cfg.team.levels).length) return null;
+    const s = this.state;
+    const { text: text3, changed } = followConfiguration(this.members, researchMembers(cfg.research, cfg.team.levels), s, "This research run");
+    if (!changed) return null;
+    for (const info of s.members) {
+      const m = this.members.find((x) => x.name === info.name);
+      if (m) info.model = m.model;
+    }
+    this.save();
+    return text3;
   }
   /** A reached budget limit raised by one more allowance (the user decided to go on). */
   raiseBudget() {
@@ -33270,6 +35054,11 @@ var ResearchRun = class _ResearchRun {
   // ------------------------------------------------------------------ the loop
   async run() {
     this.prepareIdentities();
+    const ap = this.state.autopilot;
+    if (ap?.on && ap.held) {
+      Object.assign(ap, { held: null, retries: 0 });
+      this.save();
+    }
     const left = this.state.jobs.filter((job) => job.state === "running");
     for (const job of left) Object.assign(job, { state: "stopped", endedAt: this.state.updatedAt, error: "agentduo stopped while it ran" });
     if (this.state.blocked?.reason === "search") {
@@ -33283,7 +35072,8 @@ var ResearchRun = class _ResearchRun {
       runId: this.id,
       request: this.state.request,
       runDir: this.o.store.dir,
-      members: this.members.map((m) => ({ name: m.name, role: m.role, backend: m.backend }))
+      members: this.members.map((m) => ({ name: m.name, role: m.role, backend: m.backend })),
+      ...autopiloted(this.state) ? { autopilot: true } : {}
     });
     this.o.bus.emit({ type: "research.phase", runId: this.id, phase: this.state.phase });
     for (const job of left) this.o.bus.emit({ type: "research.job", runId: this.id, job: structuredClone(job) });
@@ -33307,10 +35097,13 @@ var ResearchRun = class _ResearchRun {
             continue;
           }
           if (this.budgetReached) {
+            if (await this.autoRetry()) continue;
+            this.holdAutopilot(this.budgetReached);
             this.o.bus.emit({ type: "warning", text: `The research run stopped: ${this.budgetReached}. /resume goes on${this.state.budget && reachedLimits(this.state.budget, this.used()).length ? " (and raises the limit)" : ""}.` });
             return this.finish("waiting");
           }
           if (this.experiments.heldByCompute()) {
+            this.holdAutopilot(this.experiments.computeStop());
             this.o.bus.emit({ type: "warning", text: `The research run stopped: ${this.experiments.computeStop()}. /resume goes on (and raises the limit).` });
             return this.finish("waiting");
           }
@@ -33334,11 +35127,21 @@ var ResearchRun = class _ResearchRun {
   }
   finish(outcome2) {
     if (outcome2 === "aborted") this.setPhase("ABORTED");
+    if (outcome2 === "stopped" && this.stoppedByUser) this.holdAutopilot("you stopped it (Esc)");
+    this.stoppedByUser = false;
     const used = this.state.usage.byCli ?? {};
     const stretch = stretchOf(used, this.state.usageMark);
     this.state.usageMark = structuredClone(used);
     this.save();
-    this.o.bus.emit({ type: "research.finished", runId: this.id, phase: this.state.phase, outcome: outcome2, summary: this.state.summary, dossier: this.state.written?.dir ?? null });
+    this.o.bus.emit({
+      type: "research.finished",
+      runId: this.id,
+      phase: this.state.phase,
+      outcome: outcome2,
+      summary: this.state.summary,
+      dossier: this.state.written?.dir ?? null,
+      ...this.state.autopilot?.on ? { autopilot: true } : {}
+    });
     if (this.o.cfg.display?.usage_summary && hasUsage(stretch.usage)) this.o.bus.emit({ type: "usage.summary", of: "research", id: this.id, ...stretch });
     this.loop.reset();
     return outcome2;
@@ -33425,6 +35228,7 @@ var ResearchRun = class _ResearchRun {
   advanceLater() {
     const s = this.state;
     const advisorBusy = this.loop.busy.has(this.advisor.name);
+    if (awaitsServer(s)) return false;
     if (s.stage === 2) {
       if (this.experiments.advance(advisorBusy)) return true;
       if (this.loop.running.size) return false;
@@ -33471,17 +35275,22 @@ var ResearchRun = class _ResearchRun {
   /** Asks the gate after phase `from`, unless you already went on through it; with nothing to go on with, the run is done. */
   gateOrDone(from) {
     const s = this.state;
-    const last = s.gates.filter((g) => g.from === from).at(-1);
+    const last = s.gates.slice(from === 2 ? s.reopenedAfter ?? 0 : 0).filter((g) => g.from === from).at(-1);
     if (last?.go) return false;
     if (this.gateable(from)) {
-      const choices = this.gateChoices(from).slice(0, 5);
-      this.ask("gate", {
+      const choices = this.gateChoices(from).slice(0, from === 1 ? 4 : 5);
+      const decision = {
         id: "decision",
         header: "Next phase",
         multiSelect: true,
         question: from === 1 ? "Go on to the experiments? Choose the frozen plans to test: each gets a contract and an evaluator fixed before any result, code, and batches of runs you approve one by one, on this machine or elsewhere. Or stop here: the dossier stays as it is, and /research continue asks again." : "Go on to the paper? Choose the results it reports (a refuted result is a result too): the PI writes it in LaTeX from the ledgers, and a critic on the other CLI reviews each version. Or stop here: the experiments stay as they are, and /research continue asks again.",
-        options: [...choices, { id: STOP, label: "Stop here", description: from === 1 ? "The run ends with the dossier" : "The run ends with the experiments" }]
-      }, String(from + 1));
+        options: [
+          ...choices,
+          ...from === 1 ? [autopilotOption()] : [],
+          { id: STOP, label: "Stop here", description: from === 1 ? "The run ends with the dossier" : "The run ends with the experiments" }
+        ]
+      };
+      this.ask("gate", decision, String(from + 1));
       return true;
     }
     this.setPhase("DONE");
@@ -33491,11 +35300,14 @@ var ResearchRun = class _ResearchRun {
   gateDecided(from, ids, words2) {
     const s = this.state;
     const allowed = new Set(this.gateChoices(from).map((c) => c.id));
-    const ideas2 = ids.filter((id) => id !== STOP && allowed.has(id));
+    const autopilot = from === 1 && ids.includes(AUTOPILOT) && !ids.includes(STOP);
+    const chosen = ids.filter((id) => id !== STOP && allowed.has(id));
+    const ideas2 = autopilot && !chosen.length ? [...allowed] : chosen;
     const go = ideas2.length > 0 && !ids.includes(STOP);
     s.gates.push({ from, at: nowIso3(), go, ideas: go ? ideas2 : [] });
     const next = from === 1 ? "the experiments" : "the paper";
-    s.decisions.push({ kind: "gate", at: nowIso3(), text: go ? `went on to ${next} with ${ideas2.join(", ")}${words2 ? `: ${words2}` : ""}` : `stopped before ${next}${words2 ? `: ${words2}` : ""}` });
+    const aside = go && from === 2 && s.paper ? ` (the earlier paper moved to ${this.paper.setAside()}/)` : "";
+    s.decisions.push({ kind: "gate", at: nowIso3(), text: go ? `went on to ${next} with ${ideas2.join(", ")}${autopilot ? ", the autopilot driving" : ""}${aside}${words2 ? `: ${words2}` : ""}` : `stopped before ${next}${words2 ? `: ${words2}` : ""}` });
     if (!go) {
       this.setPhase("DONE");
       return;
@@ -33504,6 +35316,7 @@ var ResearchRun = class _ResearchRun {
     if (from === 1) {
       this.experiments.start(ideas2);
       this.setPhase("EXPERIMENTS");
+      if (autopilot) this.askForm(null);
     } else {
       this.paper.start(ideas2);
       this.setPhase("PAPER");
@@ -33531,22 +35344,22 @@ var ResearchRun = class _ResearchRun {
     const title = (id) => s.ideas.find((i) => i.id === id)?.title ?? "";
     const open = (p) => (p.critiques.at(-1)?.issues ?? []).filter((x) => blocking.includes(x.severity));
     const state = (p) => `version ${p.versions.length}, ${open(p).length} blocking issue(s) open: ${open(p).map((x) => `${x.id} ${x.issue}`).join("; ")}`;
-    const one = plans.length === 1 ? plans[0] : null;
+    const one2 = plans.length === 1 ? plans[0] : null;
     const names = plans.map((p) => p.idea);
-    const named = names.length === 1 ? names[0] : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
+    const named2 = names.length === 1 ? names[0] : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
     const after = s.written ? "the gate to the experiments" : "the dossier";
     const rounds = {
       id: "rounds",
       header: "Plans",
       multiSelect: false,
-      question: (one ? `The critic did not pass the plan of ${one.idea} (${title(one.idea)}) at ${state(one)}.`.slice(0, 700) : `The critic did not pass the plans of ${named}.`) + ` Revise ${one ? "it" : "them"} before ${after}? Each new version answers the last critique and the critic checks it again; only a frozen plan can go on to the experiments.`,
+      question: (one2 ? `The critic did not pass the plan of ${one2.idea} (${title(one2.idea)}) at ${state(one2)}.`.slice(0, 700) : `The critic did not pass the plans of ${named2}.`) + ` Revise ${one2 ? "it" : "them"} before ${after}? Each new version answers the last critique and the critic checks it again; only a frozen plan can go on to the experiments.`,
       options: [
         { id: ONE_MORE2, label: "One more version", description: "The PI writes one more version; still blocked, you are asked again" },
         { id: UNTIL2, label: "Until agreed", description: "Versions go on until the critic passes one, or stop once two in a row leave no fewer blocking issues" },
         { id: LEAVE2, label: "Leave contested", description: s.written ? "The run goes on with the frozen plans, if any" : "The dossier records them as contested" }
       ]
     };
-    const which = one ? null : {
+    const which = one2 ? null : {
       id: "which",
       header: "Which plans",
       multiSelect: true,
@@ -33578,6 +35391,56 @@ var ResearchRun = class _ResearchRun {
     ].filter(Boolean).join("; ");
     s.decisions.push({ kind: "plans", at: nowIso3(), text: `${text3}${words2 ? `: ${words2}` : ""}` });
   }
+  /** The stop of a plan's calls (`planStops`); one you dropped stays stopped. */
+  planStop(idea) {
+    let stop = this.planStops.get(idea);
+    if (!stop) this.planStops.set(idea, stop = new AbortController());
+    return stop;
+  }
+  /**
+   * The advisor took drop_plans on your words: you are asked to confirm, by idea, before anything stops (the advisor
+   * never decides it). A question about contested plans waiting now is closed: it is asked again of the ones left.
+   */
+  askDrop(ideas2) {
+    const s = this.state;
+    const title = (id) => s.ideas.find((i) => i.id === id)?.title ?? "";
+    const line = (id) => {
+      const p = s.plans.find((x) => x.idea === id);
+      return `${id} (${title(id)}): ${p.status}, ${p.versions.length} version(s)`.slice(0, 300);
+    };
+    const kept = s.plans.filter((p) => !ideas2.includes(p.idea) && p.status !== "dropped").map((p) => `${p.idea} (${p.status})`);
+    this.closeRequest((w) => w.kind === "plans");
+    this.ask("drop_plans", {
+      id: "drop",
+      header: "Drop plans",
+      multiSelect: false,
+      question: `Stop planning ${ideas2.length === 1 ? "this idea" : `these ${ideas2.length} ideas`}? ${ideas2.map(line).join("; ")}. Their work running now stops at once; they are planned no further, stay in the dossier as dropped, and go on to no experiment.` + (kept.length ? ` Kept: ${kept.join(", ")}.` : " No plan is left."),
+      options: [
+        { id: DROP, label: "Drop them", description: "Stop their planning now" },
+        { id: KEEP, label: "Keep planning", description: "Nothing changes; your words, if any, go to the advisor" }
+      ]
+    }, ideas2.join(","));
+  }
+  /** Your answer: the plans asked about that are still open are dropped, and their calls running now end. */
+  dropDecided(a, subject) {
+    const s = this.state;
+    const words2 = a.otherText?.trim() || null;
+    const asked = (subject ?? "").split(",").filter(Boolean);
+    if (!a.optionIds.includes(DROP)) {
+      s.decisions.push({ kind: "drop_plans", at: nowIso3(), text: `kept planning ${asked.join(", ")}${words2 ? `: ${words2}` : ""}` });
+      if (words2) this.userWords(`(about dropping plans) ${words2}`);
+      return;
+    }
+    const dropped = asked.map((id) => s.plans.find((p) => p.idea === id && (p.status === "drafting" || p.status === "contested"))).filter((p) => !!p);
+    for (const p of dropped) {
+      p.status = "dropped";
+      p.dropped = { version: p.versions.length, at: nowIso3() };
+      p.note = null;
+      this.planStop(p.idea).abort();
+    }
+    s.decisions.push({ kind: "drop_plans", at: nowIso3(), text: `dropped the plans of ${dropped.map((p) => p.idea).join(", ") || "none (none was open still)"}${words2 ? `: ${words2}` : ""}` });
+    if (words2) this.userWords(`(dropping plans) ${words2}`);
+  }
   /**
    * The contested plans of a signed run were revised or left (/research continue): the dossier in your folder gets the
    * files that changed (a file you changed since the run wrote it is left as you made it, and only the run's copy is
@@ -33594,7 +35457,7 @@ var ResearchRun = class _ResearchRun {
       if (was?.digest === digest3(text3)) continue;
       changed = true;
       const abs = join30(this.o.workspace, w.dir, ...path.split("/"));
-      if (was && existsSync26(abs) && digest3(readFileSync22(abs, "utf8")) !== was.digest) {
+      if (was && existsSync26(abs) && digest3(readFileSync23(abs, "utf8")) !== was.digest) {
         yours.push(path);
         this.o.store.writeDossier({ [path]: text3 });
       } else this.writeDossierFile(path, text3);
@@ -33734,7 +35597,7 @@ var ResearchRun = class _ResearchRun {
     }
     if (kind === "ideas") {
       const { rows } = this.ranked();
-      const shown2 = rows.slice(0, this.o.cfg.research.limits.shortlist);
+      const shown3 = rows.slice(0, this.o.cfg.research.limits.shortlist);
       const flag = (r) => [r.idea.novelty?.verdict === "incremental" ? "incremental" : "", r.contested ? "contested" : ""].filter(Boolean);
       return {
         id: "decision",
@@ -33742,7 +35605,7 @@ var ResearchRun = class _ResearchRun {
         multiSelect: true,
         question: "Which ideas should the team plan? Choose any (by the critics' ranking), or none; your own words are an idea of yours, checked and planned too.",
         options: [
-          ...shown2.map((r) => ({ id: r.idea.id, label: `${r.idea.id} \xB7 ${r.idea.title}`.slice(0, 200), description: `${r.idea.pitch}${flag(r).length ? ` (${flag(r).join(", ")})` : ""}`.slice(0, 1e3) })),
+          ...shown3.map((r) => ({ id: r.idea.id, label: `${r.idea.id} \xB7 ${r.idea.title}`.slice(0, 200), description: `${r.idea.pitch}${flag(r).length ? ` (${flag(r).join(", ")})` : ""}`.slice(0, 1e3) })),
           { id: NONE, label: "None of these", description: "Nothing is planned: the dossier holds the survey, the gaps and the ideas" }
         ]
       };
@@ -33792,9 +35655,14 @@ var ResearchRun = class _ResearchRun {
     const approve = a.optionIds.includes(APPROVE4);
     const words2 = a.otherText?.trim() || null;
     s.waiting = null;
+    const mark = s.decisions.length;
     if (kind === "gate") this.gateDecided(subject === "3" ? 2 : 1, a.optionIds, words2);
+    else if (kind === "autopilot") this.formAnswered(response.answers);
+    else if (kind === "ssh_key") this.keyAnswered(a);
     else if (kind === "plans") this.plansDecided(response.answers, subject);
+    else if (kind === "drop_plans") this.dropDecided(a, subject);
     else if (kind === "contracts") this.experiments.contractsDecided(response.answers, subject);
+    else if (kind === "fixes") this.experiments.fixesDecided(response.answers, subject);
     else if (kind === "run_setup" || kind === "batch" || kind === "upload") this.experiments.decide(kind, subject, a);
     else if (kind === "paper_setup") this.paper.decide(kind, a);
     else if (kind === "dossier") {
@@ -33825,7 +35693,168 @@ var ResearchRun = class _ResearchRun {
         this.userWords(`(about brief v${b.version}) ${words2 ?? "Please change the brief."}`);
       }
     }
+    if (this.autoIds.delete(request.id)) this.autopilotDecided(kind, mark);
     this.save();
+  }
+  // ------------------------------------------------------------------ the autopilot (research/autopilot.ts)
+  /** The autopilot's answer to a request the run waits on, if it has one (it is then never shown to you). */
+  autoAnswer(request) {
+    const w = this.state.waiting;
+    if (!w || w.requestId !== request.id) return null;
+    const answers = autopilotAnswers(this.state, w, request);
+    if (answers) this.autoIds.add(request.id);
+    return answers;
+  }
+  /** The decisions the autopilot's answer took are marked as its own, and said in a line. */
+  autopilotDecided(kind, mark) {
+    const taken = this.state.decisions.slice(mark);
+    for (const d of taken) d.by = "autopilot";
+    this.autopilotLine(taken.length ? taken.map((d) => d.text).join("; ") : `answered the ${waitingText(kind)}`);
+  }
+  /** A line of the autopilot's in the chat (what it decided, why it waits or stopped). */
+  autopilotLine(text3) {
+    const ap = this.state.autopilot;
+    this.o.bus.emit({ type: "research.autopilot", runId: this.id, text: text3, on: !!ap?.on, held: ap?.held ?? null });
+  }
+  /** The autopilot's form, asked (again, with what was wrong with the last answer). */
+  askForm(problem) {
+    this.ask("autopilot", formQuestions(problem));
+  }
+  /** The form answered: the autopilot drives from here, with the budget and the hours it gives; a wrong answer asks again. */
+  formAnswered(answers) {
+    const s = this.state;
+    const ap = parseForm(answers, nowIso3());
+    if ("problem" in ap) {
+      this.askForm(ap.problem);
+      return;
+    }
+    s.budget ??= { limits: configLimits(this.o.cfg), warned: [] };
+    const used = this.used();
+    const allowance = configLimits(this.o.cfg);
+    s.budget.limits.tokens = ap.budget.tokens === null ? null : Math.ceil(used.tokens + ap.budget.tokens);
+    s.budget.limits.cost = ap.budget.cost === null ? null : Math.ceil((used.cost + ap.budget.cost) * 100) / 100;
+    for (const key of ["calls", "minutes"]) s.budget.limits[key] = allowance[key] === null ? null : Math.ceil(used[key] + allowance[key]);
+    s.budget.warned = [];
+    s.compute.limitHours = Math.ceil((s.compute.sec / 3600 + ap.hours) * 100) / 100;
+    s.autopilot = ap;
+    s.decisions.push({ kind: "autopilot", at: nowIso3(), text: `turned the autopilot on: ${autopilotText(ap)}` });
+    if (ap.remote) {
+      this.autopilotLine(`on: ${autopilotText(ap)}. One question first: whether your SSH key logs in to ${ap.remote.host}; until agentduo has logged in there, the autopilot decides nothing.`);
+      this.askKey();
+      return;
+    }
+    this.autopilotLine(`on: ${autopilotText(ap)}. You are asked nothing more until the paper is written; /research autopilot off hands the decisions back to you.`);
+  }
+  /** The SSH key question (yours, never the autopilot's), with what was wrong last (the check's finding, or your answer). */
+  askKey(problem = null) {
+    const ap = this.state.autopilot;
+    if (!ap?.remote) return;
+    this.ask("ssh_key", keyQuestion(ap.remote.host, problem ?? ap.serverProblem, ap.guided));
+  }
+  /** The SSH key question is owed: the autopilot waits for its server, the key is not said ready, and nothing else waits. */
+  keyOwed() {
+    const s = this.state;
+    return awaitsServer(s) && !s.autopilot.held && !s.autopilot.keyReady && !s.waiting;
+  }
+  /**
+   * Your answer about the SSH key: checked now (yes, done), the guide, this machine instead, or the autopilot off. Your
+   * words name another server (host:folder; setup), checked in its place.
+   */
+  keyAnswered(a) {
+    const s = this.state;
+    const ap = s.autopilot;
+    if (!ap?.remote) return;
+    const id = a.optionIds[0] ?? null;
+    const at = nowIso3();
+    if (id === KEY_OFF) {
+      ap.on = false;
+      s.decisions.push({ kind: "autopilot", at, text: `turned the autopilot off (before agentduo logged in to ${ap.remote.host})` });
+      this.autopilotLine("off: the run asks you at each step again, where each batch runs too. /research autopilot on turns it back on.");
+      return;
+    }
+    if (id === KEY_LOCAL) {
+      const host = ap.remote.host;
+      Object.assign(ap, { place: "local", remote: null, keyReady: false, serverProblem: null });
+      s.decisions.push({ kind: "autopilot", at, text: `runs every batch on this machine instead of ${host}` });
+      this.autopilotLine(`on: ${autopilotText(ap)}. You are asked nothing more until the paper is written; /research autopilot off hands the decisions back to you.`);
+      return;
+    }
+    const words2 = a.otherText?.trim();
+    if (words2) {
+      const r = parseRemote(words2);
+      if (typeof r === "string") {
+        this.askKey(`Your words could not be used as a server: ${r}`);
+        return;
+      }
+      Object.assign(ap, { remote: r, checked: null, serverProblem: null });
+      s.decisions.push({ kind: "autopilot", at, text: `runs every batch ${placeText(ap)} instead` });
+    }
+    if (id === KEY_GUIDE) {
+      ap.guided = true;
+      this.guide(sshGuide(ap.remote.host, guideSystem(process.platform), null));
+      this.askKey();
+      return;
+    }
+    Object.assign(ap, { keyReady: true, serverProblem: null });
+    s.decisions.push({ kind: "autopilot", at, text: `said the SSH key to ${ap.remote.host} is set up` });
+    this.autopilotLine(`checking ${ap.remote.host}: agentduo logs in with your SSH key and looks for what it needs there.`);
+  }
+  /** The check of the server failed: the guide, with what it got, and the SSH key question again. Nothing runs there meanwhile. */
+  keyRefuted(problem) {
+    const s = this.state;
+    const ap = s.autopilot;
+    if (!ap?.remote) return;
+    Object.assign(ap, { keyReady: false, serverProblem: problem, guided: true });
+    this.autopilotLine(`could not use ${ap.remote.host}: ${problem}. It waits for you; the guide below says how to set the key up.`);
+    this.guide(sshGuide(ap.remote.host, guideSystem(process.platform), problem));
+    if (!s.waiting) this.askKey();
+    this.save();
+  }
+  /** The autopilot hands the run back to you (a limit reached, a job that kept failing, Esc): it waits for /resume. */
+  holdAutopilot(reason) {
+    const ap = this.state.autopilot;
+    if (!ap?.on || ap.held) return;
+    ap.held = reason;
+    this.autopilotLine(`stopped: ${reason}. It never raises a limit; /resume goes on, and it drives again.`);
+    this.save();
+  }
+  /**
+   * A job failed twice while the autopilot drives: started again after 5, 15, then 45 minutes (Esc ends the wait); true
+   * when it was. A limit reached is never retried, and neither is a job once its retries are spent.
+   */
+  async autoRetry() {
+    const ap = this.state.autopilot;
+    const key = this.failedKey;
+    if (!this.canRetry() || !ap || !key) return false;
+    const minutes2 = RETRY_MINUTES[ap.retries];
+    ap.retries += 1;
+    this.autopilotLine(`${this.budgetReached}: it starts it again in ${minutes2} min (${ap.retries} of ${RETRY_MINUTES.length}).`);
+    this.save();
+    await this.pause(minutes2 * 6e4);
+    if (this.loop.stopping) return true;
+    this.budgetReached = null;
+    this.failure = null;
+    this.failedKey = null;
+    this.loop.forgetFailures((k) => k === key);
+    return true;
+  }
+  canRetry() {
+    const ap = this.state.autopilot;
+    return !!ap?.on && !ap.held && !!this.failedKey && ap.retries < RETRY_MINUTES.length;
+  }
+  /** Waits `ms`, or until the run stops. */
+  pause(ms) {
+    if (this.o.sleep) return this.o.sleep(ms);
+    const signal = this.loop.signal;
+    return new Promise((resolve14) => {
+      const t = setTimeout(done2, ms);
+      function done2() {
+        clearTimeout(t);
+        signal.removeEventListener("abort", done2);
+        resolve14();
+      }
+      signal.addEventListener("abort", done2);
+    });
   }
   /** A new research question: the survey starts again; a verified source stays verified, so the source ledger is kept. */
   restartSurvey() {
@@ -33864,6 +35893,7 @@ var ResearchRun = class _ResearchRun {
     if (s.waiting?.requestId === request.id) s.waiting = null;
     if (response.kind !== "answered") {
       ledgerClose(s.clarifications, request.id, "cancelled", nowIso3(), request.callId);
+      if (this.autoIds.delete(request.id)) this.autopilotLine("left the advisor's questions unanswered: while it drives, the advisor decides what it cannot know");
       this.save();
       return;
     }
@@ -33909,7 +35939,7 @@ var ResearchRun = class _ResearchRun {
     return reached.length ? reached.map((k) => describeLimit(k, used[k], s.budget.limits[k])).join("; ") : null;
   }
   callBudget() {
-    return { stop: (call) => this.budgetStop({ tokens: call.tokens, cost: call.costUsd, calls: call.calls }), costCap: () => null };
+    return { stop: (call2) => this.budgetStop({ tokens: call2.tokens, cost: call2.costUsd, calls: call2.calls }), costCap: () => null };
   }
   /** The advisor's next turn, if it has one now. */
   advisorOccasion() {
@@ -33921,7 +35951,7 @@ var ResearchRun = class _ResearchRun {
       const handed = this.experiments.untold();
       if (handed) return { kind: "handover", batches: handed };
       if (s.answered.includes(2) && !s.told.includes("phase 2")) return { kind: "experiments_done" };
-      return !s.runSetups.length && !s.waiting ? { kind: "run_setup" } : null;
+      return !s.runSetups.length && !s.waiting && !awaitsServer(s) ? { kind: "run_setup" } : null;
     }
     if (s.stage === 3) {
       if (s.answered.includes(3) && !s.told.includes("phase 3")) return { kind: "paper_done" };
@@ -33938,13 +35968,14 @@ var ResearchRun = class _ResearchRun {
     this.reopen();
     if (this.budgetReached) {
       const f = this.failure;
-      if (f && !f.told && !this.loop.busy.has(this.advisor.name)) {
+      if (f && !f.told && !this.loop.busy.has(this.advisor.name) && !this.canRetry()) {
         f.told = true;
         const occasion = { kind: "failure", failure: f.failure };
         this.loop.start({ kind: "advisor", occasion }, () => this.advisorTurn(occasion));
       }
       return;
     }
+    if (this.keyOwed()) this.askKey();
     if (!this.loop.busy.has(this.advisor.name)) {
       const occasion = this.advisorOccasion();
       if (occasion) this.loop.start({ kind: "advisor", occasion }, () => this.advisorTurn(occasion));
@@ -34004,6 +36035,8 @@ var ResearchRun = class _ResearchRun {
       case "run_review":
       case "watch":
       case "score":
+      case "server":
+      case "remote":
         return this.experiments.execute(job);
       case "paper":
       case "paper_review":
@@ -34026,10 +36059,12 @@ var ResearchRun = class _ResearchRun {
   }
   /** A job failed (`n`: its failures in this process): told; the second time, the run stops starting work and says why. */
   jobFailed(job, member, e, n) {
-    const text3 = e.message.split("\n")[0];
+    const [first = "", next] = e.message.split("\n");
+    const text3 = first.endsWith(":") && next ? `${first} ${next.replace(/^- /, "")}` : first;
     this.o.bus.emit({ type: "warning", text: `${member ?? "agentduo"} (${job.kind}) failed: ${e.message}` });
     if (n < 2) return;
     this.budgetReached = job.kind === "advisor" ? `the advisor failed twice (${text3})` : `${member ?? "agentduo"} could not do its ${job.kind} job (${text3})`;
+    this.failedKey = jobKey2(job);
     if (job.kind !== "advisor" && !this.failure) {
       this.failure = { told: false, failure: { job: job.kind, unit: "unit" in job ? String(job.unit) : null, member, error: text3, spentSec: this.failedSeconds(job) } };
     }
@@ -34038,7 +36073,7 @@ var ResearchRun = class _ResearchRun {
   files() {
     return this.state.messages.flatMap((m) => m.attachments ?? []);
   }
-  crewHost() {
+  crewHost(signal = this.loop.signal) {
     return {
       runner: this.runner,
       cfg: this.o.cfg,
@@ -34047,7 +36082,7 @@ var ResearchRun = class _ResearchRun {
       filesText: (list2, continued) => list2.length ? `## ${continued ? "New files the user attached" : "Files the user attached"}
 ${RESEARCH_FILES}
 ${attachmentLines(list2, (a) => attachmentFile(this.o.store.runsDir, a))}` : "",
-      signal: this.loop.signal,
+      signal,
       budget: this.callBudget(),
       save: () => this.save(),
       budgetReached: (reason) => {
@@ -34091,8 +36126,9 @@ ${attachmentLines(list2, (a) => attachmentFile(this.o.store.runsDir, a))}` : "",
       });
       emit();
     };
+    const stop = o.unit && (kind === "plan" || kind === "critique") ? this.planStop(o.unit) : null;
     try {
-      const { data } = await callMember(this.crewHost(), {
+      const { data } = await callMember(this.crewHost(stop ? AbortSignal.any([this.loop.signal, stop.signal]) : this.loop.signal), {
         member: { name: m.name, backend: m.backend, profile: researchProfile(m) },
         kind,
         schemaName,
@@ -34140,7 +36176,7 @@ ${attachmentLines(list2, (a) => attachmentFile(this.o.store.runsDir, a))}` : "",
       this.save();
       return data;
     } catch (e) {
-      if (e instanceof Interrupted2) end("stopped", { error: this.budgetReached ? jobError(this.budgetReached) : "stopped" });
+      if (e instanceof Interrupted2) end("stopped", { error: this.budgetReached ? jobError(this.budgetReached) : stop?.signal.aborted && !this.loop.signal.aborted ? "dropped at your request" : "stopped" });
       else end("failed", { error: jobError(e.message) });
       this.save();
       throw e;
@@ -34173,13 +36209,15 @@ ${attachmentLines(list2, (a) => attachmentFile(this.o.store.runsDir, a))}` : "",
     const ranked = occasion.kind === "ideas" ? this.ranked() : null;
     const extra = occasion.kind === "search" ? searchSection(s, this.members.filter((m) => m.role === "scout")) : ranked ? rankedSection(ranked.rows, ranked.contested) : occasion.kind === "summary" ? [dossierSection(s, this.status()), frozenPlansSection(s), this.dossierChanges()].filter(Boolean).join("\n\n") : occasion.kind === "report" ? [processRecord(s, nowIso3()), dossierSection(s, this.status()), s.summary ? `## Your summary of the dossier
 ${s.summary}` : ""].filter(Boolean).join("\n\n") : occasion.kind === "handover" ? this.experiments.handoverSection(occasion.batches) : occasion.kind === "experiments_done" ? [this.experimentsSection(), verdictsSection(s)].join("\n\n") : s.stage === 2 ? this.experimentsSection() : s.stage === 3 ? this.paperSection() : "";
+    const ap = s.autopilot;
+    const extraAll = ap?.on && !ap.held && s.stage >= 2 ? [extra, autopilotSection(ap)].filter(Boolean).join("\n\n") : extra;
     const turn = () => this.call(a, "advisor", "research_advisor", (session2) => advisorPrompt({
       ...this.parts(a),
       ...session2,
       occasion,
       seenMessages: session2.identity ? 0 : seen,
       status: this.status(),
-      extra
+      extra: extraAll
     }), {
       unit: null,
       title: ADVISOR_TITLE[occasion.kind] ?? "The advisor's turn",
@@ -34232,7 +36270,10 @@ ${s.summary}` : ""].filter(Boolean).join("\n\n") : occasion.kind === "handover" 
         break;
       case "run_setup":
         this.closeRequest((w) => w.kind === "batch" || w.kind === "upload");
-        this.experiments.newSetup(act.run_setup);
+        this.experiments.newSetup(s.autopilot?.on ? autopilotSetup(act.run_setup, s.autopilot) : act.run_setup);
+        break;
+      case "drop_plans":
+        this.askDrop(act.drop_plans.ideas.map((x) => x.trim()));
         break;
       case "send_back":
         this.closeRequest((w) => w.kind === "batch" && (w.subject ?? "").split(",").includes(act.send_back.batch.trim()));
@@ -34282,9 +36323,9 @@ ${paperFacts(s)}` : paperAnswer(s));
       setup ? `Run setup v${setup.version}: ${setup.version === s.approvedRunSetup ? "approved" : setup.declined ? "the user asked for changes" : "waits for the user's approval"}.` : "No run setup yet.",
       thisMachine(),
       ...s.batches.filter((b) => b.decision === null).map((b) => `Waiting for the user's decision: ${b.id}, ${b.kind === "eval" ? `the check of ${b.idea}'s evaluator (only the evaluator runs, on the PI's sample and wrong outputs)` : `${b.idea}'s ${b.kind} batch`}:
-${batchLines(s.runs.filter((r) => r.batch === b.id))}`),
+${envLines(b)}${batchLines(batchRuns(s, b.id))}`),
       ...s.batches.filter((b) => b.decision === "elsewhere").map((b) => {
-        const runs = s.runs.filter((r) => r.batch === b.id && r.state === "waiting");
+        const runs = batchRuns(s, b.id).filter((r) => r.state === "waiting");
         const at = (rel) => join30(this.o.workspace, rel).replace(/\\/g, "/");
         const dir = s.experiments.find((e) => e.idea === b.idea)?.dir;
         return runs.length ? `Waiting for the outputs of ${b.id}, ${b.idea}'s ${b.kind} batch, run ${awayText(approvedSetup(s))}: the user copies the experiment's folder${dir ? ` ${at(dir)}` : ""} there, runs each command in its code/ folder as it is, puts each run's outputs back into its folder on this machine (what it printed into log.txt beside it), and answers Done; agentduo then scores them:
@@ -34303,6 +36344,10 @@ ${runs.map((r) => `- ${r.id} ${r.name}: \`${r.command}\` \u2192 ${at(r.dir)}/out
     ].filter(Boolean).join("\n");
   }
   /** Posts the advisor's words to the chat. */
+  /** agentduo's own guide in the chat (shown where the advisor speaks, as Markdown); not the advisor's words, so in none of its prompts. */
+  guide(text3) {
+    this.o.bus.emit({ type: "research.message", runId: this.id, from: "advisor", text: text3, seq: nextSeq2(this.state) });
+  }
   say(text3) {
     const s = this.state;
     const seq = nextSeq2(s);
@@ -34630,17 +36675,25 @@ ${runs.map((r) => `- ${r.id} ${r.name}: \`${r.command}\` \u2192 ${at(r.dir)}/out
     const gap = s.gaps.find((g) => g.id === idea.gap) ?? null;
     const last = plan.critiques.at(-1);
     const issues = last && last.version === plan.versions.length ? last.issues.map((x) => x.id) : [];
+    const previous = plan.versions.at(-1) ?? null;
     const out = await this.call(pi, "plan", "research_plan", (session2) => planPrompt2({ ...this.parts(pi), ...session2, brief: brief3, idea, plan, gap }), {
       unit,
-      check: (d) => planProblems2(d, issues, s)
+      check: (d) => planProblems2(d, issues, s, { previous, note: !!plan.note })
     });
     if (plan.status !== "drafting" || plan.versions.length !== plan.critiques.length) return;
     const { map: sourceMap } = addSources(s.sources, out.sources, pi.name);
-    const { map: claimMap } = addClaims(s.claims, out.claims.map(({ replaces: _r, ...c }) => c), { by: pi.name, in: `plan:${unit}`, sourceMap, sources: s.sources });
+    const { map: claimMap, reused } = addClaims(s.claims, out.claims.map(({ replaces: _r, ...c }) => c), {
+      by: pi.name,
+      in: `plan:${unit}`,
+      sourceMap,
+      sources: s.sources,
+      reuse: true
+    });
+    plan.repeated = reused.length ? reused : null;
     const all = { ...sourceMap, ...claimMap };
-    const body = structuredClone(out.plan);
-    body.supports = rewriteMarkers(body.supports, all);
-    body.refutes = rewriteMarkers(body.refutes, all);
+    const body = revisedPlan(previous, out.plan);
+    if (out.plan.supports !== null) body.supports = rewriteMarkers(body.supports, all);
+    if (out.plan.refutes !== null) body.refutes = rewriteMarkers(body.refutes, all);
     plan.versions.push(body);
     (plan.answers ??= [])[plan.versions.length - 1] = out.answers;
     if (plan.note) plan.note = null;
@@ -34657,15 +36710,16 @@ ${runs.map((r) => `- ${r.id} ${r.name}: \`${r.command}\` \u2192 ${at(r.dir)}/out
     const idea = s.ideas.find((x) => x.id === unit);
     const blocking = this.o.cfg.quality_gates.blocking_severities;
     const version = plan.versions.length;
+    const previous = plan.critiques.at(-1);
+    const review = reviewContext(plan.versions, plan.critiques, PLAN_PARTS, blocking);
     const out = await this.call(m, "critique", "research_critique", (session2) => critiquePrompt({ ...this.parts(m), ...session2, brief: brief3, idea, plan, blocking }), {
       unit,
       purpose: "critique",
-      check: (d) => critiqueProblems(d, blocking, s)
+      check: (d) => critiqueProblems(d, blocking, s, review)
     });
     if (plan.critiques.length >= version || plan.status !== "drafting") return;
     addSources(s.sources, out.sources, m.name);
-    const issues = out.issues.map((x) => ({ id: x.key, severity: x.severity, kind: x.kind, issue: x.issue.trim() }));
-    const previous = plan.critiques.at(-1);
+    const issues = out.issues.map((x) => keptIssue(x, review));
     plan.critiques.push({ version, by: m.name, sameCli: m.backend === pi.backend, verdict: out.verdict, issues });
     const blockers = (list2) => list2.filter((x) => blocking.includes(x.severity)).map((x) => x.id).sort().join(",");
     const limit = plan.allowed ?? this.o.cfg.research.limits.max_plan_rounds;
@@ -34694,7 +36748,7 @@ ${asked.join("\n")}` : "";
     const written = [];
     for (const [path, text3] of Object.entries(files)) {
       const abs = join30(this.o.workspace, rel, ...path.split("/"));
-      mkdirSync16(dirname9(abs), { recursive: true });
+      mkdirSync17(dirname9(abs), { recursive: true });
       writeFileSync12(abs, text3);
       written.push({ path, digest: digest3(text3) });
     }
@@ -34717,6 +36771,13 @@ ${asked.join("\n")}` : "";
   writeReportFile() {
     this.writeDossierFile("REPORT.md", renderReport(this.state));
   }
+  /** A folder of the dossier renamed, in the run's copy and in your folder, its files' digests with it (undo checks them). */
+  moveDossierFolder(from, to) {
+    const s = this.state;
+    const roots = [join30(this.o.store.dir, "dossier"), ...s.written ? [join30(this.o.workspace, s.written.dir)] : []];
+    for (const root2 of roots) if (existsSync26(join30(root2, from))) renameSync7(join30(root2, from), join30(root2, to));
+    if (s.written) s.written.files = s.written.files.map((f) => f.path.startsWith(`${from}/`) ? { ...f, path: `${to}${f.path.slice(from.length)}` } : f);
+  }
   /**
    * A file of the dossier: into the run's copy and, unless /research undo removed it, the dossier's folder in the
    * workspace, with its digest (undo checks it).
@@ -34726,7 +36787,7 @@ ${asked.join("\n")}` : "";
     this.o.store.writeDossier({ [path]: content });
     if (!s.written || !existsSync26(join30(this.o.workspace, s.written.dir))) return;
     const abs = join30(this.o.workspace, s.written.dir, ...path.split("/"));
-    mkdirSync16(dirname9(abs), { recursive: true });
+    mkdirSync17(dirname9(abs), { recursive: true });
     writeFileSync12(abs, content);
     const text3 = typeof content === "string" ? content : Buffer.from(content).toString("utf8");
     s.written.files = [...s.written.files.filter((f) => f.path !== path), { path, digest: digest3(text3) }];
@@ -34738,22 +36799,22 @@ function undoResearch(runsDir, id, workspace) {
   const w = state.written;
   if (!w) throw new Error(`research run ${state.id} wrote nothing into the workspace`);
   const at = (path) => join30(workspace, w.dir, ...path.split("/"));
-  const changed = w.files.filter((f) => existsSync26(at(f.path)) && digest3(readFileSync22(at(f.path), "utf8")) !== f.digest).map((f) => f.path);
+  const changed = w.files.filter((f) => existsSync26(at(f.path)) && digest3(readFileSync23(at(f.path), "utf8")) !== f.digest).map((f) => f.path);
   if (changed.length) throw new Error(`not undone: ${changed.join(", ")} changed since the run wrote ${changed.length === 1 ? "it" : "them"}`);
   for (const f of w.files) rmSync10(at(f.path), { force: true });
   const dirs = [...new Set(w.files.map((f) => dirname9(at(f.path))))].sort((a, b) => b.length - a.length);
   for (const dir of [...dirs, join30(workspace, w.dir)]) {
-    if (existsSync26(dir) && !readdirSync11(dir).length) rmdirSync(dir);
+    if (existsSync26(dir) && !readdirSync12(dir).length) rmdirSync(dir);
   }
   state.written = null;
   store.save(state);
   const kept = existsSync26(join30(workspace, w.dir, "experiments")) ? `; ${join30(w.dir, "experiments")} stays (the experiments' code and runs)` : "";
   return `removed ${w.dir} (${w.files.length} files)${kept}`;
 }
-function abortResearch(runsDir, id) {
+function abortResearch(runsDir, id, workspace) {
   const store = ResearchStore.open(runsDir, id);
   const state = store.load();
-  killRuns(state);
+  killRuns(state, workspace);
   state.phase = "ABORTED";
   state.phases.push({ phase: "ABORTED", at: nowIso3() });
   store.save(state);
@@ -34782,7 +36843,8 @@ function researchStatusText(s) {
     s.paper ? `Paper: ${s.paper.status}; ${s.paper.versions.length} version(s)${s.paper.reviews.length ? `, scored ${s.paper.reviews.map((r) => `v${r.version} ${r.overall}/10`).join(", ")}` : ""}${s.paper.best ? `; v${s.paper.best} kept` : ""}.` : "",
     s.phase === "DONE" && s.stage < 3 && s.gates.at(-1)?.go === false ? "It stopped at a gate: /research continue asks again." : "",
     s.phase === "DONE" && s.stage === 1 && s.plans.some((p) => p.status === "contested") ? "Plans the critic did not pass are contested: /research continue asks whether the PI should revise them." : "",
-    s.phase === "DONE" && s.stage === 2 && s.experiments.some(contractContested) ? "Contracts the checks did not pass ended their experiments without a verdict: /research continue asks whether the PI should revise them." : ""
+    s.phase === "DONE" && s.stage === 2 && s.experiments.some(contractContested) ? "Contracts the checks did not pass ended their experiments without a verdict: /research continue asks whether the PI should revise them." : "",
+    s.phase === "DONE" && s.stage >= 2 && s.experiments.some((e) => stoppedAtFixes(e)) ? "Experiments the critic still sent back at the fix limit ended without a verdict: /research continue asks whether their engineers go on fixing them." : ""
   ].filter(Boolean).join("\n");
 }
 
@@ -34949,7 +37011,14 @@ var Chat = class {
     const team = hint ? null : conversationTeam(this.o.runsDir, this.conversation.id);
     if (team) this.o.ui.info(`Team run ${team.id} (${firstLine(team.request, 60)}) is ${team.waiting ? "waiting for you" : "stopped"} in ${team.phase}. Type /resume to continue it.`);
     const research = hint || team ? null : conversationResearch(this.o.runsDir, this.conversation.id);
-    if (research) this.o.ui.info(`Research run ${research.id} (${firstLine(research.request, 60)}) is ${research.waiting ? "waiting for you" : "stopped"} in ${research.phase}. Type /resume to continue it.`);
+    const ap = research?.autopilot;
+    if (research && ap?.on && !ap.held && !this.active) {
+      this.o.ui.info(`Research run ${research.id} (${firstLine(research.request, 60)}) goes on by itself: its autopilot drives. Esc stops it; /research autopilot off hands the decisions back to you.`);
+      this.resumeResearch(research.id, "", true);
+    } else if (research) {
+      const held = ap?.on && ap.held ? ` Its autopilot stopped: ${ap.held}.` : "";
+      this.o.ui.info(`Research run ${research.id} (${firstLine(research.request, 60)}) is ${research.waiting ? "waiting for you" : "stopped"} in ${research.phase}.${held} Type /resume to continue it.`);
+    }
   }
   /**
    * Reads a line of input and acts on it. Returns once the work it starts has started, never waiting for an answer or a
@@ -35267,7 +37336,8 @@ var Chat = class {
     if (!a) return;
     if (a.kind === "team" || a.kind === "research") {
       this.escaped = true;
-      a.run.stop();
+      if (a.kind === "research") a.run.stop(true);
+      else a.run.stop();
       return;
     }
     if (a.kind !== "pipeline") {
@@ -35732,6 +37802,7 @@ var Chat = class {
     }
   }
   runTeam(run, release, request) {
+    this.crewFollows(run);
     const exec2 = { kind: "team", run, done: Promise.resolve(), release };
     const conversation2 = this.conversation;
     this.active = exec2;
@@ -35780,13 +37851,15 @@ var Chat = class {
           ui.info("No research run to abort.");
           return;
         }
-        abortResearch(this.o.runsDir, id);
+        abortResearch(this.o.runsDir, id, this.o.workspace);
         this.pausedResearch = null;
         ui.info(`Research run ${id} is aborted; nothing of it went into your folder.`);
         return;
       }
       case "continue":
         return this.continueResearch(input.runId);
+      case "autopilot":
+        return this.researchAutopilot(input.on);
       case "undo": {
         if (this.active) return this.busy();
         const id = input.runId ?? ResearchStore.list(this.o.runsDir).filter((s) => s.written).at(-1)?.id;
@@ -35942,7 +38015,52 @@ var Chat = class {
     if (this.paused || conversationRun(this.o.runsDir, this.o.workspace, this.conversation.id)) return null;
     return conversationResearch(this.o.runsDir, this.conversation.id)?.id ?? null;
   }
-  resumeResearch(id, note) {
+  /**
+   * /research autopilot on|off: the running research run's autopilot, or this conversation's paused one's (which then goes
+   * on, driven, when it is turned on).
+   */
+  researchAutopilot(on) {
+    if (this.active?.kind === "research") {
+      this.o.ui.info(this.active.run.autopilot(on));
+      return;
+    }
+    if (this.active) return this.busy();
+    if (this.elsewhere()) return;
+    const id = this.pausedResearch ?? conversationResearch(this.o.runsDir, this.conversation.id)?.id ?? null;
+    if (!id) {
+      this.o.ui.info("No research run of this conversation is going on: the autopilot is chosen at the gate to the experiments.");
+      return;
+    }
+    const release = this.takeWorkspace();
+    if (!release) return;
+    try {
+      const run = ResearchRun.resume({
+        runsDir: this.o.runsDir,
+        id,
+        workspace: this.o.workspace,
+        bus: this.o.bus,
+        decider: this.o.clarifier,
+        permissions: this.o.permissions,
+        env: this.env,
+        ...this.o.researchFetch ? { fetch: this.o.researchFetch } : {}
+      });
+      this.o.ui.info(run.autopilot(on));
+      const st = run.state;
+      const problem = on && st.stage >= 2 && st.phase !== "DONE" && st.phase !== "ABORTED" ? missingCli(this.cfg, [...new Set(run.members.map((m) => m.backend))], this.env) : void 0;
+      if (problem === void 0 || problem) {
+        release();
+        if (problem) this.o.ui.info(problem.message, "error");
+        return;
+      }
+      this.pausedResearch = null;
+      this.runResearch(run, release, st.request);
+    } catch (e) {
+      if (!this.runsWith(release)) release();
+      throw e;
+    }
+  }
+  /** /resume of a research run (`auto`: its autopilot's, when its conversation opens: no limit is raised). */
+  resumeResearch(id, note, auto = false) {
     if (this.elsewhere()) return;
     const release = this.takeWorkspace();
     if (!release) return;
@@ -35963,11 +38081,11 @@ var Chat = class {
         this.o.ui.info(problem.message, "error");
         return;
       }
-      const raised = run.raiseBudget();
+      const raised = auto ? [] : run.raiseBudget();
       if (raised.length) this.o.ui.info(`Budget: ${raised.join("; ")}.`);
       if (note) run.message(note);
       this.pausedResearch = null;
-      this.o.ui.info(`Research run ${id} goes on. Your messages go to the advisor.`);
+      if (!auto) this.o.ui.info(`Research run ${id} goes on. Your messages go to the advisor.`);
       this.runResearch(run, release, run.state.request);
     } catch (e) {
       if (!this.runsWith(release)) release();
@@ -35975,6 +38093,7 @@ var Chat = class {
     }
   }
   runResearch(run, release, question) {
+    this.crewFollows(run);
     const exec2 = { kind: "research", run, done: Promise.resolve(), release };
     const conversation2 = this.conversation;
     this.active = exec2;
@@ -36158,8 +38277,8 @@ var Chat = class {
   nothingToResume() {
     const other2 = latestResumable(this.o.runsDir, this.o.workspace)?.loadState();
     const team = other2 ? null : resumableTeam(this.o.runsDir);
-    const named = other2 ? `${other2.taskId} is ${other2.phase === "HUMAN_REVIEW" ? "waiting" : "stopped"}` : team ? `team run ${team.id} is ${team.waiting ? "waiting" : "stopped"}` : null;
-    return `Nothing to resume in this conversation. /resume <run id> continues another run${named ? ` (/status lists the latest; ${named})` : ""}.`;
+    const named2 = other2 ? `${other2.taskId} is ${other2.phase === "HUMAN_REVIEW" ? "waiting" : "stopped"}` : team ? `team run ${team.id} is ${team.waiting ? "waiting" : "stopped"}` : null;
+    return `Nothing to resume in this conversation. /resume <run id> continues another run${named2 ? ` (/status lists the latest; ${named2})` : ""}.`;
   }
   resumeHeld(arg, o, release) {
     let files;
@@ -36253,6 +38372,24 @@ var Chat = class {
     const when2 = running ? now2 ? " Applies from the next agent call of the current run." : " Applies to the next run; the current run keeps its own." : this.active?.kind === "discussion" && !now2 ? " Applies to the next discussion." : this.active ? " Applies from the next question." : "";
     this.o.ui.info(`${text3()}${when2}${saved.text}`);
     this.o.changed?.(change, saved.wrote);
+  }
+  /**
+   * A team or research run going on (or about to) takes its members' models, efforts and args from this chat's
+   * configuration (`followConfig`, crew/profiles.ts), and says so.
+   */
+  crewFollows(run) {
+    const text3 = run.followConfig(this.cfg);
+    if (text3) this.o.ui.info(text3);
+  }
+  /**
+   * The team and the research members the config files give now (`files`), saved elsewhere (Settings, another window):
+   * new runs take them, and a team or research run going on takes each member's model, effort and args from its next
+   * call (its makeup stays). They are edited in the files only, so this chat has no value of its own to keep.
+   */
+  followCrew(files) {
+    this.cfg.team = structuredClone(files.team);
+    this.cfg.research.members = structuredClone(files.research.members);
+    if (this.active?.kind === "team" || this.active?.kind === "research") this.crewFollows(this.active.run);
   }
   /**
    * A change made elsewhere (another conversation of the workspace, or the desktop's Settings, which said so and saved
@@ -36965,7 +39102,7 @@ var RuntimeSession = class {
         const files = filesConfiguration(this.configurationOptions(null));
         const k = SETTING_KEYS.find((x) => x.key === key);
         if (!k) throw new SessionError("bad_request", `'${key}' is not a setting agentduo can change`);
-        if (!isDeepStrictEqual3(valueAt(this.sessionConfig(), k.path), valueAt(files, k.path))) this.follow(null, settings.value(key, valueAt(files, k.path)));
+        if (!isDeepStrictEqual4(valueAt(this.sessionConfig(), k.path), valueAt(files, k.path))) this.follow(null, settings.value(key, valueAt(files, k.path)));
         return this.configured();
       }
       return this.rewrite(() => clearConfiguration(this.configurationOptions(null), scope, key));
@@ -37004,6 +39141,7 @@ var RuntimeSession = class {
     const after = filesConfiguration(this.configurationOptions(null));
     this.seen = after;
     for (const change of fileChanges(before, after, session2)) this.follow(null, change);
+    if (crewChanged(before, after)) for (const tab of this.tabs.values()) tab.chat.followCrew(after);
   }
   /** The configuration as it is now; the tabs (also those with no chat yet) show its settings, mode and pipeline. */
   configured() {
