@@ -51,6 +51,7 @@ export const ADVISOR_TITLE: Record<string, string> = {
   paper_setup: "Ask how to write the paper",
   handover: "Tell you what the runbook holds",
   experiments_done: "Tell you what the experiments found",
+  development: "Tell you how development went",
   paper_done: "Tell you the paper is done",
 };
 
@@ -117,6 +118,23 @@ export function jobResult(kind: string, data: unknown): string {
     case "code": {
       const d = data as { files: string[]; batch: { runs: unknown[] } };
       return `${plural(d.files.length, "file")} of code; a batch of ${plural(d.batch.runs.length, "run")}`;
+    }
+    case "assets": {
+      const d = data as { assets: unknown[]; batch: { runs: unknown[] } };
+      return `${plural(d.assets.length, "asset")}; a batch of ${plural(d.batch.runs.length, "run")} to fetch and check them`;
+    }
+    case "dev": {
+      const d = data as { version: string; protocol: string | null };
+      return d.protocol !== null ? "a revision of the protocol" : `a proposal of ${d.version.trim()}`;
+    }
+    case "evidence": {
+      const d = data as { entries: Array<{ status: string }> };
+      const n = (st: string) => d.entries.filter((x) => x.status === st).length;
+      return [`${n("answered")} answered`, n("missing") ? `${n("missing")} missing a measurement` : "", n("open") ? `${n("open")} open` : ""].filter(Boolean).join(", ");
+    }
+    case "evidence_check": {
+      const d = data as { verdict: string; issues: unknown[] };
+      return `${d.verdict === "agree" ? "agrees" : "asks for a revision"}: ${plural(d.issues.length, "issue")}`;
     }
     case "run_review": {
       const d = data as { verdict: string; findings: unknown[] };

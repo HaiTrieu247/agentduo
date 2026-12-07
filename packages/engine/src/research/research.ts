@@ -44,7 +44,7 @@ import { batchRuns, stoppedAtFixes } from "./experiments/contract.js";
 import { awayText, batchLines, envLines, experimentsAnswer, experimentsFacts, verdictsSection } from "./experiments/render.js";
 import { paperAnswer, paperFacts } from "./paper/review.js";
 import { approvedSetup, contractContested, Experiments, handoverKey, killRuns, latestSetup, stepLine, thisMachine, type StageHost } from "./experiments/stage.js";
-import { PaperStage } from "./paper/stage.js";
+import { latestPaperSetup, PaperStage } from "./paper/stage.js";
 import { outOfRounds } from "./rounds.js";
 import { addSources, resolveSources } from "./sources.js";
 import { approvedBrief, latestBrief, nextSeq, nowIso, ResearchStore } from "./state.js";
@@ -81,6 +81,8 @@ export interface ResearchRunOptions {
   remotePollMs?: number;
   /** Whether latexmk is on this machine (tests say). */
   latexmk?: (env: NodeJS.ProcessEnv) => boolean;
+  /** New experiments start as an older run's did (contract, pilot, full batch): the tests of that flow. Absent: the develop flow. */
+  flow?: "contract";
 }
 
 type Job = { kind: "advisor"; occasion: AdvisorOccasion } | ResearchJob;
@@ -114,6 +116,7 @@ export function waitingText(kind: ResearchWaiting["kind"]): string {
     case "drop_plans": return "confirmation of the plans to drop";
     case "contracts": return "decision on the contracts the checks did not pass";
     case "fixes": return "decision on the experiments the critic still sent back at the fix limit";
+    case "develop": return "decision on how development goes on";
     case "brief": return "approval of the brief";
     case "gate": return "decision to go on to the next phase";
     case "run_setup": return "approval of the run setup";
@@ -189,7 +192,7 @@ export class ResearchRun {
         return run.state;
       },
       cfg: this.o.cfg, members: this.members, workspace: this.o.workspace, storeDir: this.o.store.dir, bus: this.o.bus, env: this.env, pollMs: this.o.pollMs ?? 1000,
-      remotePollMs: this.o.remotePollMs ?? 60_000,
+      remotePollMs: this.o.remotePollMs ?? 60_000, flow: this.o.flow ?? "develop",
       get signal() {
         return run.loop.signal;
       },
@@ -345,7 +348,15 @@ export class ResearchRun {
       this.save();
       return null;
     }
-    if (s.stage === 3) return "its paper is written: the run is done";
+    // Its paper written: the gate to the paper is asked again, for a new paper (the one written is set aside when it
+    // starts, and you approve its setup again or ask the advisor to change it: anonymous authors, a venue's template…).
+    if (s.stage === 3) {
+      if (!this.gateable(2)) return "none of its experiments has a verdict, or its dossier is no longer in your folder";
+      this.paper.reopen();
+      this.setPhase("EXPERIMENTS");
+      this.save();
+      return null;
+    }
     const from = s.stage;
     // Plans the critic did not pass: you are asked again whether to revise them, then the gate (when a plan is frozen).
     if (from === 1 && this.revisable()) {
@@ -466,6 +477,11 @@ export class ResearchRun {
           if (this.experiments.heldByCompute()) {
             this.holdAutopilot(this.experiments.computeStop()!);
             this.o.bus.emit({ type: "warning", text: `The research run stopped: ${this.experiments.computeStop()}. /resume goes on (and raises the limit).` });
+            return this.finish("waiting");
+          }
+          const confirm = this.experiments.heldByConfirm();
+          if (confirm) {
+            this.o.bus.emit({ type: "warning", text: `The research run stopped: ${confirm}. /resume looks again.` });
             return this.finish("waiting");
           }
           if (this.state.blocked?.told) {
@@ -613,7 +629,9 @@ export class ResearchRun {
       }
       return s.answered.includes(2) && s.told.includes("phase 2") && !s.waiting ? this.gateOrDone(2) : false;
     }
-    if (this.paper.advance(advisorBusy)) return true;
+    // Your words not yet read by the advisor (at the gate, or on the setup) may change the paper setup: it is asked after them.
+    const unread = s.messages.length > s.advisorSeen && s.messages.at(-1)!.from === "user";
+    if (this.paper.advance(advisorBusy || unread)) return true;
     if (!this.loop.running.size && this.paper.finish()) {
       this.save();
       return true;
@@ -639,9 +657,11 @@ export class ResearchRun {
         id: p.idea, label: `${p.idea} · ${title(p.idea)}`.slice(0, 200), description: `Its plan was frozen at version ${p.frozen!.version}: test it`.slice(0, 1000),
       }));
     }
+    // Which of the brief's comparisons each experiment answers: leaving it out leaves them open in the paper.
+    const answers = (idea: string) => (s.evidence?.at(-1)?.entries ?? []).filter((x) => x.status === "answered" && x.experiments.includes(idea)).map((x) => x.comparison);
     return s.experiments.filter((e) => e.verdict).map((e) => ({
       id: e.idea, label: `${e.idea} · ${e.verdict!.result}${e.verdict!.pilot ? " (on the pilot)" : ""}`.slice(0, 200),
-      description: `${title(e.idea)}${e.verdict!.reasons[0] ? ` — ${e.verdict!.reasons[0]}` : ""}`.slice(0, 1000),
+      description: `${title(e.idea)}${answers(e.idea).length ? ` (answers ${answers(e.idea).join(", ")})` : ""}${e.verdict!.reasons[0] ? ` — ${e.verdict!.reasons[0]}` : ""}`.slice(0, 1000),
     }));
   }
 
@@ -658,16 +678,22 @@ export class ResearchRun {
     if (this.gateable(from)) {
       // At the gate to the experiments you also choose who answers what comes after it: you, or the autopilot.
       const choices = this.gateChoices(from).slice(0, from === 1 ? 4 : 5);
+      // A paper already written (/research continue): the new one is written beside it, and its setup is asked again.
+      const again = from === 2 && !!s.paper;
       const decision: ClarificationQuestion = {
         id: "decision", header: "Next phase", multiSelect: true,
         question: from === 1
           ? "Go on to the experiments? Choose the frozen plans to test: each gets a contract and an evaluator fixed before any result, code, and batches of " +
             "runs you approve one by one, on this machine or elsewhere. Or stop here: the dossier stays as it is, and /research continue asks again."
-          : "Go on to the paper? Choose the results it reports (a refuted result is a result too): the PI writes it in LaTeX from the ledgers, and a critic on " +
-            "the other CLI reviews each version. Or stop here: the experiments stay as they are, and /research continue asks again.",
+          : again
+            ? "Write the paper again? Choose the results it reports: the paper written so far moves to a folder of its own in the dossier (paper-1/, " +
+              "paper-2/…), and you approve the paper setup again before the PI writes, or ask the advisor to change it (anonymous authors, a venue's " +
+              "template, a page limit, the language). Or stop here: the paper stays as it is, and /research continue asks again."
+            : "Go on to the paper? Choose the results it reports (a refuted result is a result too): the PI writes it in LaTeX from the ledgers, and a critic on " +
+              "the other CLI reviews each version. Or stop here: the experiments stay as they are, and /research continue asks again.",
         options: [
           ...choices, ...(from === 1 ? [autopilotOption()] : []),
-          { id: STOP, label: "Stop here", description: from === 1 ? "The run ends with the dossier" : "The run ends with the experiments" },
+          { id: STOP, label: "Stop here", description: from === 1 ? "The run ends with the dossier" : again ? "The paper written so far stays as it is" : "The run ends with the experiments" },
         ],
       };
       this.ask("gate", decision, String(from + 1));
@@ -688,7 +714,8 @@ export class ResearchRun {
     const go = ideas.length > 0 && !ids.includes(STOP);
     s.gates.push({ from, at: nowIso(), go, ideas: go ? ideas : [] });
     const next = from === 1 ? "the experiments" : "the paper";
-    // A paper written before phase 2 was reopened: set aside, beside the one this gate starts.
+    // A paper written before (phase 2 reopened, or the paper itself): set aside, beside the one this gate starts, whose
+    // setup you approve again (or ask the advisor to change).
     const aside = go && from === 2 && s.paper ? ` (the earlier paper moved to ${this.paper.setAside()}/)` : "";
     s.decisions.push({ kind: "gate", at: nowIso(), text: go ? `went on to ${next} with ${ideas.join(", ")}${autopilot ? ", the autopilot driving" : ""}${aside}${words ? `: ${words}` : ""}` : `stopped before ${next}${words ? `: ${words}` : ""}` });
     if (!go) {
@@ -1052,6 +1079,7 @@ export class ResearchRun {
     else if (kind === "drop_plans") this.dropDecided(a, subject);
     else if (kind === "contracts") this.experiments.contractsDecided(response.answers, subject);
     else if (kind === "fixes") this.experiments.fixesDecided(response.answers, subject);
+    else if (kind === "develop") this.experiments.developDecided(subject, a);
     else if (kind === "run_setup" || kind === "batch" || kind === "upload") this.experiments.decide(kind, subject, a);
     else if (kind === "paper_setup") this.paper.decide(kind, a);
     else if (kind === "dossier") {
@@ -1368,6 +1396,8 @@ export class ResearchRun {
       // The milestones: batches handed over (their runbook), the phase's end. What follows each waits for it.
       const handed = this.experiments.untold();
       if (handed) return { kind: "handover", batches: handed };
+      const developed = this.experiments.untoldDevelopment();
+      if (developed) return { kind: "development", idea: developed };
       if (s.answered.includes(2) && !s.told.includes("phase 2")) return { kind: "experiments_done" };
       // While the autopilot waits for its server, the run setup waits too (it would put every batch there).
       return !s.runSetups.length && !s.waiting && !awaitsServer(s) ? { kind: "run_setup" } : null;
@@ -1443,7 +1473,8 @@ export class ResearchRun {
         this.state.sourcesRetried = true;
         this.save();
       });
-      case "contract": case "contract_check": case "code": case "run_review": case "watch": case "score": case "server": case "remote": return this.experiments.execute(job);
+      case "contract": case "contract_check": case "code": case "assets": case "dev": case "run_review": case "evidence": case "evidence_check": case "watch": case "score": case "server":
+      case "remote": return this.experiments.execute(job);
       case "paper": case "paper_review": return this.paper.execute(job);
     }
   }
@@ -1598,6 +1629,7 @@ export class ResearchRun {
       : occasion.kind === "summary" ? [dossierSection(s, this.status()), frozenPlansSection(s), this.dossierChanges()].filter(Boolean).join("\n\n")
         : occasion.kind === "report" ? [processRecord(s, nowIso()), dossierSection(s, this.status()), s.summary ? `## Your summary of the dossier\n${s.summary}` : ""].filter(Boolean).join("\n\n")
           : occasion.kind === "handover" ? this.experiments.handoverSection(occasion.batches)
+            : occasion.kind === "development" ? [this.experimentsSection(), this.experiments.developmentSection(occasion.idea)].join("\n\n")
             : occasion.kind === "experiments_done" ? [this.experimentsSection(), verdictsSection(s)].join("\n\n")
               : s.stage === 2 ? this.experimentsSection() : s.stage === 3 ? this.paperSection() : "";
     const ap = s.autopilot;
@@ -1675,9 +1707,12 @@ export class ResearchRun {
    * A milestone told: the advisor's words (agentduo's own when its turn failed), then agentduo's facts and links below
    * them, in one message; then what waited for it goes on (the outputs asked for, the gate, the run done).
    */
-  private tell(occasion: Extract<AdvisorOccasion, { kind: "handover" | "experiments_done" | "paper_done" }>, words: string | null): void {
+  private tell(occasion: Extract<AdvisorOccasion, { kind: "handover" | "experiments_done" | "paper_done" | "development" }>, words: string | null): void {
     const s = this.state;
-    if (occasion.kind === "handover") {
+    if (occasion.kind === "development") {
+      this.say([words ?? this.experiments.developmentWords(occasion.idea), this.experiments.developmentFacts(occasion.idea)].join("\n\n"));
+      s.told.push(this.experiments.developmentKeyOf(occasion.idea));
+    } else if (occasion.kind === "handover") {
       const facts = this.experiments.handoverFacts();
       this.say([words ?? `RUNBOOK.md lists every run of ${occasion.batches.split(",").join(", ")}, what each is for, and how to run them all with run_all.sh.`, facts].join("\n\n"));
       s.told.push(handoverKey(occasion.batches));
@@ -1716,14 +1751,22 @@ export class ResearchRun {
     ].filter(Boolean).join("\n");
   }
 
-  /** What the advisor is told of the paper: the results it reports, and where it stands. */
+  /** What the advisor is told of the paper: the results it reports, where it stands, its setup, and the papers set aside. */
   private paperSection(): string {
     const s = this.state;
     const p = s.paper;
+    const u = latestPaperSetup(s);
+    const setupState = !u ? "" : u.version === s.approvedPaperSetup ? "approved" : u.declined ? "the user asked for changes" : "waiting for the user's approval";
     return [
       "## The paper",
       `On: ${(p?.ideas ?? []).map((id) => `${id} (${s.experiments.find((e) => e.idea === id)?.verdict?.result ?? "no verdict"})`).join(", ")}.`,
       p ? `Versions: ${p.versions.length}; reviews: ${p.reviews.map((r) => `v${r.version} ${r.overall}/10`).join(", ") || "none"}; ${p.status}.` : "",
+      u ? `Paper setup v${u.version} (${setupState}): ${u.template ?? "LaTeX's article"}${u.documentclass ? `, document class ${u.documentclass}` : ""}, in ${u.language}, ` +
+        `${u.pages ? `at most ${u.pages} pages` : "no page limit"}, ${u.anonymous ? "anonymous authors" : "no author written"}, ${u.compile ? "compiled here" : "not compiled"}.` : "",
+      s.earlierPapers?.length
+        ? `Papers written before, set aside in the dossier: ${s.earlierPapers.map((x) => `${x.folder}/ (on ${x.ideas.join(", ")})`).join(", ")}. The paper now is a new one: ` +
+          "a change the user asks of its setup (anonymous authors, a venue's template, a page limit, the language) is a new paper setup (action paper_setup)."
+        : "",
     ].filter(Boolean).join("\n");
   }
 

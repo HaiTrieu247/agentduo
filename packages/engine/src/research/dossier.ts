@@ -127,7 +127,10 @@ function briefFile(s: ResearchState): string {
     `# Brief v${b.version}: ${b.title}`, "", `**Question:** ${b.question}`, "",
     "**Scope:**", bullets(b.scope), "", "**Out of scope:**", bullets(b.out_of_scope), "",
     "**Seeds:**", bullets(b.seeds), b.seeds_only ? "\nOnly the seeds were surveyed; nothing was searched.\n" : "",
-    `**Evidence:** ${b.evidence}`, "", "**Criteria for choosing ideas:**", bullets(b.criteria.map((c) => `${c.id}: ${c.criterion}`)), "",
+    `**Evidence:** ${b.evidence}`, "",
+    ...(b.contribution ? [`**What it should contribute:** ${b.contribution}`, ""] : []),
+    ...(b.comparisons?.length ? ["**The comparisons the experiments must make:**", bullets(b.comparisons.map((c) => `${c.id}: ${c.question} (evidence: ${c.evidence})`)), ""] : []),
+    "**Criteria for choosing ideas:**", bullets(b.criteria.map((c) => `${c.id}: ${c.criterion}`)), "",
     `**Cutoff:** ${b.cutoff ?? "none"}`, b.notes ? `\n${b.notes}` : "", "",
   ].join("\n");
 }

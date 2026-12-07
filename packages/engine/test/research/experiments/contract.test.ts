@@ -18,6 +18,46 @@ const at = "2026-11-25T00:00:00.000Z";
 describe("contractProblems", () => {
   it("takes the builder's contract", () => {
     expect(contractProblems(contract())).toEqual([]);
+    expect(contractProblems(contract(), { comparisons: ["Q1"] })).toEqual([]);
+  });
+
+  it("in the develop flow, holds the evaluation protocol: tiers, the brief's comparisons, datasets split dev/test, sources, development's metric and seeds", () => {
+    const develop = { comparisons: ["Q1", "Q2"] };
+    const runs = [
+      { name: "baseline", kind: "baseline" as const, purpose: "", tier: "core" as const },
+      { name: "idea", kind: "idea" as const, purpose: "", tier: "core" as const },
+      { name: "ablate", kind: "ablation" as const, purpose: "", tier: "extended" as const },
+    ];
+    expect(contractProblems(contract({
+      runs,
+      metrics: [{ key: "acc", description: "", better: "higher", reference: " " }],
+      supports: [{ of: "ablate", metric: "acc", op: ">", value: null, vs: "baseline", margin: 0 }],
+      comparisons: [{ brief: "Q3", runs: ["ablate"], metrics: [], how: "" }],
+      datasets: [{ name: "pairs", source: "", version: "1", license: "MIT", needs: "200", dev: ["data/a.json"], test: ["data/a.json", "../b.json"] }],
+      baselines: [],
+      primary: { metric: "f1", across: "", min_gain: 0 },
+      dev_seeds: [1], check_seeds: [], tuning: "",
+    }), develop)).toEqual([
+      "the rule or a constraint names ablate, an extended run: every run the core verdict rests on is core",
+      "contract.comparisons[0].brief 'Q3' is not a comparison of the approved brief (Q1, Q2)",
+      "contract.comparisons[0].runs: ablate is extended; a comparison of the brief is settled by core runs",
+      "contract.comparisons[0].metrics is empty: name the metrics that settle Q3",
+      "contract.datasets[0].source is empty",
+      "contract.datasets[0].test: '../b.json' must be a path inside your folder (data/…)",
+      "contract.datasets[0]: data/a.json is in both dev and test; the splits are disjoint",
+      "contract.baselines: say where baseline's implementation comes from (the authors' code or a maintained library, at a pinned version)",
+      "contract.metrics[0].reference is empty: name the reference implementation acc is computed with, or the test against one",
+      "contract.primary.metric 'f1' is not a metric of contract.metrics",
+      "contract.primary.min_gain must be positive: the smallest improvement that counts, in the metric's units",
+      "contract.primary.across is empty: say how the metric aggregates across the datasets",
+      "contract.check_seeds is empty: with one dev seed, name the paired dev seeds a promising candidate also runs on",
+      "contract.tuning is empty: say the search and budget every method gets, on dev",
+    ]);
+    // The older flow asks none of it.
+    expect(contractProblems(contract({ comparisons: [], datasets: [], baselines: [], primary: null, dev_seeds: [], tuning: "" }))).toEqual([]);
+    expect(contractProblems(contract({ comparisons: [] }), develop)).toEqual([
+      "contract.comparisons is empty: map the brief's comparisons this experiment settles (Q1, Q2) to its core runs and metrics",
+    ]);
   });
 
   it("names every part a contract lacks or gets wrong", () => {
@@ -49,7 +89,7 @@ describe("contractProblems", () => {
 describe("the critics' verdicts", () => {
   it("a contract check passes with no blocking issue and asks to revise with one", () => {
     const first = { version: 1, previous: null, used: [], changed: [], blocking: ["critical", "high"] };
-    const issue = (severity: "low" | "high") => ({ key: "k1", severity, kind: "rule" as const, issue: "Looser", parts: ["supports"], unsettled: null, late_reason: null });
+    const issue = (severity: "low" | "high") => ({ key: "k1", severity, kind: "rule" as const, protocol: null, issue: "Looser", parts: ["supports"], unsettled: null, late_reason: null });
     expect(contractCheckProblems({ verdict: "pass", issues: [issue("low")] }, ["critical", "high"], first)).toEqual([]);
     expect(contractCheckProblems({ verdict: "pass", issues: [issue("high")] }, ["critical", "high"], first)[0]).toMatch(/^verdict is pass, but 1 issue/);
     expect(contractCheckProblems({ verdict: "revise", issues: [] }, ["critical", "high"], first)[0]).toMatch(/^verdict is revise, but no issue/);

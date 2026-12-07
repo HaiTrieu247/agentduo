@@ -1,7 +1,7 @@
 // An experiment's contract (docs/superpowers/specs/2026-11-25-agentduo-research-experiments-paper-design.md): what the
 // PI's contract, the engineer's batch and a critic's review must hold before agentduo takes them, and the verdict
 // agentduo computes itself from the runs' scores. Pure: no Node.
-import type { Batch, ContractBody, Experiment, ExpRun, IssueSeverity, ResearchState, RuleClause, RunReview, Verdict, VerdictResult } from "../model.js";
+import type { Batch, ContractBody, ContractIssueKind, Experiment, ExpRun, IssueSeverity, ResearchState, RuleClause, RunReview, Verdict, VerdictResult } from "../model.js";
 import { changedParts, CONTRACT_PARTS, reviewContext, reviewProblems, unnamedChanges, type ReviewContext, type ReviewIssueOut, type RevisionOut } from "../revisions.js";
 
 /** A run name, a metric key: what a contract's names may be (they become \res keys of the paper). */
@@ -13,7 +13,12 @@ const clauseText = (c: RuleClause): string =>
   `${c.of}.${c.metric} ${c.op} ${c.vs ? `${c.vs}.${c.metric}${c.margin ? ` ${c.margin > 0 ? "+" : "-"} ${Math.abs(c.margin)}` : ""}` : String(c.value)}`;
 export { clauseText };
 
-export function contractProblems(c: ContractBody): string[] {
+/**
+ * What is wrong with a contract. In the develop flow (`develop`: the approved brief's comparisons) it is also the
+ * evaluation protocol: tiers, the brief's comparisons it settles, datasets with a dev/test split, where each baseline and
+ * metric comes from, what development follows, its seeds and its tuning.
+ */
+export function contractProblems(c: ContractBody, develop: { comparisons: readonly string[] } | null = null): string[] {
   const problems: string[] = [];
   const keys = new Set<string>();
   if (!c.metrics.length) problems.push("contract.metrics is empty: name what the evaluator measures");
@@ -48,6 +53,97 @@ export function contractProblems(c: ContractBody): string[] {
   }
   for (const key of ["sample", "wrong"] as const) if (!inside(c.eval[key])) problems.push(`contract.eval.${key} must be a folder inside eval/ (a relative path)`);
   if (c.eval.sample.trim() && c.eval.sample === c.eval.wrong) problems.push("contract.eval.sample and contract.eval.wrong must be different folders");
+  if (develop) problems.push(...protocolProblems(c, develop.comparisons, names, keys));
+  return problems;
+}
+
+const isCore = (c: ContractBody, name: string): boolean => (c.runs.find((r) => r.name === name)?.tier ?? "core") === "core";
+const SEED = (n: number): boolean => Number.isInteger(n) && n >= 0;
+
+/** The evaluation protocol's own parts (the develop flow). */
+function protocolProblems(c: ContractBody, briefComparisons: readonly string[], names: ReadonlySet<string>, keys: ReadonlySet<string>): string[] {
+  const problems: string[] = [];
+  c.runs.forEach((r, i) => {
+    if (r.tier !== "core" && r.tier !== "extended") problems.push(`contract.runs[${i}].tier must be core or extended`);
+  });
+  for (const kind of ["baseline", "idea"] as const) {
+    if (c.runs.some((r) => r.kind === kind) && !c.runs.some((r) => r.kind === kind && r.tier === "core")) problems.push(`contract.runs needs a core ${kind} run`);
+  }
+  // The rule and the constraints settle the core verdict: every run they name is core.
+  const ruled = [...c.supports, ...c.refutes, ...(c.constraints ?? [])].flatMap((x) => [x.of, ...(x.vs ? [x.vs] : [])]);
+  for (const name of [...new Set(ruled)]) {
+    if (names.has(name) && !isCore(c, name)) problems.push(`the rule or a constraint names ${name}, an extended run: every run the core verdict rests on is core`);
+  }
+  (c.constraints ?? []).forEach((x, i) => {
+    const at = `contract.constraints[${i}]`;
+    if (!names.has(x.of)) problems.push(`${at}.of '${x.of}' is not a run of contract.runs`);
+    if (!keys.has(x.metric)) problems.push(`${at}.metric '${x.metric}' is not a metric of contract.metrics`);
+    if ((x.value === null) === (x.vs === null)) problems.push(`${at}: give either value (a number) or vs (a run), not both or neither`);
+    if (x.vs !== null && !names.has(x.vs)) problems.push(`${at}.vs '${x.vs}' is not a run of contract.runs`);
+  });
+  const comparisons = c.comparisons ?? [];
+  if (briefComparisons.length && !comparisons.length) {
+    problems.push(`contract.comparisons is empty: map the brief's comparisons this experiment settles (${briefComparisons.join(", ")}) to its core runs and metrics`);
+  }
+  const mapped = new Set<string>();
+  comparisons.forEach((x, i) => {
+    const at = `contract.comparisons[${i}]`;
+    if (!briefComparisons.includes(x.brief)) problems.push(`${at}.brief '${x.brief}' is not a comparison of the approved brief (${briefComparisons.join(", ") || "it has none"})`);
+    else if (mapped.has(x.brief)) problems.push(`${at}.brief '${x.brief}' is mapped twice`);
+    mapped.add(x.brief);
+    if (!x.runs.length) problems.push(`${at}.runs is empty: name the core runs that settle ${x.brief}`);
+    for (const r of x.runs) {
+      if (!names.has(r)) problems.push(`${at}.runs: '${r}' is not a run of contract.runs`);
+      else if (!isCore(c, r)) problems.push(`${at}.runs: ${r} is extended; a comparison of the brief is settled by core runs`);
+    }
+    if (!x.metrics.length) problems.push(`${at}.metrics is empty: name the metrics that settle ${x.brief}`);
+    for (const m of x.metrics) if (!keys.has(m)) problems.push(`${at}.metrics: '${m}' is not a metric of contract.metrics`);
+  });
+  const datasets = c.datasets ?? [];
+  if (!datasets.length) problems.push("contract.datasets is empty: name each dataset with its source, version, license, what the protocol needs of it, and its dev and test files");
+  const dnames = new Set<string>();
+  datasets.forEach((d, i) => {
+    const at = `contract.datasets[${i}]`;
+    if (!d.name.trim()) problems.push(`${at}.name is empty`);
+    else if (dnames.has(d.name)) problems.push(`${at}.name '${d.name}' is used twice`);
+    dnames.add(d.name);
+    for (const key of ["source", "version", "license", "needs"] as const) if (!d[key].trim()) problems.push(`${at}.${key} is empty`);
+    for (const split of ["dev", "test"] as const) {
+      if (!d[split].length) problems.push(`${at}.${split} is empty: name its ${split} files, relative to your folder (data/…)`);
+      d[split].forEach((f) => {
+        if (!inside(f)) problems.push(`${at}.${split}: '${f}' must be a path inside your folder (data/…)`);
+      });
+    }
+    const both = d.dev.filter((f) => d.test.includes(f));
+    if (both.length) problems.push(`${at}: ${both.join(", ")} is in both dev and test; the splits are disjoint`);
+  });
+  const baselines = c.baselines ?? [];
+  for (const r of c.runs.filter((x) => x.kind === "baseline")) {
+    const b = baselines.find((x) => x.run === r.name);
+    if (!b) problems.push(`contract.baselines: say where ${r.name}'s implementation comes from (the authors' code or a maintained library, at a pinned version)`);
+    else if (!b.source.trim() || !b.version.trim()) problems.push(`contract.baselines: ${r.name} needs its source and its pinned version`);
+  }
+  baselines.forEach((b, i) => {
+    if (!c.runs.some((r) => r.name === b.run && r.kind === "baseline")) problems.push(`contract.baselines[${i}].run '${b.run}' is not a baseline run of contract.runs`);
+  });
+  c.metrics.forEach((m, i) => {
+    if (!m.reference?.trim()) problems.push(`contract.metrics[${i}].reference is empty: name the reference implementation ${m.key} is computed with, or the test against one`);
+  });
+  const p = c.primary;
+  if (!p) problems.push("contract.primary is null: name the metric development follows, how it aggregates across the datasets, and the smallest meaningful gain");
+  else {
+    if (!keys.has(p.metric)) problems.push(`contract.primary.metric '${p.metric}' is not a metric of contract.metrics`);
+    if (!(p.min_gain > 0)) problems.push("contract.primary.min_gain must be positive: the smallest improvement that counts, in the metric's units");
+    if (!p.across.trim()) problems.push("contract.primary.across is empty: say how the metric aggregates across the datasets");
+  }
+  const dev = c.dev_seeds ?? [];
+  const check = c.check_seeds ?? [];
+  if (!dev.length) problems.push("contract.dev_seeds is empty: name the seeds every development round runs");
+  if (dev.some((n) => !SEED(n)) || check.some((n) => !SEED(n))) problems.push("contract.dev_seeds and contract.check_seeds are whole numbers, 0 or more");
+  if (new Set(dev).size !== dev.length || new Set(check).size !== check.length) problems.push("a seed is named twice in contract.dev_seeds or contract.check_seeds");
+  if (dev.some((n) => check.includes(n))) problems.push("contract.check_seeds must differ from contract.dev_seeds");
+  if (dev.length === 1 && !check.length) problems.push("contract.check_seeds is empty: with one dev seed, name the paired dev seeds a promising candidate also runs on");
+  if (!c.tuning?.trim()) problems.push("contract.tuning is empty: say the search and budget every method gets, on dev");
   return problems;
 }
 
@@ -229,12 +325,14 @@ export function evalCheckProblems(c: ContractBody, sample: Record<string, number
 // ------------------------------------------------------------------ the turns' answers (their schemas: research_contract…)
 
 export type ContractOut = { contract: ContractBody; answers: RevisionOut[]; note: string | null };
-export type ContractCheckOut = { verdict: "pass" | "revise"; issues: Array<ReviewIssueOut<IssueSeverity> & { kind: "rule" | "metric" | "evaluator" | "runs" | "other" }> };
+export type ContractCheckOut = { verdict: "pass" | "revise"; issues: Array<ReviewIssueOut<IssueSeverity> & { kind: ContractIssueKind; protocol: string | null }> };
 export type EnvironmentOut = { files: string[]; check: string; install: string };
 export type EngineerOut = {
-  summary: string; files: string[]; environment: EnvironmentOut | null; batch: { runs: BatchRunOut[] }; answers: Array<{ finding: string; answer: string }>; note: string | null;
+  summary: string; files: string[]; environment: EnvironmentOut | null; batch: { runs: BatchRunOut[] }; reuse: string[]; answers: Array<{ finding: string; answer: string }>; note: string | null;
 };
-export type RunReviewOut = { verdict: RunReview["verdict"]; findings: Array<{ key: string; severity: IssueSeverity; issue: string; evidence: string }>; note: string | null };
+export type RunReviewOut = {
+  verdict: RunReview["verdict"]; findings: Array<{ key: string; severity: IssueSeverity; protocol: string | null; issue: string; evidence: string }>; note: string | null;
+};
 
 /** The PI answers every issue of the check it follows. */
 export function answersProblems(answers: ReadonlyArray<{ issue?: string; finding?: string }>, owed: readonly string[], what: string): string[] {
@@ -271,7 +369,7 @@ const FIX_LIMIT = /^the (pilot|full batch) still needed a fix after \d+ round/;
  * Where an experiment stopped because the critic still asked for a fix at its last allowed round: its pilot, or its full
  * batch's audit (null: it did not). An older run's experiment has no `fixStopped`: the reason it ended says it.
  */
-export function stoppedAtFixes(e: Pick<Experiment, "step" | "fixStopped" | "ended">): "pilot" | "audit" | null {
+export function stoppedAtFixes(e: Pick<Experiment, "step" | "fixStopped" | "ended">): NonNullable<Experiment["fixStopped"]> | null {
   if (e.step !== "done") return null;
   if (e.fixStopped) return e.fixStopped;
   const m = FIX_LIMIT.exec(e.ended ?? "");

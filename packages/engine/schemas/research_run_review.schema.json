@@ -24,6 +24,7 @@
         "required": [
           "key",
           "severity",
+          "protocol",
           "issue",
           "evidence"
         ],
@@ -40,6 +41,13 @@
               "medium",
               "low"
             ]
+          },
+          "protocol": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The field protocol's item it rests on (a slug of its ## headings), or null"
           },
           "issue": {
             "type": "string"

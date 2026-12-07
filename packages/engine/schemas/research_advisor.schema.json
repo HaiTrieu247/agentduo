@@ -118,6 +118,8 @@
                 "seeds",
                 "seeds_only",
                 "evidence",
+                "contribution",
+                "comparisons",
                 "criteria",
                 "cutoff",
                 "notes"
@@ -157,6 +159,37 @@
                 "evidence": {
                   "type": "string",
                   "description": "What counts as evidence for this question"
+                },
+                "contribution": {
+                  "type": "string",
+                  "description": "What the study should contribute: the answer the paper would give the question, in one or two sentences"
+                },
+                "comparisons": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "id",
+                      "question",
+                      "evidence"
+                    ],
+                    "properties": {
+                      "id": {
+                        "type": "string",
+                        "description": "Q1, Q2…: stable within this brief"
+                      },
+                      "question": {
+                        "type": "string",
+                        "description": "A part of the answer the experiments must settle"
+                      },
+                      "evidence": {
+                        "type": "string",
+                        "description": "The least evidence that settles it: what is measured, against what, on what"
+                      }
+                    }
+                  },
+                  "description": "The comparisons the experiments must make to answer the question (the minimum evidence for each part of the answer)"
                 },
                 "criteria": {
                   "type": "array",
@@ -221,6 +254,8 @@
                 "seeds",
                 "seeds_only",
                 "evidence",
+                "contribution",
+                "comparisons",
                 "criteria",
                 "cutoff",
                 "notes"
@@ -260,6 +295,37 @@
                 "evidence": {
                   "type": "string",
                   "description": "What counts as evidence for this question"
+                },
+                "contribution": {
+                  "type": "string",
+                  "description": "What the study should contribute: the answer the paper would give the question, in one or two sentences"
+                },
+                "comparisons": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "id",
+                      "question",
+                      "evidence"
+                    ],
+                    "properties": {
+                      "id": {
+                        "type": "string",
+                        "description": "Q1, Q2…: stable within this brief"
+                      },
+                      "question": {
+                        "type": "string",
+                        "description": "A part of the answer the experiments must settle"
+                      },
+                      "evidence": {
+                        "type": "string",
+                        "description": "The least evidence that settles it: what is measured, against what, on what"
+                      }
+                    }
+                  },
+                  "description": "The comparisons the experiments must make to answer the question (the minimum evidence for each part of the answer)"
                 },
                 "criteria": {
                   "type": "array",

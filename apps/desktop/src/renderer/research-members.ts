@@ -5,7 +5,7 @@
 // again before it writes. The page's scope ("Apply changes to") says where; a session holds no list of its own.
 import { CLAUDE_EFFORTS, CLAUDE_MODELS, CODEX_EFFORTS, modelName, type ModelChoice } from "@agentduo/engine/chat/commands";
 import type { ConfigScope, ResearchInfo } from "@agentduo/engine/config/configuration";
-import { RESEARCH_DEFAULTS, RESEARCH_ROLES, researchConfigErrors, type ResearchMemberEntry } from "@agentduo/engine/research/config";
+import { NO_ENGINEER, RESEARCH_DEFAULTS, RESEARCH_ROLES, researchConfigErrors, type ResearchMemberEntry } from "@agentduo/engine/research/config";
 import type { ResearchRole } from "@agentduo/engine/research/model";
 import { busy, button, call, el, icon } from "./bridge.js";
 import { confirmDialog } from "./dialog.js";
@@ -82,9 +82,9 @@ export function researchReadiness(members: readonly ResearchMemberEntry[], level
   return { messages, rows };
 }
 
-/** The level a new member of `role` starts at, from the levels there are: senior for the ones that judge, mid else. */
+/** The level a new member of `role` starts at, from the levels there are: mid for a scout, senior else (the ones that judge, and the engineers). */
 function levelFor(role: ResearchRole, levels: string[]): string {
-  const want = role === "scout" || role === "engineer" ? "mid" : "senior";
+  const want = role === "scout" ? "mid" : "senior";
   return levels.includes(want) ? want : levels.at(want === "mid" ? 0 : -1) ?? want;
 }
 
@@ -391,6 +391,7 @@ export class ResearchMembersEditor {
       this.strip(),
       el("div", { class: "rm-list" }, ...rows, addLine),
       this.bar,
+      !this.draft.some((m) => m.role === "engineer") ? el("p", { class: "small warn-note", attrs: { role: "note" } }, icon("warning"), el("span", { text: NO_ENGINEER })) : null,
       projectWins ? el("p", { class: "small warn-note", attrs: { role: "note" } }, icon("warning"),
         el("span", { text: "This project has research members of its own, which win here: saving for every project asks whether to remove them." })) : null,
       this.status,

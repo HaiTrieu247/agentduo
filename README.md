@@ -419,7 +419,9 @@ ends with a dossier in your folder. Two more phases can follow, each only when y
 (phase 2) and a paper on their results (phase 3).
 
 - **The advisor** asks until the question, the scope, what counts as evidence and how to choose between ideas are
-  clear, writes a brief, and asks you to approve it.
+  clear, writes a brief, and asks you to approve it. The brief also names the contribution you are after and the
+  comparisons an answer needs (`Q1`, `Q2`…: "does the method keep less in memory than the baseline, at the same
+  quality?"); the experiments and the paper are held to them.
 - **The survey.** The PI splits the question into topics, and each scout surveys one. A scout must search (Claude's
   WebSearch and WebFetch, Codex's web search, or a literature MCP server): a survey written without a search is not
   used, its topic goes to a scout that can search, and when none can, the advisor tells you what was seen and the run
@@ -476,27 +478,54 @@ first asks "Plans" again: the revised plans are written into the dossier in your
 left as you made it) and into `REPORT.md`'s numbers, then the gate is asked when a plan is frozen. On a run whose
 experiments ended with a contested contract, it asks "Contracts" again, and the experiments end anew. On a run with an
 experiment stopped at the fix limit, it asks "Fixes" again, also once the paper is written: phase 2 goes on, then the
-gate to the paper is asked again, and a new paper is written beside the earlier one (moved to `paper-1/`).
+gate to the paper is asked again, and a new paper is written beside the earlier one (moved to `paper-1/`). On a run
+whose paper is written, it asks the gate to the paper again: choose the results and say what to change ("anonymous this
+time, for a blind review"), the paper written so far moves to `paper-1/`, and you approve the new paper's setup (the
+same, or the advisor's new version) before the PI writes it.
 
 - **Run setup.** The advisor first asks where the runs go (this machine, Colab, a server or a cluster of yours), and you
   can write the hardware there with your choice ("64 cores, 128 GB"). Then it asks only what your answer leaves open,
   about the places you chose: the hardware (this machine's CPU and memory agentduo reads itself), the environment, the
   data, the code's form and, only when runs are on this machine, the time a run may take (or no limit) and the hours of
   runs here in all. It writes a setup you approve.
-- **The contract**, before any result: the PI writes each experiment's metrics, the runs it needs (the idea, a baseline,
-  ablations), the seeds, the rule that would support and the one that would refute the hypothesis, and an evaluator
-  (`eval/` of the experiment, with a sample output and a deliberately wrong one). A critic on the other CLI checks it;
+- **The protocol**, before any code of the method: the PI writes each experiment's contract, which the method never
+  changes: the brief's comparisons it settles and with which runs and metrics, each metric's implementation, the
+  datasets with their dev and test splits, the baselines at their versions, the core runs and the extended ones
+  (ablations, more datasets), the dev seeds and the test seeds, the smallest gain that counts, the rule that would
+  support and the one that would refute the hypothesis, and an evaluator (`eval/` of the experiment, with a sample
+  output and a deliberately wrong one). The field's practice (how to split, which baselines, how to tune, what to
+  report) is `PROTOCOL.md`: your project's `.agentduo/research/PROTOCOL.md`, else `research/PROTOCOL.md` in your user
+  config, else agentduo's own. The PI, the engineer and the critic get it, and a critic's finding names the item it
+  rests on. A critic on the other CLI checks the contract;
   agentduo then runs the evaluator on both outputs, on this machine (you approve it: *Run on this machine*, *Send it back
   to the PI* with what to change, or *Skip it*; your words alone go to the advisor, which answers, and the check is asked
   again), and freezes it (a copy and a digest) only when the sample gives every metric and the wrong output does not
-  satisfy the rule. Every run is scored with that frozen copy. A contract still not
+  satisfy the rule. Every run is scored with that frozen copy. Then the engineer fetches the assets (the datasets and
+  their splits, the baselines, the metrics' implementations) in a batch whose runs write what they found, with each
+  file's SHA-256; a critic reviews that ledger, and the protocol is frozen with it (`experiments/ASSETS.md` lists every
+  asset and its version). Before every later batch agentduo checks the frozen files where the batch runs. A contract still not
   passed at its last version (`max_contract_rounds`) is contested: you are asked **"Contracts"**, whether the PI revises
   it (*One more version*, or *Until agreed*), or the experiment ends without a verdict; your own words go to the PI with
   the next version. A contract's revision follows the plans' rules: only what the issues find wrong, every change named
   (the files of `eval/` too), and the critic reviews the changes, shown line by line.
-- **Code and batches.** An engineer writes the code (`code/`) and proposes a pilot batch on a subset, then the full
-  batch (every run, once per seed). Each batch is a question that lists what every run is for and its command exactly
-  as it runs, and asks you to approve it where the run setup put it: *I'll run them on the server* (or the colab, the
+- **Development, on dev only.** The PI proposes a version of the method (what the last runs show, citing a log or a
+  line of code, and the one change to make), the engineer builds it in `code/`, and it runs beside the baselines on the
+  dev seeds; a critic reviews the round. Every command takes `{split}`, agentduo gives it `dev`, and a command that
+  names a test file is refused. agentduo compares each version with the best so far, paired by seed: it replaces it
+  only when it meets more of what the protocol asks on dev (its constraints, then its dev target), or else gains at
+  least the smallest gain that counts. These batches run without a question:
+  the run setup you approved covers them, and there is no limit on their hours unless you set one. You are asked
+  **"I1 development"** when a version meets the dev target, or after `dev_patience` rounds (3) without a gain: *Confirm*
+  the best version, *More rounds* (your words go to the PI), *Change direction*, or *Stop*. Every round, with its
+  change, its numbers and why it was kept or not, is in `experiments/<idea>/DEVELOPMENT.md`.
+- **Confirmation, on test.** The confirmation runs the core runs on the test seeds from the saved copy of the chosen
+  version (never what `code/` holds by then; a copy that changed stops it until it is whole again), on the frozen test
+  split. A run that crashes runs once more. A fix of the confirmation after its results are seen is yours to allow, and
+  is recorded as a deviation beside the verdict before it; test results that reach development are recorded as an
+  exposure. After a sound confirmation, the extended runs the protocol named run the same way, beside the verdict,
+  never changing it.
+- **Batches.** The confirmation, the extended runs and any follow-up are each a question that lists what every run is
+  for and its command exactly as it runs, and asks you to approve it where the run setup put it: *I'll run them on the server* (or the colab, the
   cluster: you bring each run's outputs back into its folder and agentduo scores them) or *Run on this machine*; the
   other place is offered only when the setup uses it. *Send it back* gives the batch to its engineer with your words,
   *Skip* ends the experiment. Your own words alone go to the advisor, who answers them, and the batch is asked again
@@ -520,21 +549,32 @@ gate to the paper is asked again, and a new paper is written beside the earlier 
   engineer gets the logs, mends the environment and proposes the batch again, without a review and without using a
   fix round. A `.venv` is never copied between this machine and the server. Run elsewhere, `run_all.sh` does the same
   before each batch's runs.
-- **Reviews and the verdict.** A critic reviews the pilot (go on, fix, or it cannot test the plan) and audits the full
-  batch against the code, the logs and the outputs. Each fix goes back to the engineer, up to `max_fix_rounds`. A pilot
-  or audit the critic still sends back at the last round stops the experiment without a verdict (a pilot that needs a
-  fix tests nothing yet), and you are asked **"Fixes"**: *One more round*, *Until agreed* (rounds go on until the critic
+- **Reviews and the verdict.** A critic reviews each round and audits the confirmation against the code, the logs and
+  the outputs. Each fix goes back to the engineer, up to `max_fix_rounds`. An audit the critic still sends back at the
+  last round stops the experiment without a verdict, and you are asked **"Fixes"**: *One more round*, *Until agreed* (rounds go on until the critic
   passes it, and stop once two reviews in a row leave no fewer blocking findings), or *Leave without a verdict*; your own
   words go to the engineer. The contract and the evaluator stay frozen through every round, so a fix makes the code follow
   the contract and never changes what counts as a result. agentduo computes the verdict itself from the contract's rule
-  on the runs' metrics: *supported*, *refuted* or *inconclusive*. `EXPERIMENTS.md` in the dossier lists every batch, command,
-  run, metric, review and verdict. The phase ends with the advisor's message in your language (what came of each
-  experiment and what it means), then agentduo's verdict lines and the links, then the gate to the paper.
+  on the core runs' metrics on test: *supported*, *refuted* or *inconclusive* (also when a core measurement is
+  missing, named). Development results never count toward it.
+- **The evidence for the brief.** Before the phase ends, the PI answers each of the brief's comparisons from the audited
+  core runs (answered, open, or missing a named measurement) and a critic on the other CLI checks it against the files.
+  A missing measurement becomes a follow-up: the engineer builds only what it lacks, from the confirmed method's code,
+  you approve its batch, a critic audits it, and its values complete the verdict, which agentduo computes again (the
+  one before it stays on record). A follow-up you skip leaves its comparison open. `EXPERIMENTS.md` in the dossier
+  lists every batch, command, run, metric, review, verdict and the evidence for each comparison. The phase ends with
+  the advisor's message in your language (what came of each experiment and what it means), then agentduo's verdict
+  lines and the links, then the gate to the paper, whose options say which comparisons each experiment answers.
+  An experiment started before this flow keeps its own (contract, pilot, full batch).
 - **The paper**, after a second gate (the experiments with a verdict, a refuted one too): the advisor asks for the venue's
   template or class, the language, the page limit and anonymity, and writes a paper setup you approve. The PI writes the
   sections in LaTeX; agentduo writes `main.tex` around them, `refs.bib` from the source ledger (`\cite{S12}`),
   `results.tex` from the run ledger (`\res{I1.idea.acc.mean}`), and `data/<idea>.csv`, and refuses a draft that cites a
   source the ledger lacks, types a number by hand, or has a sentence of its results with no pointer to its evidence.
+  Each value keeps where it comes from (the confirmation, the extended runs, or development: `\res{dev:I1.v2.idea.acc}`,
+  for how the method was chosen), and the draft must cite each of the brief's comparisons (`\ev{Q1}`), state an
+  answered one with the confirmation's values, and name every exposure of a chosen idea. The PI is told, and the
+  critic checks, that a dev win followed by a test loss is reported as a test loss.
   With `latexmk` on your PATH it compiles it. A critic on the other CLI reviews each version in a fresh session with the
   process at hand, and agentduo keeps a revision only when its score rises. `paper/` (and `REVIEW.md`, the rounds) go
   into the dossier; agentduo never writes an author's name. The run ends with a short message: everything is done, read
@@ -555,7 +595,8 @@ From then on agentduo answers every stop by fixed rules, through the same path a
 the autopilot's and says it in a line of the chat. It approves the run setup (every batch at the place you chose, with
 your hours), runs every evaluator check on this machine and every batch at that place, sends a contested contract back
 until the checks agree (or ends it when that was already tried), lets an experiment stopped at the fix limit go on until
-the critic agrees (or leaves it without a verdict when that was already tried), goes on to the paper with every experiment that has a
+the critic agrees (or leaves it without a verdict when that was already tried), confirms a version that meets its dev
+target, changes direction the first time development stalls and confirms the best version the second, goes on to the paper with every experiment that has a
 verdict, approves the paper setup, and leaves the advisor's questions unanswered (the advisor is told to ask none). It
 never grants a deviation, raises a limit or deletes a file.
 
@@ -608,7 +649,8 @@ messages above (a hand-over, a phase's end), agentduo says it in its own words a
 While it works the advisor answers you, `/research status` shows where it stands, `/research autopilot on|off` hands the decisions to the [autopilot](#the-autopilot) or back, and Esc stops it (`/resume` goes on).
 The team is `research:` in config.yaml (members on `team.levels`; `max_parallel`; `limits`: `max_topics`, `max_ideas`,
 `shortlist`, `max_idea_rounds`, `max_plan_rounds`, `max_duels`, and for phases 2 and 3 `max_contract_rounds`,
-`max_fix_rounds`, `max_parallel_runs`, `max_compute_hours`, `max_paper_rounds`; `sources`). The loops a critic ends
+`max_fix_rounds`, `max_parallel_runs`, `max_compute_hours` (none by default), `dev_patience`, `max_paper_rounds`;
+`sources`). The loops a critic ends
 (`max_plan_rounds`, `max_contract_rounds`, `max_paper_rounds`, and `max_fix_rounds`, which may also be 0) also take
 `until_agreed`: versions go on until the critic passes one, and stop once two in a row leave no fewer blocking issues
 (in Settings, the *Until agreed* box). The desktop app's Settings → Configuration →

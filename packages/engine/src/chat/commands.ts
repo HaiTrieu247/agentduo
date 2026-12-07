@@ -124,7 +124,7 @@ export type ParsedInput =
    * /research <question>: a research run (packages/engine/src/research) whose advisor you talk to; /research status|abort,
    * /research undo [run] (the dossier written into the folder taken back out), and /research continue [run] (contested plans
    * asked about again, then the gate to the next phase asked again: the experiments after the dossier, the paper after the
-   * experiments), and /research autopilot on|off (research/autopilot.ts).
+   * experiments, or a new paper after a written one, its setup asked again), and /research autopilot on|off (research/autopilot.ts).
    */
   | { kind: "research"; action: "start"; question: string }
   | { kind: "research"; action: "status" | "abort" }

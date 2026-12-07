@@ -23,7 +23,12 @@ export type ResearchJob =
   | { kind: "contract"; member: string; unit: string }
   | { kind: "contract_check"; member: string; unit: string }
   | { kind: "code"; member: string; unit: string }
+  | { kind: "assets"; member: string; unit: string }
+  | { kind: "dev"; member: string; unit: string }
   | { kind: "run_review"; member: string; unit: string }
+  /** The end of phase 2: the PI's evidence for the brief's comparisons, and a critic's check of it (unit "evidence"). */
+  | { kind: "evidence"; member: string; unit: string }
+  | { kind: "evidence_check"; member: string; unit: string }
   | { kind: "paper"; member: string; unit: string }
   | { kind: "paper_review"; member: string; unit: string }
   /** agentduo's own: waits for a run on this machine to end, and scores a run's outputs. */

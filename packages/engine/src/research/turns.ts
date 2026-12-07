@@ -16,6 +16,8 @@ export interface BriefOut {
   seeds: string[];
   seeds_only: boolean;
   evidence: string;
+  contribution: string;
+  comparisons: Array<{ id: string; question: string; evidence: string }>;
   criteria: Array<{ id: string; criterion: string }>;
   cutoff: string | null;
   notes: string | null;
@@ -49,6 +51,14 @@ export function briefProblems(b: BriefOut): string[] {
     else if (ids.has(c.id)) problems.push(`brief.criteria[${i}].id '${c.id}' is used twice`);
     ids.add(c.id);
     if (!c.criterion.trim()) problems.push(`brief.criteria[${i}].criterion is empty`);
+  });
+  const qs = new Set<string>();
+  b.comparisons.forEach((c, i) => {
+    if (!/^Q\d+$/.test(c.id)) problems.push(`brief.comparisons[${i}].id must be Q1, Q2…`);
+    else if (qs.has(c.id)) problems.push(`brief.comparisons[${i}].id '${c.id}' is used twice`);
+    qs.add(c.id);
+    if (!c.question.trim()) problems.push(`brief.comparisons[${i}].question is empty`);
+    if (!c.evidence.trim()) problems.push(`brief.comparisons[${i}].evidence is empty: say what is measured, against what, on what`);
   });
   if (b.cutoff !== null && !/^\d{4}-\d{2}-\d{2}$/.test(b.cutoff)) problems.push("brief.cutoff must be YYYY-MM-DD or null");
   if (b.seeds_only && !b.seeds.length) problems.push("brief.seeds_only needs seeds: name the sources to survey");

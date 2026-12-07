@@ -50,8 +50,10 @@ export interface ResearchLimits {
   max_parallel_runs: number;
   /** Versions of the paper, the first included, or until no blocking issue is left (phase 3). */
   max_paper_rounds: RoundLimit;
-  /** Hours of runs on this machine in all, when the run setup names none. */
-  max_compute_hours: number;
+  /** Hours of runs on this machine in all, when the run setup names none (null: no limit, the default). */
+  max_compute_hours: number | null;
+  /** Closed development rounds in a row without a higher class or a meaningful gain before you are asked what next. */
+  dev_patience: number;
 }
 
 export interface ResearchConfig {
@@ -75,13 +77,14 @@ export const RESEARCH_DEFAULTS: ResearchConfig = {
     { role: "scout", level: "mid", cli: "codex" },
     { role: "critic", level: "senior", cli: "codex" },
     { role: "critic", level: "senior", cli: "claude" },
-    { role: "engineer", level: "mid", cli: "claude" },
-    { role: "engineer", level: "mid", cli: "codex" },
+    // Senior: the experiments' code is where research runs failed (2026-12-07-agentduo-research-develop-confirm-design.md).
+    { role: "engineer", level: "senior", cli: "claude" },
+    { role: "engineer", level: "senior", cli: "codex" },
   ],
   max_parallel: 3,
   limits: {
     max_topics: 5, max_ideas: 12, shortlist: 5, max_idea_rounds: 2, max_plan_rounds: 3, max_duels: 2,
-    max_contract_rounds: 2, max_fix_rounds: 2, max_parallel_runs: 1, max_paper_rounds: 3, max_compute_hours: 24,
+    max_contract_rounds: 2, max_fix_rounds: 2, max_parallel_runs: 1, max_paper_rounds: 3, max_compute_hours: null, dev_patience: 3,
   },
   sources: { resolvers: ["arxiv", "crossref"], openalex_key_env: null },
 };
@@ -137,6 +140,10 @@ export function researchMembers(cfg: ResearchConfig, levels: TeamConfig["levels"
   });
 }
 
+/** What phase 2 tells you once, and Settings → Research shows, when a team has no engineer. */
+export const NO_ENGINEER = "This research team has no engineer: in phase 2 the scouts write the experiments' code. Add an Engineer to have it " +
+  "written by the role told to fetch real assets, never write a baseline or a metric from memory, and keep the test split out of development.";
+
 /** Who writes an experiment's code: the engineers, else (a team configured before phase 2 existed) the scouts. */
 export const engineersOf = (members: readonly ResearchMember[]): ResearchMember[] => {
   const engineers = members.filter((m) => m.role === "engineer");
@@ -153,9 +160,10 @@ export function researchConfigErrors(cfg: ResearchConfig, levels: TeamConfig["le
   if (!isPosInt(cfg.max_parallel)) errors.push("research.max_parallel must be a positive integer");
   if (!isPlainObject(cfg.limits)) errors.push("research.limits must be a mapping");
   else {
-    for (const key of ["max_topics", "max_ideas", "shortlist", "max_idea_rounds", "max_parallel_runs", "max_compute_hours"] as const) {
+    for (const key of ["max_topics", "max_ideas", "shortlist", "max_idea_rounds", "max_parallel_runs", "dev_patience"] as const) {
       if (!isPosInt(cfg.limits[key])) errors.push(`research.limits.${key} must be a positive integer`);
     }
+    if (cfg.limits.max_compute_hours !== null && !isPosInt(cfg.limits.max_compute_hours)) errors.push("research.limits.max_compute_hours must be a positive integer, or null (no limit)");
     for (const key of ROUND_LIMITS) {
       if (!isRoundLimit(cfg.limits[key])) errors.push(`research.limits.${key} must be a positive integer or ${UNTIL_AGREED}`);
     }

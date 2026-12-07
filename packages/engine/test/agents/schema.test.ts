@@ -19,7 +19,8 @@ describe("schemas", () => {
       research_support: researchOut.support(["C1"]), research_gaps: researchOut.gaps(), research_gap_check: researchOut.gapCheck(["G1"]),
       research_ideas: researchOut.ideas(), research_novelty: researchOut.novelty(["I1"]), research_ranking: researchOut.ranking(["I1", "I2"]),
       research_plan: researchOut.plan(), research_critique: researchOut.critique("revise"),
-      research_contract: researchOut.contract(), research_contract_check: researchOut.contractCheck("revise"), research_engineer: researchOut.engineer(),
+      research_contract: researchOut.contract(), research_contract_check: researchOut.contractCheck("revise"), research_engineer: researchOut.engineer(), research_assets: researchOut.assets(), research_dev_proposal: researchOut.devProposal(),
+      research_evidence: researchOut.evidence(), research_evidence_check: researchOut.evidenceCheck("revise", [{}]),
       research_run_review: researchOut.runReview("fix"), research_paper: researchOut.paper(), research_paper_review: researchOut.paperReview(),
     } as const;
     for (const sample of [researchOut.advisor.runSetup(), researchOut.advisor.paperSetup()]) expect(validateOutput("research_advisor", sample)).toEqual([]);

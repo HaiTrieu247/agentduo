@@ -12,12 +12,19 @@ export const PLAN_PARTS = [
 export type PlanPart = (typeof PLAN_PARTS)[number];
 
 /** The contract's parts; `evaluator` is the files of eval/. */
-export const CONTRACT_PARTS = ["metrics", "runs", "seeds", "aggregate", "supports", "refutes", "eval", "notes", "evaluator"] as const;
+export const CONTRACT_PARTS = [
+  "metrics", "runs", "seeds", "aggregate", "supports", "refutes", "eval", "notes", "comparisons", "datasets", "baselines", "primary", "constraints", "dev_seeds",
+  "check_seeds", "tuning", "evaluator",
+] as const;
 export type ContractPart = (typeof CONTRACT_PARTS)[number];
 
 /** What a revision answers besides the review's issues: the user's words for this version, and a failed evaluator check. */
 export const USER_REQUEST = "user";
 export const EVALUATOR_CHECK = "evaluator_check";
+/** The answer a protocol revision owes the asset review that sent it back (the develop flow). */
+export const ASSET_REVIEW = "asset_review";
+/** The owed id of a contract revision the PI asked for during development (`Experiment.devRevision`). */
+export const DEV_REVISION = "development";
 
 /** An answer of a revision as the PI gives it, and an issue of a review as the critic gives it. */
 export type RevisionOut = { issue: string; answer: string; parts: string[] };

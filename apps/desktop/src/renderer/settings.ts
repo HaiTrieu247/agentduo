@@ -350,6 +350,7 @@ const RESEARCH_LABELS: Record<string, string> = {
   "research.limits.max_duels": "Close pairs judged again",
   "research.limits.max_contract_rounds": "Contract versions",
   "research.limits.max_fix_rounds": "Fix rounds",
+  "research.limits.dev_patience": "Development patience",
   "research.limits.max_parallel_runs": "Runs at once",
   "research.limits.max_compute_hours": "Compute hours",
   "research.limits.max_paper_rounds": "Paper versions",
@@ -406,8 +407,10 @@ export function settingHelp(key: string): string {
     "research.limits.max_fix_rounds": "Times the engineer fixes an experiment a review of its runs sent back, 0 for none. At the last, you are asked " +
       "whether the fixes go on. Until agreed: rounds go on until the critic passes it, and stop once two reviews in a row leave no fewer blocking findings.",
     "research.limits.max_parallel_runs": "Approved runs that run at once on this machine.",
-    "research.limits.max_compute_hours": "Hours of runs on this machine in all, when the run setup you approve names none. Reaching it stops the run; " +
-      "/resume goes on, with as many hours more.",
+    "research.limits.max_compute_hours": "Hours of runs on this machine in all, when the run setup you approve names none; empty for no limit (the " +
+      "default). Reaching it stops the run; /resume goes on, with as many hours more.",
+    "research.limits.dev_patience": "Development rounds in a row that bring no better version (a higher class, or the protocol's smallest meaningful " +
+      "gain) before you are asked what next: confirm the selected version, more rounds, a change of direction, or stop.",
     "research.limits.max_paper_rounds": "Versions of the paper, the first included: each is reviewed, and AgentDuo keeps the best. Until agreed: versions " +
       "go on until no blocking issue is left, and stop once two in a row leave no fewer, or a version scores lower than the best.",
     "research.sources.resolvers": "Where AgentDuo checks each source the agents cite; it sends only an identifier or a title. None: every source " +
@@ -533,8 +536,8 @@ export const CONFIG_GROUPS: Array<{ id: string; title: string; description: stri
       { title: "Calls", keys: ["research.max_parallel"] },
       { title: "Rounds", keys: ["research.limits.max_topics", "research.limits.max_ideas", "research.limits.shortlist", "research.limits.max_idea_rounds",
         "research.limits.max_plan_rounds", "research.limits.max_duels"] },
-      { title: "Experiments", keys: ["research.limits.max_contract_rounds", "research.limits.max_fix_rounds", "research.limits.max_parallel_runs",
-        "research.limits.max_compute_hours"] },
+      { title: "Experiments", keys: ["research.limits.max_contract_rounds", "research.limits.max_fix_rounds", "research.limits.dev_patience",
+        "research.limits.max_parallel_runs", "research.limits.max_compute_hours"] },
       { title: "Paper", keys: ["research.limits.max_paper_rounds"] },
       { title: "Sources", keys: ["research.sources.resolvers", "research.sources.openalex_key_env"] },
     ],

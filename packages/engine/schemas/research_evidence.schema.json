@@ -1,0 +1,130 @@
+{
+  "title": "The PI's evidence for each comparison of the brief",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "entries",
+    "answers",
+    "note"
+  ],
+  "properties": {
+    "entries": {
+      "type": "array",
+      "description": "One entry per comparison you are asked to assess, by its id (Q1\u2026)",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "comparison",
+          "status",
+          "experiments",
+          "runs",
+          "text",
+          "missing"
+        ],
+        "properties": {
+          "comparison": {
+            "type": "string",
+            "description": "The brief's comparison (Q1)"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "answered",
+              "missing",
+              "open"
+            ],
+            "description": "answered: audited core test runs settle it; missing: a measurement it needs is missing and can be taken; open: it cannot be answered (say why in text)"
+          },
+          "experiments": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The experiments (I1\u2026) whose results answer it; empty when none does"
+          },
+          "runs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The core test runs (R12\u2026) of those experiments' confirmation it rests on; empty unless answered"
+          },
+          "text": {
+            "type": "string",
+            "description": "The answer in your words, with the measured values and the protocol version; or what is missing, or why it stays open"
+          },
+          "missing": {
+            "type": "array",
+            "description": "Each measurement missing (status missing only; else empty)",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "experiment",
+                "run",
+                "seeds",
+                "metric",
+                "why"
+              ],
+              "properties": {
+                "experiment": {
+                  "type": "string",
+                  "description": "I1"
+                },
+                "run": {
+                  "type": "string",
+                  "description": "A core run of its protocol"
+                },
+                "seeds": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer"
+                  },
+                  "description": "The test seeds it lacks"
+                },
+                "metric": {
+                  "type": "string",
+                  "description": "A metric of its protocol"
+                },
+                "why": {
+                  "type": "string",
+                  "description": "Why the comparison needs it"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "answers": {
+      "type": "array",
+      "description": "Your answer to each issue of the critic's check of your last version (empty the first time)",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "issue",
+          "answer"
+        ],
+        "properties": {
+          "issue": {
+            "type": "string",
+            "description": "The issue's id"
+          },
+          "answer": {
+            "type": "string",
+            "description": "What you changed, or why not"
+          }
+        }
+      }
+    },
+    "note": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "Anything else for the team, or null"
+    }
+  }
+}

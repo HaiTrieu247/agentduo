@@ -5,7 +5,7 @@
 // one gone without it lost. The evaluator, agentduo's own short run, is awaited here.
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { runProcess } from "../../agents/process.js";
 
@@ -144,9 +144,9 @@ export function runCommand(command: string, cwd: string, outputs: string): strin
   return command.split("{out}").join(shellPath(rel));
 }
 
-/** The evaluator's command for a run's outputs: `{outputs}` and `{metrics}` replaced by absolute paths. */
-export function evalCommand(command: string, outputs: string, metrics: string): string {
-  return command.split("{outputs}").join(shellPath(outputs)).split("{metrics}").join(shellPath(metrics));
+/** The evaluator's command for a run's outputs: `{outputs}` and `{metrics}` replaced by absolute paths, `{split}` by the split the run was on. */
+export function evalCommand(command: string, outputs: string, metrics: string, split: "dev" | "test" = "dev"): string {
+  return command.split("{outputs}").join(shellPath(outputs)).split("{metrics}").join(shellPath(metrics)).split("{split}").join(split);
 }
 
 /** The numbers of a metrics.json (anything else in it is left out); null: no such file, or not a JSON object. */
@@ -166,11 +166,11 @@ export function readMetrics(path: string): Record<string, number> | null {
  * Runs the frozen evaluator (in `cwd`, its frozen copy) on a run's outputs: the metrics it wrote into `metrics`, or why
  * there are none. It is agentduo's own run, approved with the batch.
  */
-export async function score(o: { command: string; cwd: string; outputs: string; metrics: string; timeoutMs: number; env?: NodeJS.ProcessEnv; signal?: AbortSignal }):
+export async function score(o: { command: string; cwd: string; outputs: string; metrics: string; timeoutMs: number; env?: NodeJS.ProcessEnv; signal?: AbortSignal; split?: "dev" | "test" }):
   Promise<{ metrics: Record<string, number> | null; error: string | null; log: string }> {
   const env = { ...(o.env ?? process.env) };
   delete env.ELECTRON_RUN_AS_NODE;
-  const cmd = evalCommand(o.command, o.outputs, o.metrics);
+  const cmd = evalCommand(o.command, o.outputs, o.metrics, o.split);
   const res = await runProcess(cmd, [], { cwd: o.cwd, timeoutMs: o.timeoutMs, shell: true, env, ...(o.signal ? { signal: o.signal } : {}), maxBufferChars: 64 * 1024 });
   const log = `$ ${cmd}\n${res.stdout}${res.stderr ? `\n[stderr]\n${res.stderr}` : ""}`;
   if (res.aborted) return { metrics: null, error: "stopped", log };
@@ -246,6 +246,24 @@ export function copyTree(from: string, to: string): void {
     mkdirSync(join(dest, ".."), { recursive: true });
     writeFileSync(dest, readFileSync(join(from, ...rel.split("/"))));
   }
+}
+
+/** What a saved copy of code/ leaves out: environments, caches, a repository's own folder. */
+const NOT_CODE = new Set([".venv", "venv", "node_modules", "__pycache__", ".git", ".mypy_cache", ".pytest_cache", ".ipynb_checkpoints", ".tox", ".ruff_cache"]);
+export const notCode = (rel: string): boolean => rel.split("/").some((x) => NOT_CODE.has(x)) || rel.endsWith(".pyc");
+
+/** Copies code/ (`from`) into `to`, made fresh, environments and caches left out: its digest and each file's SHA-256. */
+export function saveCode(from: string, to: string): { digest: string; files: Array<{ path: string; sha256: string }> } {
+  rmSync(to, { recursive: true, force: true });
+  mkdirSync(to, { recursive: true });
+  const files = filesUnder(from, notCode).map((rel) => {
+    const buf = readFileSync(join(from, ...rel.split("/")));
+    const dest = join(to, ...rel.split("/"));
+    mkdirSync(join(dest, ".."), { recursive: true });
+    writeFileSync(dest, buf);
+    return { path: rel, sha256: createHash("sha256").update(buf).digest("hex") };
+  });
+  return { digest: treeDigest(to)!, files };
 }
 
 /** Writes JSON atomically. */

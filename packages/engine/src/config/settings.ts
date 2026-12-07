@@ -254,11 +254,11 @@ const LIMIT_KEYS: Array<[keyof ConfigData["limits"], "positive" | "count" | "lim
 ];
 
 // A question shows at most 6 options, one of them "none": the shortlist is 5 at most, as research: says.
-const RESEARCH_LIMIT_KEYS: Array<[keyof typeof RESEARCH_DEFAULTS.limits, "positive" | "count" | "rounds" | "fixes", number | null]> = [
+const RESEARCH_LIMIT_KEYS: Array<[keyof typeof RESEARCH_DEFAULTS.limits, "positive" | "count" | "rounds" | "fixes" | "limit", number | null]> = [
   ["max_topics", "positive", null], ["max_ideas", "positive", null], ["shortlist", "positive", 5], ["max_idea_rounds", "positive", null],
   ["max_plan_rounds", "rounds", null], ["max_duels", "count", null],
   ["max_contract_rounds", "rounds", null], ["max_fix_rounds", "fixes", null], ["max_parallel_runs", "positive", null], ["max_paper_rounds", "rounds", null],
-  ["max_compute_hours", "positive", null],
+  ["max_compute_hours", "limit", null], ["dev_patience", "positive", null],
 ];
 
 /**

@@ -1,8 +1,9 @@
 // What a version of the paper must hold before any agent reads it (pure): every citation a source of the ledger, every
 // number a run's (\res), every pointer (\ev) to something that exists, every sentence of the parts that report results
 // pointing to its evidence, no number typed by hand in those parts, and every deviation the user granted mentioned.
+import type { PaperComparison } from "../experiments/evidence.js";
 import type { PaperBody, ResearchState, SectionKind } from "../model.js";
-import { citable } from "./latex.js";
+import { citable, type ValueOrigin } from "./latex.js";
 
 export type PaperOut = PaperBody & { note: string | null };
 
@@ -39,6 +40,36 @@ function typedNumbers(sentence: string): string[] {
   return [...bare.matchAll(/\d+(?:[.,]\d+)?\s*(?:\\%|percent|per cent)|\d+[.,]\d+/g)].map((m) => m[0]);
 }
 
+/**
+ * The brief's comparisons in the draft: each one addressed (\ev{Q1}), an open one too (the paper says it stays open);
+ * an answered one stated, somewhere it is cited, with a core test value of its experiments (\res of the confirmation):
+ * development (dev:) and extended values alone ground no main conclusion.
+ */
+function comparisonProblems(parts: ReadonlyArray<{ kind: string; text: string }>, ctx: PaperContext): string[] {
+  const problems: string[] = [];
+  const grounded = parts.filter((p) => p.kind === "abstract" || GROUNDED.has(p.kind as SectionKind));
+  const said = grounded.flatMap((p) => sentences(p.text));
+  for (const q of ctx.comparisons ?? []) {
+    const cited = said.filter((x) => keysOf(x, /ev/).includes(q.id));
+    if (!cited.length) {
+      problems.push(q.status === "answered"
+        ? `${q.id} (${q.question}) is not answered: state its answer (${q.result}) in the abstract, results or conclusion, with \\ev{${q.id}} and the confirmation's values (\\res)`
+        : `${q.id} (${q.question}) stays open (${q.text}): say so where the paper draws its conclusion, with \\ev{${q.id}}, and narrow the conclusion to what was answered`);
+      continue;
+    }
+    if (q.status !== "answered" || !ctx.origins) continue;
+    const core = cited.some((x) => keysOf(x, /res/).some((k) => {
+      const o = ctx.origins![k];
+      return !!o && (o.tier === "core" || o.tier === "verdict") && q.experiments.includes(o.experiment);
+    }));
+    if (!core) {
+      problems.push(`${q.id}'s answer rests on no core test value of ${q.experiments.join(", ")}: where you state it (with \\ev{${q.id}}), give the confirmation's ` +
+        `values (\\res{${q.experiments[0]}.<run>.<metric>.<aggregate>}); dev: values only explain how the method was chosen, extended ones the further analyses`);
+    }
+  }
+  return problems;
+}
+
 export interface PaperContext {
   state: ResearchState;
   /** The keys results.tex defines. */
@@ -47,6 +78,12 @@ export interface PaperContext {
   exists(path: string): boolean;
   /** The PI answers every issue of the review it follows. */
   owed: readonly string[];
+  /** Where each key of results.tex comes from (absent: an older run's paper, no origins checked). */
+  origins?: Record<string, ValueOrigin>;
+  /** The brief's comparisons as this paper can give them (empty: an older brief). */
+  comparisons?: readonly PaperComparison[];
+  /** The paper's experiments (their test exposures must be stated). */
+  ideas?: readonly string[];
 }
 
 export function paperProblems(d: PaperOut, ctx: PaperContext): string[] {
@@ -74,11 +111,19 @@ export function paperProblems(d: PaperOut, ctx: PaperContext): string[] {
   const claims = new Set(s.claims.filter((c) => !c.withdrawn).map((c) => c.id));
   const runs = new Set(s.runs.map((r) => r.id));
   const devs = new Set(s.deviations.map((x) => x.id));
+  const qs = new Set((ctx.comparisons ?? []).map((x) => x.id));
+  const exposures = new Set((s.exposures ?? []).map((x) => x.id));
+  const assets = new Set((s.assets ?? []).map((x) => x.id));
+  const followups = new Set((s.followups ?? []).map((x) => x.id));
   const evs = new Set(keysOf(all, /ev/));
   for (const id of evs) {
     const ok = /^C\d+$/.test(id) ? claims.has(id) : /^S\d+$/.test(id) ? sources.has(id) : /^R\d+$/.test(id) ? runs.has(id) : /^D\d+$/.test(id) ? devs.has(id)
+      : /^Q\d+$/.test(id) ? qs.has(id) : /^X\d+$/.test(id) ? exposures.has(id) : /^A\d+$/.test(id) ? assets.has(id) : /^F\d+$/.test(id) ? followups.has(id)
       : id.startsWith("code:") ? ctx.exists(id.slice(5)) : false;
-    if (!ok) problems.push(`\\ev{${id}}: ${id.startsWith("code:") ? `no file ${id.slice(5)} under the experiments' folder` : `${id} is not in a ledger (C… statements, S… sources, R… runs, D… deviations, code:<path>)`}`);
+    if (!ok) {
+      problems.push(`\\ev{${id}}: ${id.startsWith("code:") ? `no file ${id.slice(5)} under the experiments' folder` : `${id} is not in a ledger (C… statements, S… sources, R… runs, D… deviations, ` +
+        "Q… the brief's comparisons, X… test exposures, A… assets, F… follow-ups, code:<path>)"}`);
+    }
   }
   for (const p of parts.filter((x) => x.kind === "abstract" || GROUNDED.has(x.kind as SectionKind))) {
     for (const sentence of sentences(p.text)) {
@@ -88,6 +133,10 @@ export function paperProblems(d: PaperOut, ctx: PaperContext): string[] {
     }
   }
   for (const dev of s.deviations) if (!evs.has(dev.id)) problems.push(`the deviation ${dev.id} (${dev.text}) is not mentioned: say it, with \\ev{${dev.id}}`);
+  for (const x of s.exposures ?? []) {
+    if ((!ctx.ideas || ctx.ideas.includes(x.idea)) && !evs.has(x.id)) problems.push(`the test exposure ${x.id} (${x.idea}: ${x.what}) is not stated: say how it bears on the result, with \\ev{${x.id}}`);
+  }
+  problems.push(...comparisonProblems(parts, ctx));
   const given = new Set(d.answers.map((a) => a.issue));
   const missing = ctx.owed.filter((id) => !given.has(id));
   if (missing.length) problems.push(`answers must answer every issue of the review: ${missing.join(", ")} has no answer`);

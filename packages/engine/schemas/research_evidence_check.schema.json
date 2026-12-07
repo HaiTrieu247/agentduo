@@ -1,0 +1,67 @@
+{
+  "title": "A critic's check of the evidence for the brief's comparisons",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "verdict",
+    "issues",
+    "note"
+  ],
+  "properties": {
+    "verdict": {
+      "type": "string",
+      "enum": [
+        "agree",
+        "revise"
+      ],
+      "description": "agree: every entry stands on the artifacts; revise: an entry must change (an issue of blocking severity)"
+    },
+    "issues": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "key",
+          "comparison",
+          "severity",
+          "issue",
+          "evidence"
+        ],
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "Your id for the issue (e1, e2\u2026)"
+          },
+          "comparison": {
+            "type": "string",
+            "description": "The comparison (Q1) it is about"
+          },
+          "severity": {
+            "type": "string",
+            "enum": [
+              "critical",
+              "high",
+              "medium",
+              "low"
+            ]
+          },
+          "issue": {
+            "type": "string",
+            "description": "What is wrong: a run that does not hold what the entry says, a value misread, a measurement missing or invalid, an answer the runs do not settle"
+          },
+          "evidence": {
+            "type": "string",
+            "description": "Where it shows: a run (R12), or a file of the experiments' folder with its line (I1/runs/R12/outputs/metrics.json)"
+          }
+        }
+      }
+    },
+    "note": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  }
+}

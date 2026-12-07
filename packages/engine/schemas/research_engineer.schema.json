@@ -7,6 +7,7 @@
     "files",
     "environment",
     "batch",
+    "reuse",
     "answers",
     "note"
   ],
@@ -95,13 +96,14 @@
               },
               "command": {
                 "type": "string",
-                "description": "Run in code/; {out} stands for the run's output folder"
+                "description": "Run in code/; {out} stands for the run's output folder; in the develop flow also {seed} and {split} (agentduo gives each seed, and dev or test)"
               },
               "seed": {
                 "type": [
                   "integer",
                   "null"
-                ]
+                ],
+                "description": "null in the develop flow: agentduo runs each run on the protocol's seeds"
               },
               "subset": {
                 "type": "boolean",
@@ -118,6 +120,13 @@
           }
         }
       }
+    },
+    "reuse": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "The develop flow: baseline runs (by the contract's name) whose earlier measurements on dev still hold, so they do not run again (the same command, protocol and seeds); otherwise empty"
     },
     "answers": {
       "type": "array",

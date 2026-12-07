@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { IdeaPlan, ResearchState, ResearchWaiting } from "../../src/research/model.js";
 import { advisorActions } from "../../src/research/prompts.js";
 import { newResearchState } from "../../src/research/state.js";
-import { advisorProblems, type AdvisorOut } from "../../src/research/turns.js";
+import { advisorProblems, briefProblems, type AdvisorOut } from "../../src/research/turns.js";
 
 const plan = (idea: string, status: IdeaPlan["status"]): IdeaPlan => ({ idea, versions: [], critiques: [], status, frozen: null });
 
@@ -48,5 +48,32 @@ describe("drop_plans", () => {
       "action.drop_plans.ideas: I9 has no plan; only a plan not frozen can be dropped (I3, I5)",
     ]);
     expect(advisorProblems(drop("I3"), advisorActions(s, { kind: "ideas" }), s)).toEqual(["action.kind 'drop_plans' is not allowed now; allowed: none"]);
+  });
+});
+
+describe("the brief's comparisons", () => {
+  const brief = (comparisons: Array<{ id: string; question: string; evidence: string }>) => ({
+    title: "Memory in stream clustering", question: "Can peak memory drop while quality holds?", scope: [], out_of_scope: [], seeds: [], seeds_only: false,
+    evidence: "Measured runs", contribution: "A method that uses less memory at the same quality", comparisons, criteria: [{ id: "K1", criterion: "Feasibility" }],
+    cutoff: null, notes: null,
+  });
+
+  it("are Q1, Q2…, each once, each a part of the answer with the least evidence that settles it", () => {
+    expect(briefProblems(brief([
+      { id: "Q1", question: "Does peak memory drop?", evidence: "Peak memory of the method against the baseline on the same streams" },
+      { id: "Q2", question: "Does quality hold?", evidence: "NMI of both on the same streams, within the allowed loss" },
+    ]))).toEqual([]);
+    // A study that tests nothing may have none.
+    expect(briefProblems(brief([]))).toEqual([]);
+    expect(briefProblems(brief([
+      { id: "C1", question: "Memory?", evidence: "Peak memory" },
+      { id: "Q2", question: "", evidence: "NMI" },
+      { id: "Q2", question: "Quality?", evidence: " " },
+    ]))).toEqual([
+      "brief.comparisons[0].id must be Q1, Q2…",
+      "brief.comparisons[1].question is empty",
+      "brief.comparisons[2].id 'Q2' is used twice",
+      "brief.comparisons[2].evidence is empty: say what is measured, against what, on what",
+    ]);
   });
 });

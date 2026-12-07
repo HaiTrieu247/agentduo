@@ -93,10 +93,10 @@ describe("paperProblems", () => {
       "\\cite{S2}: agentduo found S2 to be another work than cited; cite another source, or leave it out",
       "\\cite{S9}: no source S9 in the ledger (cite a source by its id, S12)",
       expect.stringMatching(/^\\res\{I1\.idea\.f1\.mean\}: results\.tex has no such key \(keys: I1\.verdict, /),
-      "\\ev{R99}: R99 is not in a ledger (C… statements, S… sources, R… runs, D… deviations, code:<path>)",
-      "\\ev{C2}: C2 is not in a ledger (C… statements, S… sources, R… runs, D… deviations, code:<path>)",
+      "\\ev{R99}: R99 is not in a ledger (C… statements, S… sources, R… runs, D… deviations, Q… the brief's comparisons, X… test exposures, A… assets, F… follow-ups, code:<path>)",
+      "\\ev{C2}: C2 is not in a ledger (C… statements, S… sources, R… runs, D… deviations, Q… the brief's comparisons, X… test exposures, A… assets, F… follow-ups, code:<path>)",
       "\\ev{code:I1/x.py}: no file I1/x.py under the experiments' folder",
-      "\\ev{Q1}: Q1 is not in a ledger (C… statements, S… sources, R… runs, D… deviations, code:<path>)",
+      "\\ev{Q1}: Q1 is not in a ledger (C… statements, S… sources, R… runs, D… deviations, Q… the brief's comparisons, X… test exposures, A… assets, F… follow-ups, code:<path>)",
     ]);
   });
 

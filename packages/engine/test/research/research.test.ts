@@ -15,6 +15,7 @@ import { testConfig, userDataEnv } from "../helpers/config.js";
 import { FakeClis } from "../helpers/fake-clis.js";
 import { fakeServer } from "../helpers/fake-server.js";
 import { outClaim, outSource, researchOut } from "../helpers/research-builders.js";
+import { CO_SCIENTIST, decider, fixture, gapsStart, ideaOut, ideasStart, plansStart, recorded, SCIENTIST_TWO, surveyStart, verdict, webSearch } from "../helpers/research-scenarios.js";
 import { tempDir } from "../helpers/tmp.js";
 
 let t: { path: string; cleanup(): void };
@@ -37,43 +38,13 @@ afterEach(() => {
   t.cleanup();
 });
 
-/**
- * Answers every request with its first option (approve), or with `script`'s answer for its header: options (`[]`: none),
- * with your own words or not (an option and its details, or words alone, as the screens send them). A gate between two
- * phases is answered "Stop here" (its last option) unless the script says otherwise; an open question, "an answer".
- */
-function decider(script: Record<string, Array<{ option: number | number[]; text?: string; first?: () => void }>> = {}): ClarificationDecider & { asked: ClarificationRequest[] } {
-  const asked: ClarificationRequest[] = [];
-  return {
-    asked,
-    askClarification: async ({ request }): Promise<ClarificationResponse> => {
-      asked.push(request);
-      const q = request.questions[0]!;
-      const next = script[q.header]?.shift() ?? (q.options.length ? { option: q.header === "Next phase" ? q.options.length - 1 : 0 } : { option: [], text: "an answer" });
-      next.first?.();
-      const picked = (Array.isArray(next.option) ? next.option : [next.option]).map((i) => q.options[i]!.id);
-      return {
-        kind: "answered", answers: request.questions.map((qq) => qq === q
-          ? { questionId: qq.id, optionIds: picked, otherText: next.text ?? null }
-          : { questionId: qq.id, optionIds: qq.options.length ? [qq.options[0]!.id] : [], otherText: qq.options.length ? null : "an answer" }),
-      };
-    },
-  };
-}
-
-const fixture = (name: string) => readFileSync(join(import.meta.dirname, "..", "fixtures", "research", name), "utf8");
 /** A folder as a chat link names it: with `/` on every OS (the dossier's folder is kept with the OS's separator). */
 const linkDir = (dir: string) => dir.replace(/\\/g, "/");
 
-/** arXiv and Crossref as recorded (packages/engine/test/fixtures/research): every other request fails, as with no network. */
-const recorded = (async (input: string | URL | Request) => {
-  const url = String(input instanceof Request ? input.url : input);
-  if (url.includes("export.arxiv.org")) return new Response(fixture("arxiv-batch.xml"));
-  return new Response("not recorded", { status: 503 });
-}) as typeof fetch;
-
 function researchRun(o: {
   decider?: ClarificationDecider; request?: string; parallel?: number; latexmk?: boolean; summary?: boolean; limits?: Partial<ResearchLimits>; env?: Record<string, string>;
+  /** develop: the develop flow; by default these tests start experiments as an older run did (contract, pilot, full batch). */
+  flow?: "develop";
 } = {}) {
   const cfg = testConfig(fake, { gates: [] });
   cfg.research.max_parallel = o.parallel ?? 1;
@@ -82,35 +53,19 @@ function researchRun(o: {
   return ResearchRun.create({
     runsDir: join(workspace, ".agentduo", "runs"), request: o.request ?? "What is known about position bias in LLM judges?", cfg, workspace, bus,
     decider: o.decider, env: { ...process.env, ...userDataEnv(join(t.path, "data")), ...o.env }, fetch: recorded, sleep: async () => undefined, pollMs: 20,
-    remotePollMs: 20, latexmk: () => o.latexmk ?? false,
+    remotePollMs: 20, latexmk: () => o.latexmk ?? false, ...(o.flow ? {} : { flow: "contract" as const }),
   });
 }
 
 /** The same run again in a new process (a /resume, a /research continue). */
-function resumed(run: ResearchRun, decide?: ClarificationDecider, env: Record<string, string> = {}) {
+function resumed(run: ResearchRun, decide?: ClarificationDecider, env: Record<string, string> = {}, flow?: "develop") {
   return ResearchRun.resume({
     runsDir: join(workspace, ".agentduo", "runs"), id: run.id, workspace, bus, decider: decide, env: { ...process.env, ...userDataEnv(join(t.path, "data")), ...env },
-    fetch: recorded, sleep: async () => undefined, pollMs: 20, remotePollMs: 20, latexmk: () => false,
+    fetch: recorded, sleep: async () => undefined, pollMs: 20, remotePollMs: 20, latexmk: () => false, ...(flow ? {} : { flow: "contract" as const }),
   });
 }
 
-const CO_SCIENTIST = outSource("s1", "arXiv:2502.18864", "Accelerating scientific discovery with Co-Scientist");
-const SCIENTIST_TWO = outSource("s1", "https://arxiv.org/abs/2609.19644", "ScientistTwo: Pioneering the Human Knowledge Frontier with Autonomous AI");
-const webSearch = (query = "position bias llm judge") => ({ tool: "WebSearch", input: { query } });
 const denied = { tool: "WebSearch", input: { query: "x" }, error: true, result: "Claude requested permissions to use WebSearch, but you haven't granted it yet." };
-
-/** The brief approved and two topics, one per scout: scout-1 on Claude, scout-2 on Codex. */
-const surveyStart = (over: Record<string, unknown[]> = {}) => ({
-  research_advisor_conversation: [{ output: researchOut.advisor.brief() }],
-  research_topics: [{ output: researchOut.topics() }],
-  "research_survey:scout-1": [{ activities: [webSearch()], output: researchOut.survey({ sources: [CO_SCIENTIST], claims: [outClaim("c1", "Debates remove position bias [s1].", "s1")] }) }],
-  "research_survey:scout-2": [{ activities: [{ web: "autonomous research agents" }], output: researchOut.survey({
-    sources: [SCIENTIST_TWO], claims: [outClaim("c1", "ScientistTwo writes papers with their code [s1].", "s1")], summary: "Systems now write whole papers [c1].",
-  }) }],
-  "research_support:critic-1": [{ output: researchOut.support(["C1"]) }],
-  "research_support:critic-2": [{ output: researchOut.support(["C2"]) }],
-  ...over,
-});
 
 /** Stops the run as soon as it reaches `phase` (the later phases are other tests'). */
 function stopAt(run: ResearchRun, phase: ResearchPhase): void {
@@ -336,36 +291,6 @@ describe("a research run: the survey", () => {
 });
 
 /** After the survey: the PI's gap map (G1 open, G2 closed by S1), its statement checked, and the critics' answers. */
-const gapsStart = (over: Record<string, unknown[]> = {}) => surveyStart({
-  research_gaps: [{ output: {
-    gaps: [
-      { key: "g1", statement: "No judge is debiased by swapping twice", kind: "unexplored", nearest: ["S1"], why_open: "Only one swap is measured [c1].", rests_on: ["c1"] },
-      { key: "g2", statement: "Agents do not write papers", kind: "limitation", nearest: ["S2"], why_open: "So it seems [c1].", rests_on: ["c1"] },
-    ],
-    sources: [], claims: [outClaim("c1", "Only one swap is measured.", "S1", { kind: "reported" })],
-  } }],
-  "research_support:critic-1": [{ output: researchOut.support(["C1"]) }, { output: researchOut.support(["C3"]) }],
-  research_gap_check: [{ output: { verdicts: [{ gap: "G1", verdict: "open", counter: [], note: null }, { gap: "G2", verdict: "closed", counter: ["S2"], note: "S2 writes papers" }], sources: [] } }],
-  ...over,
-});
-
-const ideaOut = (key: string, title: string, gap = "G1") => ({
-  key, gap, title, hypothesis: `${title} works`, prediction: "Bias halves", approach: "Swap and average", nearest: [{ source: "S1", difference: "S1 swaps once" }], pitch: `Pitch: ${title}`,
-});
-const verdict = (idea: string, v: "novel" | "incremental" | "known", duplicate: string | null = null) => ({ idea, verdict: v, closest: ["S1"], duplicate_of: duplicate, note: null });
-
-/** Two rounds of ideas: in the first, I2 is known and I4 duplicates I1 (two left); the second adds I5 and I6. */
-const ideasStart = (over: Record<string, unknown[]> = {}) => gapsStart({
-  "research_ideas:scout-1": [{ output: { ideas: [ideaOut("i1", "Double swap"), ideaOut("i2", "Single swap")], sources: [] } }, { output: { ideas: [ideaOut("i1", "Swap and vote")], sources: [] } }],
-  "research_ideas:scout-2": [{ output: { ideas: [ideaOut("i1", "Calibrated swap"), ideaOut("i2", "Double swapping")], sources: [] } }, { output: { ideas: [ideaOut("i1", "Debate judge")], sources: [] } }],
-  "research_novelty:critic-1": [{ output: { verdicts: [verdict("I1", "novel"), verdict("I2", "known")], sources: [] } }, { output: { verdicts: [verdict("I5", "novel")], sources: [] } }],
-  "research_novelty:critic-2": [{ output: { verdicts: [verdict("I3", "novel"), verdict("I4", "novel", "I1")], sources: [] } }, { output: { verdicts: [verdict("I6", "incremental")], sources: [] } }],
-  "research_ranking:critic-1": [{ output: researchOut.ranking(["I1", "I3", "I5", "I6"]) }],
-  "research_ranking:critic-2": [{ output: researchOut.ranking(["I1", "I3", "I5", "I6"]) }],
-  research_advisor_ideas: [{ output: researchOut.advisor.none("Four ideas are worth a look; the critics agree on the order.") }],
-  ...over,
-});
-
 describe("a research run: gaps and ideas", () => {
   it("maps the gaps, has a critic try to close each, proposes and checks ideas in rounds, ranks them, and asks you to choose", async () => {
     fake.setScenario(ideasStart());
@@ -454,14 +379,6 @@ describe("a research run: gaps and ideas", () => {
 });
 
 /** From a chosen I1 to a signed dossier: the PI's plan, a critique that asks for a strong baseline, the revision it passes. */
-const plansStart = (over: Record<string, unknown[]> = {}) => ideasStart({
-  research_plan: [{ output: researchOut.plan() }, { output: researchOut.plan({ answers: [researchOut.answer("p1", "Added MT-Bench's judge as a baseline")] }) }],
-  research_critique: [{ output: researchOut.critique("revise") }, { output: researchOut.critique("pass") }],
-  research_advisor_summary: [{ output: researchOut.advisor.summary("One idea is worth testing: debates remove position bias [C1].") }],
-  research_advisor_report: [{ output: researchOut.advisor.report() }],
-  ...over,
-});
-
 /** A revised plan that answers the critique's issues `keys`. */
 const answering = (...keys: string[]) => researchOut.plan({
   plan: { ...Object.fromEntries(Object.keys(researchOut.plan().plan).map((k) => [k, null])), steps: ["Collect", `Judge (${keys.join(", ")})`] },
@@ -1103,7 +1020,7 @@ describe("a research run: experiments and the paper", () => {
     // The critic's session was given v1: it is sent the changes, line by line, the files of eval/ too, not the contract again.
     expect(check).toContain("## The contract, v2\nThe contract of your last check (v1), changed as shown below.");
     expect(check).toContain("## What changed from v1\nChanged: notes (for k1); evaluator (for k1).\nUnchanged, as v1 had them: metrics, runs, seeds, " +
-      "aggregate, supports, refutes, eval.\n### The contract\n  (11 unchanged)\n+ Notes: The margin is the plan's\n### eval/score.mjs\n  (4 unchanged)\n+\n+ // v2");
+      "aggregate, supports, refutes, eval, comparisons, datasets, baselines, primary, constraints, dev_seeds, check_seeds, tuning.\n### The contract\n  (20 unchanged)\n+ Notes: The margin is the plan's\n### eval/score.mjs\n  (4 unchanged)\n+\n+ // v2");
     expect(check).toContain("Review the revision, not the contract anew");
   }, 60_000);
 
@@ -1183,8 +1100,8 @@ describe("a research run: experiments and the paper", () => {
 
   it("a pilot the critic still sends back at the fix limit stops without a verdict and asks you; until agreed, the fixes go on while the findings shrink", async () => {
     const two = [
-      { key: "f1", severity: "high", issue: "The baseline reads the test labels", evidence: "code/run.mjs:3" },
-      { key: "f2", severity: "high", issue: "The seed is ignored", evidence: "code/run.mjs:4" },
+      { key: "f1", severity: "high", protocol: null, issue: "The baseline reads the test labels", evidence: "code/run.mjs:3" },
+      { key: "f2", severity: "high", protocol: null, issue: "The seed is ignored", evidence: "code/run.mjs:4" },
     ];
     fake.setScenario(stagesStart({
       research_code: [
@@ -1273,7 +1190,9 @@ describe("a research run: experiments and the paper", () => {
     expect(again.continueStage()).toBeNull();
     expect(again.state).toMatchObject({ stage: 2, phase: "EXPERIMENTS" });
     expect(await again.run()).toBe("done");
-    expect(d.asked.map(header)).toEqual(["Fixes", "Batch B4", "Batch B5", "Next phase"]);
+    // The new paper's setup is asked again: the same one, approved, or a change you ask the advisor for.
+    expect(d.asked.map(header)).toEqual(["Fixes", "Batch B4", "Batch B5", "Next phase", "Paper setup"]);
+    expect(d.asked[4]!.questions[0]!.question).toMatch(/^For the new paper: Approve paper setup v1\?/);
     expect(d.asked[0]!.questions[0]!.question).toContain("The critic still asks for a fix of I1's pilot (B2) after 2 fix round(s) (at most 2)");
     expect(fake.calls("research_code")[2]!.prompt).toContain("f1 [high] The baseline reads the test labels");
     const s = again.state;
@@ -1290,6 +1209,76 @@ describe("a research run: experiments and the paper", () => {
     expect(s.written!.files.map((f) => f.path)).toEqual(expect.arrayContaining(["paper-1/main.tex", "paper/main.tex"]));
     expect(readFileSync(join(dir, "EXPERIMENTS.md"), "utf8")).toContain("**Verdict:** supported");
     expect(s.told.filter((t) => t === "phase 3")).toHaveLength(1);
+  }, 120_000);
+
+  it("/research continue on a run whose paper is written writes a new paper, the earlier set aside, under a setup asked again (anonymous this time)", async () => {
+    const scenario = stagesStart({
+      research_advisor_paper_setup: [{ output: researchOut.advisor.paperSetup({ anonymous: false }) }],
+      research_paper: [{ output: researchOut.paper() }],
+      research_paper_review: [{ output: researchOut.paperReview(8) }],
+    });
+    fake.setScenario(scenario);
+    const run = researchRun({ decider: decider({ Ideas: [{ option: [0] }], "Next phase": [{ option: [0] }, { option: [0] }] }) });
+    expect(await run.run()).toBe("done");
+    expect(run.state).toMatchObject({ stage: 3, phase: "DONE", approvedPaperSetup: 1 });
+    const dir = join(workspace, run.state.written!.dir);
+    expect(readFileSync(join(dir, "paper", "main.tex"), "utf8")).toContain("\\author{} % agentduo writes no name");
+    // Your words at the gate reach the advisor, which writes the new setup before any is asked.
+    const talked = fake.calls("research_advisor_conversation").length;
+    fake.setScenario({
+      ...scenario,
+      research_advisor_conversation: [...Array.from({ length: talked }, () => ({ output: researchOut.advisor.brief() })), { output: researchOut.advisor.paperSetup({ anonymous: true }) }],
+    });
+    const d = decider({ "Next phase": [{ option: [0], text: "Anonymous this time, for a blind review" }] });
+    const again = resumed(run, d);
+    expect(again.continueStage()).toBeNull();
+    expect(again.state).toMatchObject({ stage: 2, phase: "EXPERIMENTS" });
+    expect(await again.run()).toBe("done");
+    expect(d.asked.map(header)).toEqual(["Next phase", "Paper setup"]);
+    expect(d.asked[0]!.questions[0]!.question).toContain("Write the paper again?");
+    expect(d.asked[0]!.questions[0]!.options.at(-1)).toMatchObject({ label: "Stop here", description: "The paper written so far stays as it is" });
+    expect(d.asked[1]!.questions[0]!.question).toMatch(/^For the new paper: Approve paper setup v2\? LaTeX's article, in English, anonymous;/);
+    const advisor = fake.calls("research_advisor_conversation").at(-1)!.prompt;
+    expect(advisor).toContain("(going on to the paper) Anonymous this time, for a blind review");
+    expect(advisor).toContain("Papers written before, set aside in the dossier: paper-1/ (on I1).");
+    const s = again.state;
+    expect(s).toMatchObject({ stage: 3, phase: "DONE", approvedPaperSetup: 2 });
+    expect(s.paperSetups.map((u) => u.anonymous)).toEqual([false, true]);
+    expect(s.decisions.filter((x) => x.kind === "gate").at(-1)!.text).toBe("went on to the paper with I1 (the earlier paper moved to paper-1/): Anonymous this time, for a blind review");
+    expect(s.earlierPapers).toEqual([{ folder: "paper-1", at: expect.any(String), ideas: ["I1"], best: 1 }]);
+    expect(readFileSync(join(dir, "paper", "main.tex"), "utf8")).toContain("\\author{Anonymous}");
+    expect(readFileSync(join(dir, "paper-1", "main.tex"), "utf8")).toContain("\\author{} % agentduo writes no name");
+    expect(fake.calls("research_paper")).toHaveLength(2);
+    expect(s.told.filter((t) => t === "phase 3")).toHaveLength(1);
+  }, 120_000);
+
+  it("/research continue on a run whose paper is written, stopped at the gate: the paper stays, and it can be asked again", async () => {
+    fake.setScenario(stagesStart({
+      research_advisor_paper_setup: [{ output: researchOut.advisor.paperSetup() }],
+      research_paper: [{ output: researchOut.paper() }],
+      research_paper_review: [{ output: researchOut.paperReview(8) }],
+    }));
+    const run = researchRun({ decider: decider({ Ideas: [{ option: [0] }], "Next phase": [{ option: [0] }, { option: [0] }] }) });
+    expect(await run.run()).toBe("done");
+    // The autopilot drove until the paper was written: writing it again is yours, so /research continue turns it off.
+    const file = join(workspace, ".agentduo", "runs", "research", run.id, "state.json");
+    const saved = JSON.parse(readFileSync(file, "utf8"));
+    saved.autopilot = { on: true, at: saved.updatedAt ?? new Date().toISOString(), place: "local", remote: null, hours: 2, runMinutes: null, parallel: null,
+      budget: { tokens: null, cost: null }, paper: "", retries: 0, held: null, checked: null, keyReady: false, serverProblem: null, guided: false };
+    writeFileSync(file, JSON.stringify(saved));
+    const d = decider();
+    const again = resumed(run, d);
+    expect(again.continueStage()).toBeNull();
+    expect(again.state.autopilot!.on).toBe(false);
+    expect(again.state.decisions.at(-1)!.text).toBe("turned the autopilot off: the paper is written again on your answers");
+    expect(await again.run()).toBe("done");
+    expect(d.asked.map(header)).toEqual(["Next phase"]);
+    const s = again.state;
+    expect(s.decisions.filter((x) => x.kind === "gate").at(-1)!.text).toBe("stopped before the paper");
+    expect(s.paper).toMatchObject({ status: "done", best: 1 });
+    expect(s.earlierPapers).toBeUndefined();
+    expect(existsSync(join(workspace, s.written!.dir, "paper", "main.tex"))).toBe(true);
+    expect(resumed(run, decider()).continueStage()).toBeNull();
   }, 120_000);
 
   it("a run setup with no run on this machine needs none of its hardware and may set no time limit; with a run here, it needs the hardware", async () => {

@@ -1,0 +1,176 @@
+{
+  "title": "The engineer's assets: the data, baselines and metrics, fetched and checked by a batch",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "summary",
+    "files",
+    "assets",
+    "environment",
+    "batch",
+    "answers",
+    "note"
+  ],
+  "properties": {
+    "summary": {
+      "type": "string",
+      "description": "What you wrote or changed, in a few lines"
+    },
+    "files": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "The files you wrote or changed, relative to the experiment's folder"
+    },
+    "assets": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "kind",
+          "source",
+          "version",
+          "homemade",
+          "checks"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Its name, as assets.json gives it (the contract's dataset or baseline name, a metric's key, a library's package)"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "dataset",
+              "baseline",
+              "metric",
+              "library"
+            ]
+          },
+          "source": {
+            "type": "string",
+            "description": "Where it comes from: a package and its index, a repository, a dataset's page or DOI"
+          },
+          "version": {
+            "type": "string",
+            "description": "The version pinned: a package's version, a repository's commit, a dataset's release"
+          },
+          "homemade": {
+            "type": "boolean",
+            "description": "Written here because no established implementation exists (the critic checks it against its paper)"
+          },
+          "checks": {
+            "type": "string",
+            "description": "What the batch checks about it: a published number reproduced, a metric against its reference on a small case, the counts the protocol needs"
+          }
+        }
+      },
+      "description": "Every asset of the protocol: each dataset, each baseline, each metric's implementation, each library the code relies on"
+    },
+    "environment": {
+      "anyOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "files",
+            "check",
+            "install"
+          ],
+          "properties": {
+            "files": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "The files that list what the code needs (code/requirements.txt), relative to the experiment's folder"
+            },
+            "check": {
+              "type": "string",
+              "description": "Run in code/: exits 0 only when everything the runs need is there (the language's version, each package, each tool)"
+            },
+            "install": {
+              "type": "string",
+              "description": "Run in code/: installs what is missing, without a password or a prompt"
+            }
+          }
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "What the code needs on the machine its runs run on; null only when it needs nothing beyond what the language itself comes with"
+    },
+    "batch": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "runs"
+      ],
+      "properties": {
+        "runs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "name",
+              "purpose",
+              "command",
+              "minutes"
+            ],
+            "properties": {
+              "name": {
+                "type": "string",
+                "description": "A short name of the run (fetch_pairs, check_baselines)"
+              },
+              "purpose": {
+                "type": "string"
+              },
+              "command": {
+                "type": "string",
+                "description": "Run in code/; {out} stands for the run's output folder, where it writes assets.json"
+              },
+              "minutes": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "description": "Your estimate"
+              }
+            }
+          }
+        }
+      }
+    },
+    "answers": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "finding",
+          "answer"
+        ],
+        "properties": {
+          "finding": {
+            "type": "string"
+          },
+          "answer": {
+            "type": "string"
+          }
+        }
+      },
+      "description": "What you did about each finding of the review that sent the code back"
+    },
+    "note": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  }
+}

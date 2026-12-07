@@ -63,7 +63,8 @@ export const plan = (ideaId: string, over: Partial<IdeaPlan> = {}): IdeaPlan => 
 const briefOut = (over: Record<string, unknown> = {}) => ({
   title: "Position bias in LLM judges", question: "How can pairwise LLM judging be made robust to position bias?",
   scope: ["LLM-as-a-judge"], out_of_scope: ["human studies"], seeds: [], seeds_only: false,
-  evidence: "Papers with measured results", criteria: [{ id: "K1", criterion: "Novelty" }, { id: "K2", criterion: "Feasibility" }], cutoff: null, notes: null, ...over,
+  evidence: "Papers with measured results", contribution: "A way to make pairwise judging robust to position bias",
+  comparisons: [{ id: "Q1", question: "Does the method reduce position bias?", evidence: "Accuracy of the method against the single-order baseline, on the same pairs" }], criteria: [{ id: "K1", criterion: "Novelty" }, { id: "K2", criterion: "Feasibility" }], cutoff: null, notes: null, ...over,
 });
 
 export const outSource = (key: string, ident: string, title: string) => ({ key, ident, title, authors: [], year: 2025 });
@@ -94,8 +95,15 @@ export const researchOut = {
   /** An experiment's contract: accuracy (higher is better) of `idea` against `baseline`, two seeds; the evaluator is score.mjs. */
   contract: (over: Record<string, unknown> = {}) => ({
     contract: {
-      metrics: [{ key: "acc", description: "Accuracy on the test pairs", better: "higher" }],
-      runs: [{ name: "baseline", kind: "baseline", purpose: "Single order" }, { name: "idea", kind: "idea", purpose: "Swap and average" }],
+      metrics: [{ key: "acc", description: "Accuracy on the test pairs", better: "higher", reference: "scikit-learn 1.5.2 accuracy_score" }],
+      runs: [{ name: "baseline", kind: "baseline", purpose: "Single order", tier: "core" }, { name: "idea", kind: "idea", purpose: "Swap and average", tier: "core" }],
+      comparisons: [{ brief: "Q1", runs: ["idea", "baseline"], metrics: ["acc"], how: "The idea's accuracy against the baseline's, on the same pairs and seeds" }],
+      datasets: [{
+        name: "pairs", source: "https://example.org/judge-pairs", version: "1.0", license: "CC-BY-4.0", needs: "At least 4 labelled pairs in each split",
+        dev: ["data/dev.json"], test: ["data/test.json"],
+      }],
+      baselines: [{ run: "baseline", source: "the judge-lib package", version: "1.2.0", reproduces: null }],
+      primary: { metric: "acc", across: "one dataset", min_gain: 0.01 }, constraints: [], dev_seeds: [1, 2], check_seeds: [], tuning: "Each method with its defaults; no search",
       seeds: 2, aggregate: "mean",
       supports: [{ of: "idea", metric: "acc", op: ">", value: null, vs: "baseline", margin: 0.05 }],
       refutes: [{ of: "idea", metric: "acc", op: "<=", value: null, vs: "baseline", margin: 0 }],
@@ -105,16 +113,41 @@ export const researchOut = {
   }),
   contractCheck: (verdict: "pass" | "revise" = "pass") => ({
     verdict, issues: verdict === "pass" ? [] : [{
-      key: "k1", severity: "high", kind: "rule", issue: "The rule is looser than the plan", parts: ["supports"], unsettled: "The margin is still smaller than the plan's",
+      key: "k1", severity: "high", kind: "rule", protocol: null, issue: "The rule is looser than the plan", parts: ["supports"], unsettled: "The margin is still smaller than the plan's",
       late_reason: null,
     }],
   }),
   engineer: (runs: Array<Record<string, unknown>> = [
     { name: "baseline", kind: "baseline", purpose: "Single order", command: "node run.mjs baseline {out}", seed: 1, subset: true, minutes: 1 },
     { name: "idea", kind: "idea", purpose: "Swap and average", command: "node run.mjs idea {out}", seed: 1, subset: true, minutes: 1 },
-  ], over: Record<string, unknown> = {}) => ({ summary: "run.mjs writes predictions", files: ["code/run.mjs"], environment: null, batch: { runs }, answers: [], note: null, ...over }),
+  ], over: Record<string, unknown> = {}) => ({ summary: "run.mjs writes predictions", files: ["code/run.mjs"], environment: null, batch: { runs }, reuse: [], answers: [], note: null, ...over }),
+  /** The PI's proposal of development round `version`. */
+  devProposal: (version = "v2", over: Record<string, unknown> = {}) => ({
+    version, analysis: "The last version lost to the baseline on the hard pairs", observation: "The log shows the state grows each step", evidence: "runs/R5/stdout.log",
+    change: "Discard the state after each step", measure: "acc against the incumbent on the dev seeds", note: null, protocol: null, ...over,
+  }),
+  /** The PI's evidence: each entry as given (`{ comparison, status, experiments, runs, text, missing }`), Q1 answered by I1 when none. */
+  evidence: (entries: Array<Record<string, unknown>> = [{ comparison: "Q1", status: "answered", experiments: ["I1"], runs: ["R1"], text: "I1's confirmation settles it", missing: [] }],
+    over: Record<string, unknown> = {}) => ({
+    entries: entries.map((x) => ({ experiments: [], runs: [], text: "As the runs show", missing: [], ...x })), answers: [], note: null, ...over,
+  }),
+  /** A critic's check of the evidence. */
+  evidenceCheck: (verdict: "agree" | "revise" = "agree", issues: Array<Record<string, unknown>> = []) => ({
+    verdict, issues: issues.map((x, i) => ({ key: `e${i + 1}`, comparison: "Q1", severity: "high", issue: "The value is misread", evidence: "I1/runs/R1/metrics.json", ...x })), note: null,
+  }),
+  /** The engineer's assets: the protocol's dataset and baseline, fetched by one run that writes assets.json. */
+  assets: (runs: Array<Record<string, unknown>> = [
+    { name: "fetch", purpose: "Fetch the pairs, split them, check the baseline", command: "node assets.mjs {out}", minutes: 1 },
+  ], over: Record<string, unknown> = {}) => ({
+    summary: "assets.mjs fetches the pairs and checks the baseline", files: ["code/assets.mjs"],
+    assets: [
+      { name: "pairs", kind: "dataset", source: "https://example.org/pairs", version: "2024-01", homemade: false, checks: "dev and test hold 2 pairs each" },
+      { name: "baseline", kind: "baseline", source: "the judge-lib package", version: "1.2.0", homemade: false, checks: "reproduces 0.70 on the pairs" },
+    ],
+    environment: null, batch: { runs }, answers: [], note: null, ...over,
+  }),
   runReview: (verdict: "good" | "fix" | "bad" = "good", findings: Array<Record<string, unknown>> = verdict === "good" ? [] : [
-    { key: "f1", severity: "high", issue: "The baseline reads the test labels", evidence: "code/run.mjs:3" },
+    { key: "f1", severity: "high", protocol: null, issue: "The baseline reads the test labels", evidence: "code/run.mjs:3" },
   ]) => ({ verdict, findings, note: null }),
   paper: (over: Record<string, unknown> = {}) => ({
     title: "Swapping twice halves position bias", abstract: "Swapping and averaging changes accuracy to \\res{I1.idea.acc.mean} \\ev{R3}.",

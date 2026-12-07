@@ -14,7 +14,8 @@ import type { PaperSetup, ResearchState, ResearchWaiting } from "../model.js";
 import { outOfRounds } from "../rounds.js";
 import { approvedBrief, nowIso } from "../state.js";
 import { paperProblems, type PaperOut } from "./ground.js";
-import { dataCsv, mainTex, refsBib, resultsTex, resultValues } from "./latex.js";
+import { dataCsv, mainTex, refsBib, resultEntries, resultsTex, resultValues, type ValueOrigin } from "./latex.js";
+import { paperComparisons, type PaperComparison } from "../experiments/evidence.js";
 import { paperPrompt, paperReviewPrompt } from "./prompts.js";
 import { keepRevision, paperReviewProblems, reviewDoc, type PaperReviewOut } from "./review.js";
 
@@ -57,8 +58,30 @@ export class PaperStage {
   }
 
   /**
-   * The paper written before /research continue reopened phase 2: set aside in paper-<n>/ of the dossier (its drafts too,
-   * in the run's folder), so the next one starts afresh beside it. Returns that folder.
+   * /research continue on a run whose paper is written: back to the end of phase 2, so the gate to the paper is asked
+   * again (the gates before it count no more); the paper it starts is a new one, the one written set aside (`setAside`).
+   */
+  reopen(): void {
+    const s = this.s;
+    s.reopenedAfter = s.gates.length;
+    s.stage = 2;
+    s.answered = s.answered.filter((n) => n !== 3);
+    s.told = s.told.filter((x) => x !== "phase 3");
+    // The autopilot drove until the paper was written: writing it again is yours to decide (its gate, its setup), or it
+    // would go on with every result and the setup as it was. /research autopilot on hands it back.
+    const ap = s.autopilot;
+    if (ap?.on) {
+      ap.on = false;
+      s.decisions.push({ kind: "autopilot", at: nowIso(), text: "turned the autopilot off: the paper is written again on your answers" });
+      this.h.autopilotLine("off: the paper is written again on your answers (the gate, its setup); /research autopilot on hands them back.");
+    }
+    this.progress();
+  }
+
+  /**
+   * The paper written before /research continue reopened phase 2 or the paper: set aside in paper-<n>/ of the dossier
+   * (its drafts too, in the run's folder), so the next one starts afresh beside it, under a paper setup you approve
+   * again (the same, or the advisor's new version: anonymous this time, another template…). Returns that folder.
    */
   setAside(): string {
     const s = this.s;
@@ -72,6 +95,7 @@ export class PaperStage {
     if (existsSync(join(this.h.storeDir, "paper"))) renameSync(join(this.h.storeDir, "paper"), join(this.h.storeDir, folder));
     s.earlierPapers = [...(s.earlierPapers ?? []), { folder, at: nowIso(), ideas: [...p.ideas], best: p.best }];
     s.paper = null;
+    s.approvedPaperSetup = null;
     return folder;
   }
 
@@ -116,9 +140,10 @@ export class PaperStage {
 
   private setupQuestion(): ClarificationQuestion {
     const u = latestPaperSetup(this.s)!;
+    const again = this.s.earlierPapers?.length ? "For the new paper: " : "";
     return {
       id: "decision", header: "Paper setup", multiSelect: false,
-      question: `Approve paper setup v${u.version}? ${u.template ? `Template ${u.template}` : "LaTeX's article"}, in ${u.language}${u.pages ? `, at most ${u.pages} pages` : ""}, ` +
+      question: `${again}Approve paper setup v${u.version}? ${u.template ? `Template ${u.template}` : "LaTeX's article"}, in ${u.language}${u.pages ? `, at most ${u.pages} pages` : ""}, ` +
         `${u.anonymous ? "anonymous" : "no author written"}; ${u.compile ? "agentduo compiles each version here with `latexmk -pdf`" : "agentduo does not compile it"}.`,
       options: [{ id: APPROVE, label: "Approve", description: "The PI writes the paper" }, { id: CHANGE, label: "Ask for changes", description: "Tell the advisor what to change, in your own words" }],
     };
@@ -142,6 +167,7 @@ export class PaperStage {
 
   // ------------------------------------------------------------------ steps and jobs
 
+  /** `advisorBusy`: the advisor is at work, or has your words still to read (they may change the setup asked about). */
   advance(advisorBusy: boolean): boolean {
     const s = this.s;
     const u = latestPaperSetup(s);
@@ -211,6 +237,16 @@ export class PaperStage {
     return resultValues(this.s, this.s.paper!.ideas);
   }
 
+  private origins(): Record<string, ValueOrigin> {
+    return Object.fromEntries(Object.entries(resultEntries(this.s, this.s.paper!.ideas)).map(([k, v]) => [k, v.origin]));
+  }
+
+  /** The brief's comparisons as this paper can give them (none for an older brief, or a run without the evidence). */
+  private comparisons(): PaperComparison[] {
+    const s = this.s;
+    return s.experiments.some((e) => e.flow) ? paperComparisons(s, approvedBrief(s)?.comparisons ?? [], s.paper!.ideas) : [];
+  }
+
   /** Writes a version's files into its draft folder (fresh): the template's, then agentduo's. */
   private writeDraft(version: number, body: PaperOut, u: PaperSetup): string {
     const s = this.s;
@@ -270,14 +306,18 @@ export class PaperStage {
     const review = p.reviews.find((r) => r.version === p.versions.length) ?? null;
     const owed = review ? review.issues.map((x) => x.id) : [];
     const values = this.values();
+    const origins = this.origins();
+    const comparisons = this.comparisons();
     const dossier = s.written!.dir;
     const experiments = join(this.h.workspace, dossier, "experiments");
     const out = await this.h.call<PaperOut>(pi, "paper", "research_paper", (session) => paperPrompt({
       ...this.h.parts(pi), ...session, brief: approvedBrief(s)!, ideas: p.ideas, values, setup: u, documentclass: this.documentclass(u), dossier, last, review,
-      compileErrors: p.compileErrors, maxRounds: this.h.cfg.research.limits.max_paper_rounds, version,
+      compileErrors: p.compileErrors, maxRounds: this.h.cfg.research.limits.max_paper_rounds, version, origins, comparisons,
     }), {
       unit: "paper", purpose: "paper", cwd: join(this.h.workspace, dossier), title: `Write the paper, version ${version}`,
-      check: (d) => paperProblems(d, { state: s, values, owed, exists: (path) => !path.includes("..") && existsSync(join(experiments, ...path.split("/"))) }),
+      check: (d) => paperProblems(d, {
+        state: s, values, owed, exists: (path) => !path.includes("..") && existsSync(join(experiments, ...path.split("/"))), origins, comparisons, ideas: p.ideas,
+      }),
     });
     if (p.status !== "writing" || p.versions.length !== version - 1) return;
     const body = { title: out.title.trim(), abstract: out.abstract.trim(), sections: out.sections.map((x) => ({ ...x, title: x.title.trim() })), answers: out.answers };
@@ -323,7 +363,7 @@ export class PaperStage {
     const draft = this.draftDir(version);
     const out = await this.h.call<PaperReviewOut>(m, "paper_review", "research_paper_review", (session) => paperReviewPrompt({
       ...this.h.parts(m), ...session, brief: approvedBrief(s)!, ideas: p.ideas, values: this.values(), body, version, dossier, draft,
-      pdf: existsSync(join(draft, "main.pdf")) ? join(draft, "main.pdf") : null, blocking,
+      pdf: existsSync(join(draft, "main.pdf")) ? join(draft, "main.pdf") : null, blocking, origins: this.origins(), comparisons: this.comparisons(),
     }), {
       // A fresh session for each version: the critic judges the version, not its memory of the last one.
       unit: "paper", purpose: `review-v${version}`, cwd: join(this.h.workspace, dossier), title: `Review the paper, version ${version}`,

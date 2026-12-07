@@ -388,9 +388,20 @@ export function autopilotAnswers(s: ResearchState, w: ResearchWaiting, request: 
       }
       return answers;
     }
+    case "develop": {
+      // The dev target met: Confirm. Stalled: a change of direction the first time, then Confirm (Stop with nothing to confirm).
+      const e = s.experiments.find((x) => x.idea === w.subject);
+      if (!e?.devDue || !first) return null;
+      const confirm = first.options.find((o) => o.id === "confirm");
+      if (e.devDue.why === "target") return confirm ? [one(first.id, confirm.id)] : null;
+      if (!(e.directions ?? 0)) return [one(first.id, "direction")];
+      return [one(first.id, confirm ? confirm.id : "stop")];
+    }
     case "fixes": {
       // Rounds until the critic agrees (bounded by research/rounds.ts); an experiment that already had them is left without a verdict.
       const ids = (w.subject ?? "").split(",");
+      // A confirmation's fix changes its code after its test results were seen (a deviation): only the user grants it.
+      if (s.experiments.some((e) => ids.includes(e.idea) && e.fixStopped === "confirm")) return null;
       const again = s.experiments.some((e) => ids.includes(e.idea) && e.fixAllowed !== UNTIL_AGREED);
       const rounds = q.find((x) => x.id === "rounds");
       const which = q.find((x) => x.id === "which");

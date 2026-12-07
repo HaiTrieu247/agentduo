@@ -143,7 +143,8 @@ describe("settings editors", () => {
     expect(settingLabel("research.limits.shortlist")).toBe("Ideas you choose from");
     // Phases 2 and 3: the experiments' and the paper's limits, each in a card of its own.
     expect(group.cards.find((c) => c.title === "Experiments")?.keys).toEqual(["research.limits.max_contract_rounds", "research.limits.max_fix_rounds",
-      "research.limits.max_parallel_runs", "research.limits.max_compute_hours"]);
+      "research.limits.dev_patience", "research.limits.max_parallel_runs", "research.limits.max_compute_hours"]);
+    expect(settingLabel("research.limits.dev_patience")).toBe("Development patience");
     expect(group.cards.find((c) => c.title === "Paper")?.keys).toEqual(["research.limits.max_paper_rounds"]);
     // Fix rounds too (0 included); at the last, you are asked whether they go on.
     expect(editorKind(research.find((e) => e.key === "research.limits.max_fix_rounds")!)).toBe("rounds");

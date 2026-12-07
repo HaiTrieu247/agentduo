@@ -14,6 +14,14 @@
       "required": [
         "metrics",
         "runs",
+        "comparisons",
+        "datasets",
+        "baselines",
+        "primary",
+        "constraints",
+        "dev_seeds",
+        "check_seeds",
+        "tuning",
         "seeds",
         "aggregate",
         "supports",
@@ -30,7 +38,8 @@
             "required": [
               "key",
               "description",
-              "better"
+              "better",
+              "reference"
             ],
             "properties": {
               "key": {
@@ -46,6 +55,13 @@
                   "higher",
                   "lower"
                 ]
+              },
+              "reference": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "The reference implementation it is computed with (a package and version, a repository and commit), or the test against one on a small known case; null only in the older flow"
               }
             }
           },
@@ -59,7 +75,8 @@
             "required": [
               "name",
               "kind",
-              "purpose"
+              "purpose",
+              "tier"
             ],
             "properties": {
               "name": {
@@ -76,10 +93,249 @@
               },
               "purpose": {
                 "type": "string"
+              },
+              "tier": {
+                "type": "string",
+                "enum": [
+                  "core",
+                  "extended"
+                ],
+                "description": "core: the smallest set that settles the prediction (every run the rule names is core); extended: ablations and more data, run after the verdict"
               }
             }
           },
           "description": "Every run the full batch must have"
+        },
+        "comparisons": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "brief",
+              "runs",
+              "metrics",
+              "how"
+            ],
+            "properties": {
+              "brief": {
+                "type": "string",
+                "description": "The brief's comparison it serves (Q1…)"
+              },
+              "runs": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "The core runs that settle it"
+              },
+              "metrics": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "The metrics that settle it"
+              },
+              "how": {
+                "type": "string",
+                "description": "How those runs and metrics settle it"
+              }
+            }
+          },
+          "description": "Each comparison of the approved brief this experiment settles, mapped to its core runs and metrics (empty in the older flow)"
+        },
+        "datasets": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "name",
+              "source",
+              "version",
+              "license",
+              "needs",
+              "dev",
+              "test"
+            ],
+            "properties": {
+              "name": {
+                "type": "string",
+                "description": "A short name"
+              },
+              "source": {
+                "type": "string",
+                "description": "Where it comes from: a URL, a package's dataset, a DOI"
+              },
+              "version": {
+                "type": "string",
+                "description": "Its version, release or date"
+              },
+              "license": {
+                "type": "string",
+                "description": "Its license, as its source states it"
+              },
+              "needs": {
+                "type": "string",
+                "description": "What the protocol needs of it (counts, labels, order), as the asset batch checks it"
+              },
+              "dev": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Its development split's files, relative to the experiment's folder (data/…)"
+              },
+              "test": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Its test split's files, relative to the experiment's folder (data/…): read only by the confirm batch"
+              }
+            }
+          },
+          "description": "The datasets, each with its dev/test split, fixed before development (empty in the older flow)"
+        },
+        "baselines": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "run",
+              "source",
+              "version",
+              "reproduces"
+            ],
+            "properties": {
+              "run": {
+                "type": "string",
+                "description": "The baseline run of runs it implements"
+              },
+              "source": {
+                "type": "string",
+                "description": "The authors' code or a maintained library: a package, or a repository"
+              },
+              "version": {
+                "type": "string",
+                "description": "Its pinned version, or the commit"
+              },
+              "reproduces": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "The published number it must reproduce before use, and where it is published; null when none is published"
+              }
+            }
+          },
+          "description": "Where each baseline run's implementation comes from (empty in the older flow)"
+        },
+        "primary": {
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "metric",
+                "across",
+                "min_gain"
+              ],
+              "properties": {
+                "metric": {
+                  "type": "string",
+                  "description": "The metric development follows (a key of metrics)"
+                },
+                "across": {
+                  "type": "string",
+                  "description": "How that metric is aggregated across the datasets"
+                },
+                "min_gain": {
+                  "type": "number",
+                  "description": "The smallest meaningful improvement, in the metric's units (positive), fixed before development"
+                }
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What development follows (null in the older flow)"
+        },
+        "constraints": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "of",
+              "metric",
+              "op",
+              "value",
+              "vs",
+              "margin"
+            ],
+            "properties": {
+              "of": {
+                "type": "string",
+                "description": "A required run's name"
+              },
+              "metric": {
+                "type": "string",
+                "description": "A metric's key"
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "<",
+                  "<=",
+                  ">",
+                  ">="
+                ]
+              },
+              "value": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "description": "Compare with this number (null: with vs)"
+              },
+              "vs": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Compare with this run's same metric (null: with value)"
+              },
+              "margin": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "description": "Added to vs's value (null: 0)"
+              }
+            }
+          },
+          "description": "Secondary constraints a candidate must meet on dev and test (the allowed loss of quality when lowering memory); of is a core run"
+        },
+        "dev_seeds": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          },
+          "description": "The seeds every development round runs, shared by the method and the baselines (1 seed for a cheap round)"
+        },
+        "check_seeds": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          },
+          "description": "More paired dev seeds a promising candidate also runs on before it is selected (required when dev_seeds has one seed)"
+        },
+        "tuning": {
+          "type": "string",
+          "description": "The search and budget every method gets, on dev only (empty in the older flow)"
         },
         "seeds": {
           "type": "integer",
@@ -268,6 +524,14 @@
                 "refutes",
                 "eval",
                 "notes",
+                "comparisons",
+                "datasets",
+                "baselines",
+                "primary",
+                "constraints",
+                "dev_seeds",
+                "check_seeds",
+                "tuning",
                 "evaluator"
               ]
             },

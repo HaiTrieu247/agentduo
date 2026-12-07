@@ -133,6 +133,18 @@ describe("the autopilot's rules", () => {
       .toEqual([answer("rounds", ["until_agreed"]), answer("which", ["I3"])]);
   });
 
+  it("confirms a version that met the dev target; a stall changes direction once, then confirms (stops with nothing to confirm); a confirmation's fix is yours", () => {
+    const options = (...ids: string[]) => request(decision(...ids));
+    const dev = (why: "target" | "stalled", directions = 0) => ({ idea: "I1", step: "develop", devDue: { why, round: 2 }, directions }) as Experiment;
+    expect(autopilotAnswers(state({ experiments: [dev("target")] }), waiting("develop", "I1"), options("confirm", "more", "direction", "stop"))).toEqual([answer("decision", ["confirm"])]);
+    expect(autopilotAnswers(state({ experiments: [dev("stalled")] }), waiting("develop", "I1"), options("confirm", "more", "direction", "stop"))).toEqual([answer("decision", ["direction"])]);
+    expect(autopilotAnswers(state({ experiments: [dev("stalled", 1)] }), waiting("develop", "I1"), options("confirm", "more", "direction", "stop"))).toEqual([answer("decision", ["confirm"])]);
+    expect(autopilotAnswers(state({ experiments: [dev("stalled", 1)] }), waiting("develop", "I1"), options("more", "direction", "stop"))).toEqual([answer("decision", ["stop"])]);
+    // A fix of a confirmation changes its code after the test results: a deviation, which the autopilot never grants.
+    const rounds = [{ id: "rounds", header: "", question: "", multiSelect: false, options: ["one_more", "until_agreed", "leave"].map(opt) }];
+    expect(autopilotAnswers(state({ experiments: [{ idea: "I1", fixStopped: "confirm" } as Experiment] }), waiting("fixes", "I1"), request(rounds))).toBeNull();
+  });
+
   it("goes on to the paper with every experiment that has a verdict; the gate to the experiments and the outputs you took are yours", () => {
     expect(autopilotAnswers(state(), waiting("gate", "3"), request(decision("I1", "I3", "stop")))).toEqual([answer("decision", ["I1", "I3"])]);
     expect(autopilotAnswers(state(), waiting("gate", "2"), request(decision("I1", "autopilot", "stop")))).toBeNull();

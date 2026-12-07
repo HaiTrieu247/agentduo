@@ -4,7 +4,10 @@ Status: implemented. Builds on `2026-11-20-agentduo-research-design.md` (phase 1
 whose six rules, roles, ledgers and orchestration it keeps. The design was agreed in chat on 2026-11-25, one question
 and one section at a time; the spec and plan review gates were skipped at the user's request. The autopilot
 (`2026-12-01-agentduo-research-autopilot-design.md`) answers these stops by fixed rules when the user turns it on at
-the gate to the experiments, and runs batches on a server over SSH.
+the gate to the experiments, and runs batches on a server over SSH. Since 2026-12-07, a new experiment follows
+`2026-12-07-agentduo-research-develop-confirm-design.md` instead of this design's contract, pilot and full batch: the
+protocol and its assets are frozen first, the method is developed on dev, and the selected version is confirmed on
+test; an experiment started before keeps the flow described here.
 
 ## Problem
 
@@ -41,7 +44,14 @@ Phase 3: paper setup (approved) → draft → agentduo's checks → compile → 
   design's "Contested plans"), and a run that ended phase 2 with contested contracts, before any gate to the paper, is
   asked about those (`Experiments.reopenContested`): phase 2 ends again, its `EXPERIMENTS.md` and last answer written
   anew, then the gate to the paper. A run with an experiment stopped at the fix limit is asked about it again
-  (`reopenFixes`), also after its paper (added 2026-12-04, see step 7).
+  (`reopenFixes`), also after its paper (added 2026-12-04, see step 7). A run whose paper is written (and nothing else
+  to reopen) is asked the gate to the paper again (added 2026-12-07, `PaperStage.reopen`: back to the end of phase 2,
+  `reopenedAfter` past the gates so far, phase 3's last answer and milestone owed again), for a new paper: going on sets
+  the one written aside in `paper-<n>/` (`setAside`), and every new paper after an earlier one asks its paper setup
+  again (`approvedPaperSetup` cleared): the same one, or the advisor's new version when you ask for a change (anonymous
+  authors for a blind review, a venue's template). Your words at the gate reach the advisor before the setup is asked
+  (it waits while they are unread), and the advisor is told the setup in force and the papers set aside. "Stop here"
+  leaves the paper as it is; `/research continue` asks again.
 - `state.stage` (1, 2, 3) is where the run is; `state.gates` records each answer. Phases: `EXPERIMENTS` and `PAPER`
   after `DOSSIER`. `DONE` follows "Stop here" or the paper.
 - Each phase ends the same way: the advisor tells you what came of it, then the gate. REPORT.md gains agentduo's numbers

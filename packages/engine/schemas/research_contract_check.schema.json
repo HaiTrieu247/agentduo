@@ -23,6 +23,7 @@
           "key",
           "severity",
           "kind",
+          "protocol",
           "issue",
           "parts",
           "unsettled",
@@ -49,8 +50,18 @@
               "metric",
               "evaluator",
               "runs",
-              "other"
+              "other",
+              "comparison",
+              "data",
+              "baseline"
             ]
+          },
+          "protocol": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The field protocol's item it rests on (a slug of its ## headings), or null"
           },
           "issue": {
             "type": "string"
@@ -68,6 +79,14 @@
                 "refutes",
                 "eval",
                 "notes",
+                "comparisons",
+                "datasets",
+                "baselines",
+                "primary",
+                "constraints",
+                "dev_seeds",
+                "check_seeds",
+                "tuning",
                 "evaluator"
               ]
             },

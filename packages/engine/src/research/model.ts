@@ -20,6 +20,13 @@ export interface Criterion {
   criterion: string;
 }
 
+/** A part of the answer the experiments must settle, and the least evidence that settles it: Q1, Q2… within a brief. */
+export interface BriefComparison {
+  id: string;
+  question: string;
+  evidence: string;
+}
+
 /** What the advisor understood the user wants to know, by version. */
 export interface ResearchBrief {
   version: number;
@@ -35,6 +42,10 @@ export interface ResearchBrief {
   seeds_only: boolean;
   /** What counts as evidence for this question. */
   evidence: string;
+  /** What the study should contribute: the answer the paper would give (absent in an older run's brief). */
+  contribution?: string;
+  /** The comparisons the experiments must make to answer the question (absent in an older run's brief). */
+  comparisons?: BriefComparison[];
   /** How to choose between ideas. */
   criteria: Criterion[];
   /** Works after this date (YYYY-MM-DD) are not prior art; null: none. */
@@ -259,7 +270,7 @@ export interface IdeaPlan {
 
 /** A decision of the user's, for the dossier and the report. */
 export interface Decision {
-  kind: "brief" | "ideas" | "dossier" | "plans" | "drop_plans" | "contracts" | "fixes" | "gate" | "run_setup" | "batch" | "paper_setup" | "deviation" | "autopilot";
+  kind: "brief" | "ideas" | "dossier" | "plans" | "drop_plans" | "contracts" | "fixes" | "develop" | "gate" | "run_setup" | "batch" | "paper_setup" | "deviation" | "autopilot";
   at: string;
   text: string;
   /** Taken by the autopilot, by its rules, on the user's behalf (absent: the user's own). */
@@ -291,7 +302,7 @@ export interface ResearchMessage {
  * server is set up.
  */
 export interface ResearchWaiting {
-  kind: "brief" | "ideas" | "dossier" | "plans" | "drop_plans" | "contracts" | "fixes" | "questions" | "gate" | "run_setup" | "batch" | "upload" | "paper_setup" | "autopilot" | "ssh_key";
+  kind: "brief" | "ideas" | "dossier" | "plans" | "drop_plans" | "contracts" | "fixes" | "develop" | "questions" | "gate" | "run_setup" | "batch" | "upload" | "paper_setup" | "autopilot" | "ssh_key";
   requestId: string;
   /** What it is about: a batch (B3) for `batch` and `upload`, the stage a gate leads to ("2", "3"). */
   subject?: string;
@@ -440,6 +451,8 @@ export interface MetricDef {
   key: string;
   description: string;
   better: "higher" | "lower";
+  /** The reference implementation it is computed with, or the test against one (absent or null in the older flow). */
+  reference?: string | null;
 }
 
 export interface RequiredRun {
@@ -447,6 +460,43 @@ export interface RequiredRun {
   name: string;
   kind: "baseline" | "idea" | "ablation";
   purpose: string;
+  /** core: settles the prediction (every run the rule names); extended: run after the verdict (absent in the older flow: core). */
+  tier?: "core" | "extended";
+}
+
+/** A comparison of the approved brief an experiment settles, mapped to its core runs and metrics. */
+export interface ComparisonMap {
+  /** The brief's comparison (Q1…). */
+  brief: string;
+  runs: string[];
+  metrics: string[];
+  how: string;
+}
+
+/** A dataset of the evaluation protocol, with its dev/test split (files relative to the experiment's folder). */
+export interface DatasetSpec {
+  name: string;
+  source: string;
+  version: string;
+  license: string;
+  needs: string;
+  dev: string[];
+  test: string[];
+}
+
+/** Where a baseline run's implementation comes from, and the published number it must reproduce. */
+export interface BaselineSpec {
+  run: string;
+  source: string;
+  version: string;
+  reproduces: string | null;
+}
+
+/** What development follows: a metric, how it aggregates across the datasets, the smallest meaningful gain. */
+export interface PrimarySpec {
+  metric: string;
+  across: string;
+  min_gain: number;
 }
 
 /** `of`'s metric (aggregated over seeds) compared with `value`, or with `vs`'s same metric plus `margin`. */
@@ -473,7 +523,22 @@ export interface ContractBody {
   /** The evaluator: its command (run in the frozen copy of eval/; {outputs}, {metrics}), and two output folders of eval/. */
   eval: { command: string; sample: string; wrong: string };
   notes: string | null;
+  // The evaluation protocol of the develop flow (docs/superpowers/specs/2026-12-07-agentduo-research-develop-confirm-design.md);
+  // absent or empty in the older flow.
+  comparisons?: ComparisonMap[];
+  datasets?: DatasetSpec[];
+  baselines?: BaselineSpec[];
+  primary?: PrimarySpec | null;
+  /** Secondary constraints a candidate must meet on dev and test. */
+  constraints?: RuleClause[];
+  /** The seeds of every development round, shared by the method and the baselines. */
+  dev_seeds?: number[];
+  /** More paired dev seeds a promising candidate runs on before it is selected. */
+  check_seeds?: number[];
+  tuning?: string;
 }
+
+export type ContractIssueKind = "rule" | "metric" | "evaluator" | "runs" | "other" | "comparison" | "data" | "baseline";
 
 export interface ContractCheck {
   version: number;
@@ -481,7 +546,9 @@ export interface ContractCheck {
   sameCli: boolean;
   verdict: "pass" | "revise";
   issues: Array<{
-    id: string; severity: IssueSeverity; kind: "rule" | "metric" | "evaluator" | "runs" | "other"; issue: string;
+    id: string; severity: IssueSeverity; kind: ContractIssueKind; issue: string;
+    /** The field protocol's item it rests on (absent in an older run). */
+    protocol?: string | null;
     /** As a plan's issue (absent in an older run). */
     parts?: string[]; unsettled?: string | null; late?: string | null;
   }>;
@@ -490,6 +557,8 @@ export interface ContractCheck {
 export interface RunFinding {
   id: string;
   severity: IssueSeverity;
+  /** The field protocol's item it rests on (absent in an older run). */
+  protocol?: string | null;
   issue: string;
   /** A file of the experiment (path[:line], relative to its folder) or a log line. */
   evidence: string;
@@ -497,7 +566,11 @@ export interface RunFinding {
 
 /** A critic's review of a batch: of a pilot (go on?) or an audit of the full batch (is the process sound?). */
 export interface RunReview {
-  kind: "pilot" | "audit";
+  /**
+   * Of a pilot, a full batch (audit), an asset batch (assets: the protocol's data, baselines and metrics), a development
+   * round (dev), a confirmation (confirm: an audit of the core runs on test, or of a follow-up), the extended runs (extended).
+   */
+  kind: "pilot" | "audit" | "assets" | "dev" | "confirm" | "extended";
   batch: string;
   by: string;
   sameCli: boolean;
@@ -519,12 +592,135 @@ export interface Verdict {
   pilot: boolean;
   batch: string | null;
   at: string;
+  /**
+   * Later batches that filled measurements `batch` lacked (a follow-up of the evidence): for each metric they name, their
+   * values replace the earlier ones for every run and seed they measured, so each measurement counts once.
+   */
+  fills?: Array<{ batch: string; metrics: string[] }>;
 }
 
-export type ExperimentStep = "contract" | "check" | "eval" | "code" | "pilot" | "pilot_review" | "full" | "audit" | "done";
+/** A core measurement a confirmation lacks: its run, seed and metric. */
+export interface MissingMeasure {
+  run: string;
+  seed: number;
+  metric: string;
+}
+
+/**
+ * Where an experiment stands. An older experiment (no `flow`): contract, check, eval, code (its pilot), pilot_review,
+ * full, audit, done. One of the develop flow (2026-12-07-agentduo-research-develop-confirm-design.md): contract, check,
+ * eval, assets, asset_review, develop, confirm, confirm_review, extended, done.
+ */
+export type ExperimentStep =
+  | "contract" | "check" | "eval" | "code" | "pilot" | "pilot_review" | "full" | "audit" | "done"
+  | "assets" | "asset_review" | "develop" | "confirm" | "confirm_review" | "extended" | "extended_review";
+
+/** An asset of the ledger (A3): a dataset, a baseline, a metric's implementation or a library, as an asset batch found it. */
+export interface Asset {
+  /** A3: agentduo's. */
+  id: string;
+  idea: string;
+  kind: "dataset" | "baseline" | "metric" | "library";
+  name: string;
+  source: string;
+  /** As the engineer pinned it. */
+  version: string;
+  /** As the asset batch found it (null: no run's assets.json gave it). */
+  found: string | null;
+  homemade: boolean;
+  /** Its files, relative to the experiment's folder, with their SHA-256 as found. */
+  files: Array<{ path: string; sha256: string }>;
+  checks: Array<{ check: string; passed: boolean; detail: string }>;
+  /** The asset batch that found it, and the contract (protocol) version it was checked for. */
+  batch: string;
+  contract: number;
+}
+
+/** The PI's proposal of a development round (`research_dev_proposal`): the version, and why its change is worth running. */
+export interface DevProposal {
+  version: string;
+  /** What the last round's paired measurements showed, and which errors remain. */
+  analysis: string;
+  /** The observation that motivates the change (a run, a log, an error case), and where it is. */
+  observation: string;
+  evidence: string;
+  change: string;
+  /** What measurement would show whether the change helped. */
+  measure: string;
+  /** A larger change of the method, as you asked (Change direction). */
+  direction: boolean;
+}
+
+/** A development round: a version of the method, built by the engineer and run on dev beside the baselines. */
+export interface DevRound {
+  n: number;
+  version: string;
+  /** The PI's proposal (null: round 1, the idea as planned). */
+  proposal: DevProposal | null;
+  /** The protocol (contract) version it runs under. */
+  contract: number;
+  /** proposed: its engineer builds it; running: its batches run; review: a critic reviews it; closed. */
+  state: "proposed" | "running" | "review" | "closed";
+  /** Its batches, in order: a first pass, a check pass on the check seeds, those of a fix. */
+  batches: string[];
+  /** accepted: its review passed it; rejected: its review found its scores unusable (a leak, a broken comparison). */
+  outcome: "accepted" | "rejected" | null;
+  /** The saved copy its scores came from (its last batch's). */
+  copy: SavedCopy | null;
+  /** On dev, each run's metrics aggregated over `seeds`, the seeds its candidate was measured on. */
+  values: Record<string, Record<string, number>> | null;
+  seeds: number[];
+  /** 2: the dev target met; 1: the constraints hold; 0: neither (null: not accepted). */
+  cls: number | null;
+  /** Its paired gain over the incumbent in the primary metric, in its better direction (null: none to compare). */
+  gain: number | null;
+  /** It replaced the incumbent (a higher class, or a gain of at least min_gain): patience starts again. */
+  improved: boolean;
+  /** What agentduo found, in a line, for DEVELOPMENT.md and the PI's next proposal. */
+  note: string | null;
+  at: string;
+  /** Core baselines it did not run: their measures come from the latest earlier round under the same protocol that ran them. */
+  reused?: string[];
+  /** It measures again, under a revised protocol, the version selected before the revision (that round's number): agentduo's, no engineer turn. */
+  remeasure?: number;
+}
+
+/** A copy of an experiment's code/ in the run's store, by its digest: what a development batch or a confirmation ran. */
+export interface SavedCopy {
+  digest: string;
+  /** Its folder (absolute, in the run's store). */
+  path: string;
+  /** Each file (relative to code/) with its SHA-256, checked where the copy runs. */
+  files: Array<{ path: string; sha256: string }>;
+}
+
+/** Test information that reached development (a leak a review found, a correction informed by test results). */
+export interface Exposure {
+  /** X2: agentduo's. */
+  id: string;
+  idea: string;
+  /** The held-out files it concerns, by their SHA-256: any experiment on the same observations sees it. */
+  files: Array<{ path: string; sha256: string }>;
+  what: string;
+  /** Who found it: a critic's review (its batch), or a deviation you granted after test results. */
+  by: string;
+  at: string;
+}
+
+/** An asset as the engineer proposed it with an asset batch (`research_assets`). */
+export interface AssetPlan {
+  name: string;
+  kind: Asset["kind"];
+  source: string;
+  version: string;
+  homemade: boolean;
+  checks: string;
+}
 
 export interface Experiment {
   idea: string;
+  /** develop: the protocol, its assets, development on dev, confirmation on test. Absent: an older experiment's contract, pilot, full batch. */
+  flow?: "develop";
   /** Its folder, relative to the workspace (research/<slug>/experiments/I1). */
   dir: string;
   engineer: string;
@@ -539,7 +735,11 @@ export interface Experiment {
   checks: ContractCheck[];
   /** Why the evaluator check failed, for the PI's next turn (null: it did not). */
   evalFailure: string | null;
-  frozen: { version: number; at: string; digest: string; evalDigest: string } | null;
+  /**
+   * Frozen: the contract and its evaluator; in the develop flow, after its assets, with their ids and the files whose
+   * SHA-256 every later batch checks where it runs.
+   */
+  frozen: { version: number; at: string; digest: string; evalDigest: string; assets?: string[]; sums?: Array<{ path: string; sha256: string }> } | null;
   fixRounds: number;
   /** The batch its step works on (null: none proposed yet in this step). */
   batch: string | null;
@@ -560,6 +760,52 @@ export interface Experiment {
   envFailure?: string | null;
   /** Its batches in a row whose environment could not be readied (none since one was ready, or the autopilot handed the run back). */
   envRounds?: number;
+  /**
+   * The asset review found the protocol unusable as it stands (a baseline that does not reproduce its number, data
+   * short of what it needs): its blocking findings, for the PI's next contract (null once that version is written).
+   */
+  assetFailure?: string | null;
+  /** The develop flow's rounds (absent before its first). */
+  rounds?: DevRound[];
+  /** The round whose version development selected so far (null: none accepted yet). */
+  selected?: number | null;
+  /** Closed rounds in a row without a higher class or a meaningful gain (the dev patience). */
+  patience?: number;
+  /** Development reached a stop to ask you about (the target met, or stalled), once the advisor told you. */
+  devDue?: { why: "target" | "stalled"; round: number } | null;
+  /** The selected round whose met target you were last asked about (asked again only for another). */
+  targetAsked?: number | null;
+  /** Your Change direction, for the PI's next proposal (null once it was made), and how often you chose it. */
+  direction?: { words: string | null } | null;
+  directions?: number;
+  /** Your words with More rounds, for the PI's next proposal (null once it was made). */
+  devNote?: string | null;
+  /**
+   * The PI found during development that the protocol cannot stand (an unusable dataset, an unsuitable baseline): its
+   * reason, for the contract's next version (null once that version is written). The version selected before it is
+   * measured again under the new protocol (`DevRound.remeasure`).
+   */
+  devRevision?: string | null;
+  /** The version chosen for confirmation: its round, saved copy and protocol version. */
+  method?: { round: number; version: string; copy: SavedCopy; contract: number; at: string } | null;
+  /** Why the confirmation cannot start (its saved copy missing or changed), for you and the screens. */
+  confirmPending?: string | null;
+  /**
+   * The engineer changes the confirmation's code: the audit asked for a fix and you allowed it (a deviation, after test
+   * results), or its environment could not be readied before any run was scored (a deviation only if code changed).
+   * Null once the new confirm batch is proposed.
+   */
+  deviating?: { why: "audit" | "environment"; review: string | null; words: string | null } | null;
+  /** Scored test batches (confirm, extended, follow-ups): each a look at test. */
+  testLooks?: number;
+  /** The core measurements its confirmation lacks (run, seed, metric), as agentduo found them in its scored runs. */
+  missing?: MissingMeasure[];
+  /** The verdicts it had before the latest (a follow-up completed its measurements), oldest first, with their inputs. */
+  verdicts?: Verdict[];
+  /** The follow-up (F1) its confirmation is filling now, or null. */
+  followup?: string | null;
+  /** Why its extended runs give no values (their audit found them unsound, or they stopped at the fix limit), or null. */
+  extendedNote?: string | null;
   /** Its contract stayed contested (the critic did not pass it, or its evaluator check failed, at its last allowed version). */
   contested?: boolean;
   /** The contract versions you allowed when you sent it back to the PI (absent: the run's `max_contract_rounds`). */
@@ -572,7 +818,7 @@ export interface Experiment {
    * It stopped because the critic still asked for a fix at its last allowed round, of its pilot or of its full batch's
    * audit: no verdict (absent: it did not; an older run's says so in `ended`: `stoppedAtFixes`).
    */
-  fixStopped?: "pilot" | "audit";
+  fixStopped?: "pilot" | "audit" | "assets" | "dev" | "confirm";
   /** The fix rounds you allowed when you let its fixes go on (absent: the run's `max_fix_rounds`). */
   fixAllowed?: RoundLimit;
   /** Its `fixRounds` when you were last asked whether the fixes go on. */
@@ -593,7 +839,12 @@ export interface ExpRun {
   idea: string;
   batch: string;
   name: string;
-  kind: "baseline" | "idea" | "ablation" | "eval" | "env";
+  /** asset: a run of an asset batch (it writes assets.json; nothing scores it). */
+  kind: "baseline" | "idea" | "ablation" | "eval" | "env" | "asset";
+  /** The develop flow: the command as the engineer wrote it ({out}, {seed}, {split} not replaced), the split it ran on, its attempt (a retry: 2). */
+  template?: string;
+  split?: "dev" | "test";
+  attempt?: number;
   purpose: string;
   /** As approved; {out} stands for its output folder. */
   command: string;
@@ -639,8 +890,17 @@ export interface Batch {
   /** B3: agentduo's. */
   id: string;
   idea: string;
-  kind: "eval" | "pilot" | "full";
+  kind: "eval" | "pilot" | "full" | "assets" | "dev" | "confirm" | "extended";
   runs: string[];
+  /** A confirm batch that fills a follow-up's measurements (F1). */
+  followup?: string;
+  /** A development batch's round, and which pass of it (the first, on the dev seeds; the check, on the check seeds). */
+  round?: number;
+  pass?: "first" | "check";
+  /** The saved copy its runs run (a development or confirm batch). */
+  code?: SavedCopy;
+  /** The folder its runs and its environment run in, relative to the workspace (absent: the experiment's code/). */
+  cwd?: string;
   /** The engineer that proposed it, or "agentduo" (the evaluator check). */
   by: string;
   at: string;
@@ -658,6 +918,80 @@ export interface Batch {
    * the first check failed); elsewhere, the runbook starts with it. Absent: none (code that needs nothing to be installed).
    */
   env?: BatchEnvironment;
+  /** The assets its engineer proposed (an asset batch). */
+  assets?: AssetPlan[];
+  /** What agentduo could not read of its runs' assets.json (an asset batch), for the critic's review. */
+  unread?: string[];
+  /**
+   * The frozen files its runs need unchanged (the experiment's frozen `sums`), written into this file (relative to the
+   * workspace) and checked where it runs before its environment (`frozen files check`).
+   */
+  sums?: string;
+  /** The run of that check (an `env` run of the ledger, outside `runs`). */
+  filesRun?: string;
+}
+
+/** A measurement the evidence names as missing: the run, the seeds and the metric of an experiment's core runs. */
+export interface MissingItem {
+  experiment: string;
+  run: string;
+  seeds: number[];
+  metric: string;
+  why: string;
+}
+
+/** The PI's answer to one comparison of the brief. */
+export interface EvidenceEntry {
+  /** The brief's comparison (Q1). */
+  comparison: string;
+  /** answered: audited core results settle it; missing: a measurement is missing; open: it cannot be answered (why in text). */
+  status: "answered" | "missing" | "open";
+  experiments: string[];
+  /** The core test runs it rests on (R12…). */
+  runs: string[];
+  text: string;
+  missing: MissingItem[];
+  /** agentduo's: the verdicts of the experiments an answered entry names ("I1 supported"), else null. */
+  result: string | null;
+}
+
+/** A version of the evidence: the PI's entries, and the critic's check of those it reassessed. */
+export interface EvidenceVersion {
+  version: number;
+  at: string;
+  by: string;
+  /** Every comparison of the brief: the ones this version reassessed, the others as the version before had them. */
+  entries: EvidenceEntry[];
+  /** The comparisons this version reassessed (every one, the first time). */
+  reassessed: string[];
+  /** Why it was written: the first, the critic's issues on the version before, or follow-ups that ended. */
+  reason: "first" | "check" | "followup";
+  /** Its answers to the critic's issues on the version before. */
+  answers: Array<{ issue: string; answer: string }>;
+  note: string | null;
+  check: EvidenceCheck | null;
+}
+
+export interface EvidenceCheck {
+  by: string;
+  at: string;
+  verdict: "agree" | "revise";
+  issues: Array<{ id: string; comparison: string; severity: IssueSeverity; issue: string; evidence: string }>;
+  note: string | null;
+}
+
+/** Work that fills measurements the evidence found missing (F1): one experiment's, asked about and audited as a confirm batch. */
+export interface Followup {
+  id: string;
+  idea: string;
+  items: MissingItem[];
+  /** The evidence version that asked for it. */
+  evidence: number;
+  /** open: to be proposed; running: its batch proposed; filled: audited good; closed: declined, stopped or unsound (why in outcome). */
+  state: "open" | "running" | "filled" | "closed";
+  batch: string | null;
+  outcome: string | null;
+  at: string;
 }
 
 /** A change of a frozen contract the user granted: the paper must mention it. */
@@ -801,11 +1135,19 @@ export interface ResearchState extends CrewProfiles {
   runSetups: RunSetup[];
   approvedRunSetup: number | null;
   experiments: Experiment[];
+  /** The asset ledger (A1…): what every asset batch found (absent in an older run). */
+  assets?: Asset[];
+  /** Test information that reached development, shared by every experiment on the same observations (absent: none). */
+  exposures?: Exposure[];
   batches: Batch[];
   runs: ExpRun[];
   /** Seconds of runs on this machine, and the hours they may take in all (raised by /resume once reached). */
   compute: { sec: number; limitHours: number | null };
   deviations: Deviation[];
+  /** The PI's answer to each comparison of the brief at the end of phase 2, by version, each with the critic's check (absent: none yet). */
+  evidence?: EvidenceVersion[];
+  /** Measurements the evidence found missing, and the work that fills them (F1…; absent: none). */
+  followups?: Followup[];
   paperSetups: PaperSetup[];
   approvedPaperSetup: number | null;
   paper: Paper | null;

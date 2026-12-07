@@ -56,9 +56,68 @@ const ENGINEER = `You are an engineer of the research team.
 
 - Write the experiment's code so that someone else can run it and read it: one command per run, its outputs in the
   folder it is given, its settings visible in the command or a file next to the code, no hidden state.
-- Measure what the contract defines, on the data the plan names. The evaluator is not yours: never change it, and
-  never write a result yourself; the runs and the frozen evaluator make the results.
-- Start small: a pilot on a subset finds bugs cheaply. When a review sends the code back, fix what it found and say
-  what you changed.`;
+- Use real assets. Fetch each dataset from its source at its version, and each baseline from the authors' code or a
+  maintained library at a pinned version; compute each metric with its reference implementation. Never write a
+  baseline or a metric from memory: when no implementation exists, write one from the paper's description, mark it
+  homemade in the asset ledger, and say where it may differ.
+- Measure what the contract defines, on the data and the split it names. The evaluator is not yours: never change it,
+  and never write a result yourself; the runs and the frozen evaluator make the results.
+- Keep the test split out of development: no development run reads it, and nothing you tune or choose sees it.
+- When a review sends the code back, fix what it found and say what you changed.`;
 
 export const ROLE_IDENTITIES: Record<ResearchRole, string> = { advisor: ADVISOR, pi: PI, scout: SCOUT, critic: CRITIC, engineer: ENGINEER };
+
+/**
+ * agentduo's own field protocol (research/protocol.ts): empirical machine learning, after the REFORMS reporting standard
+ * (Kapoor et al., Science Advances 2024), the NeurIPS paper checklist and the leakage taxonomy of Kapoor and Narayanan
+ * (Patterns 2023). A project's .agentduo/research/PROTOCOL.md (else the user config's research/PROTOCOL.md) is the whole
+ * text instead. Each `## <slug>` is an item a critic's findings cite.
+ */
+export const PROTOCOL = `The standard practice of empirical machine learning. Each item says what the experiment does; a critic holds the
+work to it and names the item a finding rests on.
+
+## data
+Name each dataset with its source, its version and the checksum of each file, and its license. Before the protocol is
+frozen, check that the data holds what the protocol needs of it (counts, labels, order, the events or classes the
+comparisons rest on), and say what the check found.
+
+## split
+Fix the dev and the test split before development, by the field's practice: by time for a stream or anything
+ordered, by group when samples share a source (a user, a document, a site), at random only when samples are
+independent. Asset preparation may split the data and hash the test files. Keep the test examples, their labels and
+any performance on them out of development: no development run reads them.
+
+## leakage
+Nothing from the test split, or from the future in a stream, reaches the features, the preprocessing statistics (a
+vocabulary, a normalisation, an embedding fitted on the data), the tuning or the choice between models. Fit every
+statistic on the data available at that point, from the training or dev data only.
+
+## baselines
+Run each baseline from the authors' code or a maintained library, at a pinned version, and check that it reproduces a
+published number (or the library's own result) before using it. Reimplement one only when no implementation exists:
+then it is marked homemade, follows the paper's description, and says where it may differ. Give each baseline the
+same data, the same split and the same tuning budget as the method.
+
+## metrics
+Compute each metric with a reference implementation, or test yours against one on a small case with a known answer.
+A variant of a metric never carries the metric's name.
+
+## tuning
+Every method, the baselines included, gets the same search and budget for its settings, on dev only. Report the
+budget, the search space and the settings chosen. Defaults are a choice like any other: say when a method runs on them.
+
+## seeds
+Run every compared configuration with the protocol's seeds, the same seeds for every method, and report the mean
+and the spread (standard deviation or an interval). A claim never rests on one seed.
+
+## stats
+The rule names how methods are compared: paired over the same seeds and datasets, with an interval or a test, and a
+margin a difference must exceed to count. A difference within the noise is no difference.
+
+## compute
+Measure time and memory the same way for every method, on the same machine, with the data preparation measured apart.
+Report the hardware.
+
+## reporting
+Report every run of the confirm batch, failed ones included, and every deviation from the protocol. Development
+results are reported as development, never as the evidence for a claim. A method that won on dev and lost on test lost.`;

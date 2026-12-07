@@ -1,0 +1,54 @@
+{
+  "title": "The PI's proposal of a development round",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "analysis",
+    "observation",
+    "evidence",
+    "change",
+    "measure",
+    "note",
+    "protocol"
+  ],
+  "properties": {
+    "version": {
+      "type": "string",
+      "description": "The new version's name (v2, v3…), not used before"
+    },
+    "analysis": {
+      "type": "string",
+      "description": "What the last round's paired measurements showed against the incumbent and the baselines, and which errors remain"
+    },
+    "observation": {
+      "type": "string",
+      "description": "The observation that motivates the change: what a run, a log or an error case shows"
+    },
+    "evidence": {
+      "type": "string",
+      "description": "Where it is: a file of your folder (runs/R12/stderr.log:40, code/model.py:12)"
+    },
+    "change": {
+      "type": "string",
+      "description": "The change of the method this version makes, and only it"
+    },
+    "measure": {
+      "type": "string",
+      "description": "What measurement would show whether the change helped (the primary metric, a constraint, an error count)"
+    },
+    "note": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "protocol": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "Instead of a round: why the frozen protocol cannot stand (an unusable dataset, an unsuitable baseline), for its next version; then version, observation, evidence, change and measure are empty. Null for a round"
+    }
+  }
+}

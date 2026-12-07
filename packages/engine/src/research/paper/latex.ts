@@ -1,7 +1,9 @@
 // The paper's files agentduo writes itself (pure): refs.bib from the source ledger (keys S12), results.tex from the run
 // ledger (\res{I1.idea.acc.mean}, \res{I1.verdict}…), data/<idea>.csv for plots, and main.tex around the PI's sections.
 import { aggregated, batchRuns } from "../experiments/contract.js";
-import type { PaperBody, PaperSetup, ResearchState, Source } from "../model.js";
+import { isCore, latestAttempts, verdictRuns } from "../experiments/develop.js";
+import { verdictContract } from "../experiments/evidence.js";
+import type { ExpRun, PaperBody, PaperSetup, ResearchState, Source } from "../model.js";
 
 /** A source the paper may cite: agentduo found it, or could not look it up; never one it found missing or another work. */
 export const citable = (x: Source): boolean => x.check.status === "verified" || x.check.status === "unchecked";
@@ -31,27 +33,70 @@ export function refsBib(sources: readonly Source[]): string {
 
 const num = (v: number): string => (Number.isInteger(v) ? String(v) : Number(v.toPrecision(4)).toString());
 
-/** Every number the paper may give, by its key: each experiment's verdict, seeds, runs and aggregated metrics. */
-export function resultValues(s: ResearchState, ideas: readonly string[]): Record<string, string> {
-  const out: Record<string, string> = {};
+/** Where a value of results.tex comes from (the draft check reads it: a main conclusion rests on core test values). */
+export interface ValueOrigin {
+  experiment: string;
+  /** The method's version (v2), when the develop flow selected one. */
+  method: string | null;
+  /** The protocol (contract) version it was measured under. */
+  protocol: number | null;
+  /** test: the confirmation or its extended runs; dev: a development round; null: the older flow's full batch. */
+  split: "test" | "dev" | null;
+  batches: string[];
+  runs: string[];
+  /** core: the runs the verdict rests on; extended: run after it; dev: a development round's; verdict: the verdict and its counts. */
+  tier: "core" | "extended" | "dev" | "verdict";
+}
+
+/**
+ * Every number the paper may give, by its key, with its origin: each experiment's verdict, seeds and runs, the core
+ * runs' aggregated metrics (`I1.idea.acc.mean`, the runs the verdict rests on, follow-ups' values included), its
+ * extended runs' (`I1.ablation.acc.mean`, unless their review left them out), and each accepted development round's
+ * values on dev (`dev:I1.v2.idea.acc`).
+ */
+export function resultEntries(s: ResearchState, ideas: readonly string[]): Record<string, { value: string; origin: ValueOrigin }> {
+  const out: Record<string, { value: string; origin: ValueOrigin }> = {};
   for (const idea of ideas) {
     const e = s.experiments.find((x) => x.idea === idea);
     if (!e?.verdict) continue;
-    out[`${idea}.verdict`] = e.verdict.result;
-    const c = e.frozen ? e.contracts[e.frozen.version - 1] : null;
+    const c = verdictContract(e);
+    const runs = verdictRuns(e.verdict, (id) => batchRuns(s, id));
+    const batches = e.verdict.batch ? [e.verdict.batch, ...(e.verdict.fills ?? []).map((f) => f.batch)] : [];
+    const at = (tier: ValueOrigin["tier"], rs: readonly { id: string }[], bs: string[], split: ValueOrigin["split"]): ValueOrigin => ({
+      experiment: idea, method: e.method?.version ?? null, protocol: e.method?.contract ?? e.frozen?.version ?? null, split, batches: bs, runs: rs.map((r) => r.id), tier,
+    });
+    const split = e.flow ? "test" : null;
+    out[`${idea}.verdict`] = { value: e.verdict.result, origin: at("verdict", runs, batches, split) };
     if (!c) continue;
-    const runs = batchRuns(s, e.verdict!.batch ?? "");
-    out[`${idea}.seeds`] = String(c.seeds);
-    out[`${idea}.runs`] = String(runs.length);
-    for (const [run, ms] of Object.entries(aggregated(c, runs))) {
-      for (const [m, v] of Object.entries(ms)) {
-        out[`${idea}.${run}.${m}.${c.aggregate}`] = num(v.value);
-        out[`${idea}.${run}.${m}.sd`] = num(v.sd);
-        out[`${idea}.${run}.${m}.n`] = String(v.n);
+    out[`${idea}.seeds`] = { value: String(c.seeds), origin: at("verdict", runs, batches, split) };
+    out[`${idea}.runs`] = { value: String(runs.length), origin: at("verdict", runs, batches, split) };
+    const put = (tier: "core" | "extended", rs: ExpRun[], bs: string[]) => {
+      for (const [run, ms] of Object.entries(aggregated(c, rs))) {
+        const of = at(tier, rs.filter((r) => r.name === run), bs, split);
+        for (const [m, v] of Object.entries(ms)) {
+          out[`${idea}.${run}.${m}.${c.aggregate}`] = { value: num(v.value), origin: of };
+          out[`${idea}.${run}.${m}.sd`] = { value: num(v.sd), origin: of };
+          out[`${idea}.${run}.${m}.n`] = { value: String(v.n), origin: of };
+        }
       }
+    };
+    put("core", runs.filter((r) => c.runs.some((x) => x.name === r.name && isCore(x))), batches);
+    if (!e.extendedNote) {
+      const ext = s.batches.filter((b) => b.idea === idea && b.kind === "extended" && b.decision !== "skip" && e.reviews.some((r) => r.kind === "extended" && r.batch === b.id && r.verdict === "good"));
+      const er = latestAttempts(ext.flatMap((b) => batchRuns(s, b.id))).filter((r) => c.runs.some((x) => x.name === r.name && !isCore(x)));
+      if (er.length) put("extended", er, ext.map((b) => b.id));
+    }
+    for (const r of e.rounds ?? []) {
+      if (r.outcome !== "accepted" || !r.values) continue;
+      const of: ValueOrigin = { experiment: idea, method: r.version, protocol: r.contract, split: "dev", batches: [...r.batches], runs: r.batches.flatMap((b) => batchRuns(s, b).map((x) => x.id)), tier: "dev" };
+      for (const [run, ms] of Object.entries(r.values)) for (const [m, v] of Object.entries(ms)) out[`dev:${idea}.${r.version}.${run}.${m}`] = { value: num(v), origin: of };
     }
   }
   return out;
+}
+
+export function resultValues(s: ResearchState, ideas: readonly string[]): Record<string, string> {
+  return Object.fromEntries(Object.entries(resultEntries(s, ideas)).map(([k, v]) => [k, v.value]));
 }
 
 export function resultsTex(values: Record<string, string>): string {
@@ -73,9 +118,9 @@ const csvCell = (v: string | number | null): string => {
 /** One row per run of the batch the verdict rests on, one column per metric: for pgfplots or a table. */
 export function dataCsv(s: ResearchState, idea: string): string | null {
   const e = s.experiments.find((x) => x.idea === idea);
-  const c = e?.frozen ? e.contracts[e.frozen.version - 1] : null;
+  const c = e ? verdictContract(e) : null;
   if (!e?.verdict?.batch || !c) return null;
-  const runs = batchRuns(s, e.verdict!.batch ?? "");
+  const runs = verdictRuns(e.verdict, (id) => batchRuns(s, id));
   const keys = c.metrics.map((m) => m.key);
   return `${[["run", "name", "seed", ...keys].join(","), ...runs.map((r) => [r.id, r.name, r.seed, ...keys.map((k) => r.metrics?.[k] ?? null)].map(csvCell).join(","))].join("\n")}\n`;
 }

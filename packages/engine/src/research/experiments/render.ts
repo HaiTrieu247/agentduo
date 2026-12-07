@@ -2,6 +2,8 @@
 // EXPERIMENTS.md (from the run ledger), the phase's last answer and its numbers for REPORT.md. agentduo's words only.
 import type { Batch, ContractBody, Experiment, ExpRun, ResearchState, RunSetup } from "../model.js";
 import { aggregated, batchRuns, clauseText, stoppedAtFixes } from "./contract.js";
+import { coreContract, verdictRuns } from "./develop.js";
+import { evidenceText, verdictContract } from "./evidence.js";
 
 const PLACE = { local: "this machine", elsewhere: "elsewhere", remote: "the server" } as const;
 const posix = (p: string): string => p.replace(/\\/g, "/");
@@ -37,16 +39,24 @@ export function setupText(u: RunSetup, s: ResearchState): string {
       ? `Hand-over of batches run ${awayText(u)}: ${u.handover === "together" ? "together (every experiment's pilots at once, then every full batch, with one runbook of every command)" : "each on its own, as soon as it is ready"}.`
       : "",
     `Data: ${u.data}`,
-    runsHere(u) ? `Each run on this machine ${stopsText(u)}; at most ${u.max_compute_hours ?? "the configured"} hour(s) of runs here in all.` : `An evaluator check here ${stopsText(u)}.`,
+    runsHere(u) ? `Each run on this machine ${stopsText(u)}${u.max_compute_hours !== null ? `; at most ${u.max_compute_hours} hour(s) of runs here in all` : ""}.` : `An evaluator check here ${stopsText(u)}.`,
     u.notes ? `Notes: ${u.notes}` : "",
   ].filter(Boolean).join("\n");
 }
 
 export function contractText(c: ContractBody): string {
+  const list = <T>(title: string, xs: readonly T[] | undefined, line: (x: T) => string) => (xs?.length ? `${title}:\n${xs.map((x) => `- ${line(x)}`).join("\n")}` : "");
   return [
-    `Metrics:\n${c.metrics.map((m) => `- ${m.key} (${m.better} is better): ${m.description}`).join("\n")}`,
-    `Required runs:\n${c.runs.map((r) => `- ${r.name} (${r.kind}): ${r.purpose}`).join("\n")}`,
-    `Seeds: ${c.seeds} per run, aggregated by the ${c.aggregate}.`,
+    `Metrics:\n${c.metrics.map((m) => `- ${m.key} (${m.better} is better): ${m.description}${m.reference ? ` [reference: ${m.reference}]` : ""}`).join("\n")}`,
+    `Required runs:\n${c.runs.map((r) => `- ${r.name} (${r.kind}${r.tier ? `, ${r.tier}` : ""}): ${r.purpose}`).join("\n")}`,
+    list("The brief's comparisons it settles", c.comparisons, (x) => `${x.brief}: ${x.runs.join(", ")} on ${x.metrics.join(", ")}: ${x.how}`),
+    list("Datasets", c.datasets, (d) => `${d.name}: ${d.source}, version ${d.version}, ${d.license}; needs ${d.needs}; dev ${d.dev.join(", ")}; test ${d.test.join(", ")}`),
+    list("Baselines' implementations", c.baselines, (b) => `${b.run}: ${b.source} ${b.version}${b.reproduces ? `; reproduces ${b.reproduces}` : ""}`),
+    c.primary ? `Development follows ${c.primary.metric} (${c.primary.across}); the smallest meaningful gain: ${c.primary.min_gain}.` : "",
+    list("Constraints (on dev and test)", c.constraints, clauseText),
+    c.dev_seeds?.length ? `Dev seeds: ${c.dev_seeds.join(", ")}${c.check_seeds?.length ? `; check seeds: ${c.check_seeds.join(", ")}` : ""}.` : "",
+    c.tuning ? `Tuning: ${c.tuning}` : "",
+    `Seeds: ${c.seeds} per run${c.dev_seeds?.length ? " on test" : ""}, aggregated by the ${c.aggregate}.`,
     `Supported when all hold:\n${c.supports.map((x) => `- ${clauseText(x)}`).join("\n")}`,
     `Refuted when all hold:\n${c.refutes.map((x) => `- ${clauseText(x)}`).join("\n")}`,
     `Evaluator: \`${c.eval.command}\` (in eval/; sample output eval/${c.eval.sample}, wrong output eval/${c.eval.wrong})`,
@@ -101,6 +111,14 @@ export function experimentsDoc(s: ResearchState): string {
     if (e.verdict) out.push(...e.verdict.reasons.map((r) => `- ${r}`), "");
     out.push(`Folder: ${posix(e.dir)} (code/, eval/, runs/). Engineer: ${e.engineer}.`);
     if (e.frozen) out.push(`Contract v${e.frozen.version}, frozen ${e.frozen.at.slice(0, 16).replace("T", " ")} UTC (digest ${e.frozen.digest}; evaluator ${e.frozen.evalDigest}).`);
+    if (e.flow) {
+      out.push(`Development: ${e.rounds?.length ?? 0} round(s), every one in [DEVELOPMENT.md](experiments/${e.idea}/DEVELOPMENT.md)` +
+        `${e.method ? `; the method confirmed: ${e.method.version} (round ${e.method.round}, protocol v${e.method.contract})` : ""}. Looks at test: ${e.testLooks ?? 0}.`);
+      if (e.verdicts?.length) out.push(`Verdicts before the latest: ${e.verdicts.map((v) => `${v.result} (${v.batch}${v.fills?.length ? ` + ${v.fills.map((f) => f.batch).join(", ")}` : ""})`).join(", ")}.`);
+      if (e.verdict?.fills?.length) out.push(`Its verdict rests on ${e.verdict.batch}, filled by ${e.verdict.fills.map((f) => `${f.batch} (${f.metrics.join(", ")})`).join(", ")}.`);
+      if (e.missing?.length) out.push(`Measurements missing: ${e.missing.map((x) => `${x.run} seed ${x.seed}: ${x.metric}`).join("; ")}.`);
+      if (e.extendedNote) out.push(`Its extended runs give no values: ${e.extendedNote}.`);
+    }
     out.push("");
     if (c) out.push("### Contract", "", contractText(c), "");
     if (e.checks.length) out.push("### Contract checks", "", ...e.checks.map((k) => `- v${k.version} by ${k.by}${k.sameCli ? " (same CLI)" : ""}: ${k.verdict}${k.issues.length ? `: ${k.issues.map((x) => `${x.id} [${x.severity}] ${x.issue}`).join("; ")}` : ""}`), "");
@@ -116,12 +134,17 @@ export function experimentsDoc(s: ResearchState): string {
         ...runs.map((r) => `| ${r.id} | ${cell(r.name)} | ${r.seed ?? "—"} | ${r.where ?? "—"} | ${cell(stateWord(r))} | ${r.startedAt && r.endedAt && r.where === "local" ? `${Math.round((Date.parse(r.endedAt) - Date.parse(r.startedAt)) / 1000)} s` : "—"} | ${cell(metricsText(r))} | \`${cell(r.command)}\` |`), "");
     }
     if (c && e.verdict?.batch) {
-      const values = aggregated(c, batchRuns(s, e.verdict!.batch!));
+      const values = aggregated(e.flow ? coreContract(c) : c, verdictRuns(e.verdict, (id) => batchRuns(s, id)));
       const rows = Object.entries(values).flatMap(([run, ms]) => Object.entries(ms).map(([m, v]) => `| ${cell(run)} | ${cell(m)} | ${num(v.value)} | ${num(v.sd)} | ${v.n} |`));
       if (rows.length) out.push(`### Aggregated (${c.aggregate} over seeds, ${e.verdict.batch})`, "", "| Run | Metric | Value | SD | n |", "|---|---|---|---|---|", ...rows, "");
     }
   }
   if (s.deviations.length) out.push("## Deviations you granted", "", ...s.deviations.map((d) => `- ${d.id} (${d.idea}): ${d.text}`), "");
+  if (s.exposures?.length) out.push("## Test information that reached development", "", ...s.exposures.map((x) => `- ${x.id} (${x.idea}, ${x.by}): ${x.what}`), "");
+  if (s.followups?.length) out.push("## Follow-ups", "", ...s.followups.map((f) => `- ${f.id} (${f.idea}, from evidence v${f.evidence}): ${f.items.map((x) => `${x.run}, seed(s) ${x.seeds.join(", ")}: ${x.metric}`).join("; ")} — ${f.state}${f.outcome ? `: ${f.outcome}` : ""}`), "");
+  const ev = s.evidence?.at(-1);
+  const qs = s.briefs.find((b) => b.version === s.approvedBrief)?.comparisons ?? [];
+  if (ev) out.push("## The evidence for the brief", "", evidenceText(ev, qs, s.followups ?? []), "");
   return `${out.join("\n").trimEnd()}\n`;
 }
 
@@ -135,6 +158,8 @@ export function experimentsFacts(s: ResearchState): string {
   const local = s.runs.filter((r) => r.where === "local").length;
   return [
     `agentduo's verdicts, from each contract's rule on the runs' own metrics:\n${lines.join("\n")}`,
+    s.evidence?.length ? `The brief's comparisons, as the PI answered them${s.evidence.at(-1)!.check ? ` and ${s.evidence.at(-1)!.check!.by} checked them` : ""}:\n` +
+      s.evidence.at(-1)!.entries.map((x) => `- ${x.comparison}: ${x.status}${x.result ? ` (${x.result})` : ""}`).join("\n") : "",
     `${s.runs.length} run(s) in all, ${local} on this machine (${(s.compute.sec / 3600).toFixed(1)} h). Every batch, command and number is in ` +
       `[EXPERIMENTS.md](${dir}/EXPERIMENTS.md); the code and the runs' logs are in [${dir}/experiments](${dir}/experiments).`,
     s.experiments.some((e) => e.contested && !e.frozen)
@@ -152,11 +177,20 @@ export function experimentsFacts(s: ResearchState): string {
 export const experimentsAnswer = (s: ResearchState): string => `The experiments are done.\n\n${experimentsFacts(s)}`;
 
 /** What the advisor is told at the phase's end: each experiment's hypothesis, verdict with every reason, and its aggregated numbers. */
+/** The latest evidence for the brief's comparisons (the advisor shows it at the gate to the paper), or "" without one. */
+export function evidenceSection(s: ResearchState): string {
+  const ev = s.evidence?.at(-1);
+  if (!ev) return "";
+  const qs = s.briefs.find((b) => b.version === s.approvedBrief)?.comparisons ?? [];
+  return `## The evidence for the brief's comparisons (show it at the gate: the experiments the user chooses decide which the paper answers)\n` +
+    evidenceText(ev, qs, s.followups ?? []);
+}
+
 export function verdictsSection(s: ResearchState): string {
   return ["## The experiments' verdicts (agentduo's)", ...s.experiments.map((e) => {
     const idea = s.ideas.find((i) => i.id === e.idea);
-    const c = e.frozen ? e.contracts[e.frozen.version - 1] : null;
-    const values = c && e.verdict?.batch ? aggregated(c, batchRuns(s, e.verdict!.batch!)) : {};
+    const c = verdictContract(e);
+    const values = c && e.verdict?.batch ? aggregated(e.flow ? coreContract(c) : c, verdictRuns(e.verdict, (id) => batchRuns(s, id))) : {};
     const rows = Object.entries(values).flatMap(([run, ms]) => Object.entries(ms).map(([m, v]) => `- ${run}, ${m}: ${num(v.value)} (SD ${num(v.sd)}, n ${v.n})`));
     return [
       `### ${e.idea}${idea ? ` · ${idea.title}` : ""}`,
@@ -164,9 +198,11 @@ export function verdictsSection(s: ResearchState): string {
       `Verdict: ${resultWord(e)}`,
       ...(e.verdict?.reasons ?? []).map((r) => `- ${r}`),
       c ? `Metrics: ${c.metrics.map((m) => `${m.key} (${m.better} is better)`).join(", ")}` : "",
-      rows.length ? `Aggregated (${c!.aggregate} over seeds, ${e.verdict!.batch}):\n${rows.join("\n")}` : "",
+      rows.length ? `Aggregated (${c!.aggregate} over seeds, ${e.verdict!.batch}${e.verdict!.fills?.length ? ` filled by ${e.verdict!.fills.map((f) => f.batch).join(", ")}` : ""}):\n${rows.join("\n")}` : "",
+      e.method ? `The method confirmed: ${e.method.version} (development round ${e.method.round}); looks at test: ${e.testLooks ?? 0}` : "",
+      e.extendedNote ? `Its extended runs give no values: ${e.extendedNote}` : "",
     ].filter(Boolean).join("\n");
-  })].join("\n\n");
+  }), evidenceSection(s)].filter(Boolean).join("\n\n");
 }
 
 /** agentduo's numbers of phase 2, for REPORT.md. */

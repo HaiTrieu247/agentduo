@@ -11,7 +11,7 @@ export const SCHEMA_NAMES = [
   "research_advisor", "research_topics", "research_survey", "research_support", "research_gaps", "research_gap_check", "research_ideas",
   "research_novelty", "research_ranking", "research_plan", "research_critique",
   // Its phases 2 and 3: experiments and a paper.
-  "research_contract", "research_contract_check", "research_engineer", "research_run_review", "research_paper", "research_paper_review",
+  "research_contract", "research_contract_check", "research_engineer", "research_assets", "research_dev_proposal", "research_run_review", "research_evidence", "research_evidence_check", "research_paper", "research_paper_review",
 ] as const;
 export type SchemaName = (typeof SCHEMA_NAMES)[number];
 

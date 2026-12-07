@@ -2,7 +2,11 @@
 
 Status: implemented. Builds on `2026-11-25-agentduo-research-experiments-paper-design.md` (phases 2 and 3), whose stops,
 gates and checks it keeps: it answers them, it does not remove them. Agreed in chat on 2026-12-01; the spec and plan
-review gates were skipped at the user's request.
+review gates were skipped at the user's request. Amended 2026-12-07 by
+`2026-12-07-agentduo-research-develop-confirm-design.md`: in the develop flow the run setup approves the evaluator
+check, the asset batch and every development batch; the autopilot answers the confirm, extended and follow-up batches as
+a full batch, and development's question by its rule (the dev target met: Confirm; stalled: Change direction the first
+time, Confirm the second). It never grants a confirmation's fix, which is a deviation.
 
 ## Problem
 

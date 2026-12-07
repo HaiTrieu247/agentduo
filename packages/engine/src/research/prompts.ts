@@ -61,6 +61,8 @@ export function briefSection(b: ResearchBrief, label = "The brief"): string {
     list("Seeds (sources the user named)", b.seeds),
     b.seeds_only ? "Survey the seeds only; search nothing." : "",
     `What counts as evidence: ${b.evidence}`,
+    b.contribution ? `What the study should contribute: ${b.contribution}` : "",
+    b.comparisons?.length ? `The comparisons the experiments must make (the least evidence for each part of the answer):\n${b.comparisons.map((c) => `- ${c.id}: ${c.question} — ${c.evidence}`).join("\n")}` : "",
     `How to choose between ideas:\n${b.criteria.map((c) => `- ${c.id}: ${c.criterion}`).join("\n")}`,
     b.cutoff ? `Works after ${b.cutoff} are not prior art.` : "",
     b.notes ? `Notes: ${b.notes}` : "",
@@ -117,10 +119,12 @@ export interface JobFailure {
 export type AdvisorOccasion = { kind: "conversation" } | { kind: "ideas" } | { kind: "summary" } | { kind: "search" } | { kind: "failure"; failure: JobFailure }
   | { kind: "report" } | { kind: "run_setup" } | { kind: "paper_setup" }
   /** A milestone to tell you about: batches handed over (`batches`: their ids, as `Batch.handover` holds them), a phase's end. */
-  | { kind: "handover"; batches: string } | { kind: "experiments_done" } | { kind: "paper_done" };
+  | { kind: "handover"; batches: string } | { kind: "experiments_done" } | { kind: "paper_done" }
+  /** Development of an experiment reached a stop (the dev target met, or stalled): you are asked what next once it is told. */
+  | { kind: "development"; idea: string };
 
 /** The occasions on which the advisor tells you of a milestone: its message is required, and agentduo adds the facts and links below it. */
-export const MILESTONES = ["handover", "experiments_done", "paper_done"] as const;
+export const MILESTONES = ["handover", "experiments_done", "paper_done", "development"] as const;
 export const isMilestone = (o: AdvisorOccasion): o is Extract<AdvisorOccasion, { kind: (typeof MILESTONES)[number] }> =>
   (MILESTONES as readonly string[]).includes(o.kind);
 
@@ -169,8 +173,8 @@ const SETUP_HOW = "Find out what the conversation does not say yet, in this orde
   "engineer declares with its code, which agentduo checks and installs on the machine before the runs); where the data comes from; the code's form (scripts, a notebook, Slurm jobs); when runs go elsewhere, how they reach the user " +
   "(handover: each batch as soon as it is ready, or together: every experiment's pilots at once, then every full batch, with one runbook of " +
   "every command; together when they want all the commands at once); and, only when a run is on this machine, how long one " +
-  "run here may take (max_run_minutes; null when the user sets no limit) and how many hours of runs here in all (max_compute_hours counts this " +
-  "machine only). With no run on this machine, local.hardware is null: ask nothing about it. Then write the run setup (action run_setup), one " +
+  "run here may take (max_run_minutes; null when the user sets no limit) and, only when the user asks for one, a limit on the hours of runs here in " +
+  "all (max_compute_hours, this machine only; null otherwise: development runs until it has a result). With no run on this machine, local.hardware is null: ask nothing about it. Then write the run setup (action run_setup), one " +
   "entry per experiment's idea; agentduo asks the user to approve it, and shows every batch of runs, command by command, before anything runs.";
 
 const AUTO_SETUP = "The user went on to the experiments with the autopilot (its section below): ask nothing. Write the run setup now (action " +
@@ -212,7 +216,10 @@ const OCCASION_TASK: { [K in AdvisorOccasion["kind"]]: (s: ResearchState, o: Ext
     ? s.briefs.length && s.briefs.at(-1)!.declined
       ? "The user asked for changes to your brief (their words are above). Revise it (action brief), or ask what you need to know first (action questions)."
       : "Find out what the user wants to know. Ask (action questions, at most 4 at a time) until the research question, the " +
-        "scope, what counts as evidence and how to choose between ideas are clear; then write the brief (action brief). agentduo asks the user to approve it."
+        "scope, what counts as evidence and how to choose between ideas are clear; then write the brief (action brief). agentduo asks the user to approve it. " +
+        "When the study will test something, the brief also says what it should contribute (the answer the paper would give) and the comparisons that " +
+        "answer needs (Q1, Q2…): each a part of the answer and the least evidence that settles it, what is measured, against what, on what (\"peak memory " +
+        "and clustering quality of the method against the agreed baseline, on the same streams\"). A measurement alone settles only the part it measures."
     : "The user wrote while the team works. Answer them (message). Only a new research question changes the brief (action change_brief: the user " +
       "approves it, and the survey starts again); anything else is information for you to pass on or to answer."),
   ideas: () => "The ideas are ranked (above). Write the message that introduces them to the user: what the ranking rests on, where the two critics " +
@@ -237,6 +244,11 @@ const OCCASION_TASK: { [K in AdvisorOccasion["kind"]]: (s: ResearchState, o: Ext
     "and briefly, that you wrote RUNBOOK.md for them and what it holds: each run in a line (by its id) and what it is for, grouped by experiment; " +
     "then what the results will be used for in the end (above). agentduo adds the links to RUNBOOK.md and run_all.sh below your words and then " +
     "asks for the outputs, so do not repeat the commands or the runbook's steps.",
+  development: (_s, o) => `Development of ${o.idea} reached a stop (above). Tell the user (message), in their language and briefly, what ` +
+    "development showed: the selected version and its values on dev against the baselines, which constraints hold, how many rounds ran and why it " +
+    "stopped (the dev target met, or no meaningful gain for the rounds the patience allows). These are development results on dev, never the evidence: " +
+    "only the confirmation on test is, so do not present them as findings. agentduo adds the rounds and a link to DEVELOPMENT.md below your words, then " +
+    "asks the user what next (Confirm, More rounds, Change direction, Stop): do not choose for them.",
   experiments_done: () => "Every experiment ended and EXPERIMENTS.md is written (agentduo's verdicts above). Tell the user (message), in their language, " +
     "what came of each experiment: its verdict as agentduo computed it, the numbers it rests on, and what that means for the research question and " +
     "for a paper. The verdicts are agentduo's: never change one or give another. agentduo adds its verdict lines and the links below your words, " +
