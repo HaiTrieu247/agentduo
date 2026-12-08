@@ -114,18 +114,18 @@ describe("settings", () => {
     settings.codexModel("gpt-5.5", "high").apply(cfg);
     const text = describeSettings(cfg);
     for (const s of ["Claude", "model: default", "mode: auto", "allow: Bash(npm test:*)", "Codex", "model: gpt-5.5", "effort: high",
-      "permissions: default", "planner: codex"]) expect(text).toContain(s);
+      "permissions: default", "Agents  builder: claude · verifier: codex · pipeline mode: auto · plan approval: deep"]) expect(text).toContain(s);
   });
 
   it("names the steps that run with a model or effort of their own, as the CLI that plays them has it", () => {
     const cfg = defaultConfig();
     expect(describeSettings(cfg)).not.toContain("Steps");
-    cfg.claude.role_models = { plan_reviewer: "opus", implementer: "sonnet" };
-    cfg.claude.role_efforts = { plan_reviewer: "high" };
-    cfg.codex.role_efforts = { planner: "xhigh", implementer: "low" };
+    cfg.claude.role_models = { planner: "opus", implementer: "sonnet", code_reviewer: "haiku" };
+    cfg.claude.role_efforts = { planner: "high" };
+    cfg.codex.role_efforts = { plan_reviewer: "xhigh", implementer: "low" };
     const steps = describeSettings(cfg).split("\n").find((l) => l.startsWith("Steps"));
-    // Codex does not implement here, so its implementer effort is not in effect.
-    expect(steps).toBe("Steps   planner: effort xhigh · plan critic: opus, effort high · implementer: sonnet");
+    // Codex does not implement here, nor Claude review, so those are not in effect.
+    expect(steps).toBe("Steps   planning: opus, effort high · plan check: effort xhigh · implementation: sonnet");
   });
 
   it("saves only the keys a setting touches, and keeps the comments of the file", () => {
@@ -181,8 +181,10 @@ describe("settings", () => {
     for (const key of ["claude.bin", "codex.bin", "claude.model", "codex.args", "claude.role_args.implementer", "codex.role_args.code_reviewer", "claude.max_budget_usd",
       "claude.permission_prompts", "clarification.enabled", "claude.role_models.plan_reviewer", "codex.role_models.planner", "claude.role_efforts.implementer", "codex.role_efforts.code_reviewer",
     ]) expect(live[key], key).toBe("next-call");
-    for (const key of ["agents.planner", "agents.implementer", "limits.max_retries", "limits.agent_timeout_sec", "limits.max_consecutive_gate_failures",
-      "limits.max_discussion_rounds", "limits.max_planning_rounds"]) expect(live[key], key).toBe("next-run");
+    for (const key of ["agents.builder", "agents.verifier", "pipeline.mode", "pipeline.plan_approval", "pipeline.modes.fast.fix_rounds", "pipeline.modes.deep.plan_versions",
+      "limits.max_retries", "limits.agent_timeout_sec", "limits.max_consecutive_gate_failures", "limits.max_discussion_rounds", "limits.max_planning_rounds",
+    ]) expect(live[key], key).toBe("next-run");
+    for (const key of ["agents.planner", "agents.implementer", "limits.max_review_rounds", "pipeline.profile"]) expect(settingKey(key), key).toBeNull();
     // The workspace lock lives in the runs directory: Settings never moves it.
     expect(settingKey("paths.runs_dir")).toBeNull();
     expect(SETTING_KEYS.filter((k) => k.key.startsWith("limits."))).toHaveLength(Object.keys(defaultConfig().limits).length);
@@ -248,26 +250,31 @@ describe("settings", () => {
     settings.value("claude.bin", "/opt/claude").apply(cfg);
     settings.value("claude.args", ["--verbose"]).apply(cfg);
     settings.value("claude.role_args.plan_reviewer", ["--max-turns", "3"]).apply(cfg);
-    settings.value("agents.implementer", "codex").apply(cfg);
+    settings.value("agents.builder", "codex").apply(cfg);
     settings.value("limits.max_retries", 0).apply(cfg);
     settings.value("claude.max_budget_usd", 2.5).apply(cfg);
-    settings.value("pipeline.profile", "lightweight").apply(cfg);
-    expect(cfg.pipeline.profile).toBe("lightweight");
-    // Like the roles and limits: a run keeps the profile it started with.
-    expect(settings.value("pipeline.profile", "thorough").live).toBe("next-run");
-    expect(() => settings.value("pipeline.profile", "quick")).toThrow("pipeline.profile must be one of lightweight, standard, thorough");
+    const modes = cfg.pipeline.modes;
+    settings.value("pipeline.mode", "fast").apply(cfg);
+    settings.value("pipeline.plan_approval", "always").apply(cfg);
+    settings.value("pipeline.modes.fast.fix_rounds", 3).apply(cfg);
+    expect(cfg.pipeline).toMatchObject({ mode: "fast", plan_approval: "always", modes: { fast: { plan_versions: 1, fix_rounds: 3 } } });
+    expect(cfg.pipeline.modes).toBe(modes);
+    // Like the agents and limits: a run keeps the mode it started with.
+    expect(settings.value("pipeline.mode", "deep").live).toBe("next-run");
+    expect(() => settings.value("pipeline.mode", "quick")).toThrow("pipeline.mode must be one of auto, fast, balanced, deep");
+    expect(() => settings.value("pipeline.plan_approval", "sometimes")).toThrow("pipeline.plan_approval must be one of deep, always, never");
     // The backends hold cfg.claude and its role_args: they keep their identity.
     expect(cfg.claude).toBe(claude);
     expect(cfg.claude.role_args).toBe(roles);
     expect(cfg.claude).toMatchObject({ bin: "/opt/claude", args: ["--verbose"], max_budget_usd: 2.5, role_args: { plan_reviewer: ["--max-turns", "3"] } });
-    expect([cfg.agents.implementer, cfg.limits.max_retries]).toEqual(["codex", 0]);
+    expect([cfg.agents.builder, cfg.limits.max_retries]).toEqual(["codex", 0]);
     settings.value("claude.role_args.plan_reviewer", undefined).apply(cfg);
     expect(cfg.claude.role_args).toEqual({});
     const args = ["--a"];
     settings.value("codex.args", args).apply(cfg);
     args.push("--b");
     expect(cfg.codex.args).toEqual(["--a"]);
-    for (const [key, value] of [["limits.max_retries", -1], ["limits.agent_timeout_sec", 0], ["limits.max_review_rounds", 1.5], ["agents.planner", "gemini"],
+    for (const [key, value] of [["limits.max_retries", -1], ["limits.agent_timeout_sec", 0], ["pipeline.modes.deep.fix_rounds", 1.5], ["agents.verifier", "gemini"],
       ["claude.args", "--x"], ["claude.args", [1]], ["claude.bin", ""], ["claude.permission_prompts", "maybe"], ["claude.max_budget_usd", -2], ["codex.model", "two words"]] as const) {
       expect(() => settings.value(key, value), `${key}=${JSON.stringify(value)}`).toThrow(ConfigError);
     }

@@ -6,9 +6,9 @@ import { applyColorPreference, chatAvailable, isBackgroundFromPs, main, pinTermi
 import { acquireWorkspaceLock, RunStore } from "@agentduo/engine/workflow/state";
 import { Conversation } from "@agentduo/engine/chat/conversation";
 import { packageVersion } from "@agentduo/engine/paths";
-import { approval, critique, finding, impl, plan, plannerAsk, review } from "@agentduo/engine/testing/builders";
+import { critique, finding, impl, plan, plannerAsk, review } from "@agentduo/engine/testing/builders";
 import { GIT_MISSING } from "@agentduo/engine/git/run-git";
-import { type ConfigOverrides, testConfig, userConfigEnv, userDataEnv } from "@agentduo/engine/testing/config";
+import { type ConfigOverrides, testConfig, userConfigEnv, userDataEnv, fixRounds } from "@agentduo/engine/testing/config";
 import { FakeClis } from "@agentduo/engine/testing/fake-clis";
 import { CHECK_SCRIPT, git, makeRepo } from "@agentduo/engine/testing/repo";
 import { tempDir } from "@agentduo/engine/testing/tmp";
@@ -58,7 +58,6 @@ function withoutGit(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 const happy = () => ({
   planner: [{ output: plan() }],
   plan_reviewer: [{ output: critique(true) }],
-  plan_finalizer: [{ output: approval(true) }],
   implementer: [{ write: { "app.txt": "fixed\n" }, output: impl() }],
   code_reviewer: [{ output: review(true) }],
 });
@@ -75,29 +74,33 @@ describe("cli", () => {
     fake.setScenario(happy());
     const r = await cli(["Make app.txt fixed"]);
     expect(r.code, r.err).toBe(0);
-    for (const s of [`agentduo ${packageVersion()} · run`, "▶ planner", "Codex → Claude  Plan v1", "Claude → Codex  approved", "✓ gate check", "[DONE]"]) expect(r.out).toContain(s);
+    for (const s of [`agentduo ${packageVersion()} · run`, "▶ builder · plan", "Claude → Codex  Plan v1", "Codex → Claude  approved", "✓ gate check", "[DONE]"]) expect(r.out).toContain(s);
     expect((await cli(["list"])).out).toContain("DONE");
+    // The runs by mode: the one run ended DONE in balanced (auto chose it), with its 4 agent calls.
+    expect((await cli(["stats"])).out.split("\n")[1]).toMatch(/^balanced\s+1\s+1\s+0\s+4\s/);
+    expect(JSON.parse((await cli(["stats", "--json"])).out).at(-1)).toMatchObject({ mode: "all", runs: 1, done: 1, firstPassRate: 1 });
     const status = (await cli(["status"])).out;
     expect(status).toMatch(/Run \S+ — DONE/);
     expect(status).toMatch(/verification: verified: every required quality gate passed on the final code \(`[0-9a-f]{12}`\), and the review of round 1 approved it/);
     expect(status).toContain("verification: gates: check passed (ran ");
-    expect(status).toContain("  profile: standard\n  agent calls: 5 (planner 1");
+    expect(status).toContain("  mode: balanced (auto) — the plan names the risk area(s) cross_module\n  agent calls: 4 (");
     // Files changed after DONE: status says they are not what was verified.
     writeFileSync(join(repo, "app.txt"), "changed after the run\n");
     expect((await cli(["status"])).out).toContain("verification: the workspace has changed since DONE verified it: the files there now are not verified");
   });
 
-  it("starts a run with the profile --profile names, which it keeps, and refuses one it does not know", async () => {
+  it("starts a run in the mode --mode names, which it keeps, and refuses one it does not know", async () => {
     writeConfig(repo);
     fake.setScenario(happy());
-    const r = await cli(["run", "Make app.txt fixed", "--profile", "lightweight"]);
+    const r = await cli(["run", "Make app.txt fixed", "--mode", "fast"]);
     expect(r.code, r.err).toBe(0);
-    expect(r.out).toContain("  profile: lightweight\n");
+    expect(r.out).toContain("  mode: fast\n");
     const st = RunStore.open(join(repo, ".agentduo", "runs")).loadState();
-    expect([st.profile, st.history.some((e) => e.phase === "PLAN_FINALIZE")]).toEqual([{ initial: "lightweight", name: "lightweight", changes: [] }, false]);
-    expect((await cli(["status"])).out).toContain("  profile: lightweight\n  agent calls: 4 (");
-    const bad = await cli(["Make app.txt fixed", "--profile", "quick"]);
-    expect([bad.code, bad.err]).toEqual([1, expect.stringContaining("Allowed choices are lightweight, standard, thorough")]);
+    // Fast: nobody checks the plan.
+    expect([st.mode, st.history.some((e) => e.phase === "PLAN_REVIEW")]).toEqual([expect.objectContaining({ choice: "fast", name: "fast", changes: [] }), false]);
+    expect((await cli(["status"])).out).toContain("  mode: fast — chosen for the run\n  agent calls: ");
+    const bad = await cli(["Make app.txt fixed", "--mode", "quick"]);
+    expect([bad.code, bad.err]).toEqual([1, expect.stringContaining("Allowed choices are auto, fast, balanced, deep")]);
   });
 
   it("treats a subdirectory (or --dir) as the workspace", async () => {
@@ -156,7 +159,7 @@ describe("cli", () => {
   });
 
   it("leaves no run behind when another run holds the workspace", async () => {
-    writeConfig(repo, { limits: { max_review_rounds: 1 } });
+    writeConfig(repo, { pipeline: fixRounds(1) });
     fake.setScenario({ ...happy(), code_reviewer: [{ output: review(false, [finding("F1")]) }] });
     expect((await cli(["Make app.txt fixed"])).code).toBe(2);
     const runsDir = join(repo, ".agentduo", "runs");
@@ -167,7 +170,7 @@ describe("cli", () => {
     try {
       const busy = await cli(["Another task"]);
       expect([busy.code, busy.err.includes(`another agentduo is working in this workspace (pid ${process.pid})`)]).toEqual([1, true]);
-      writeConfig(repo, { limits: { max_review_rounds: 3 } });
+      writeConfig(repo, { pipeline: fixRounds(3) });
       expect((await cli(["resume", "--reload-config", "--decision", "resume"])).code).toBe(1);
     } finally {
       release();
@@ -179,7 +182,7 @@ describe("cli", () => {
 
   it("refuses to resume a run from another workspace", async () => {
     const shared = join(t.path, "shared-runs");
-    writeConfig(repo, { limits: { max_review_rounds: 1 }, paths: { runs_dir: shared } });
+    writeConfig(repo, { pipeline: fixRounds(1), paths: { runs_dir: shared } });
     fake.setScenario({ ...happy(), code_reviewer: [{ output: review(false, [finding("F1")]) }] });
     expect((await cli(["Make app.txt fixed"])).code).toBe(2);
     const ws = join(repo, "pkg");
@@ -208,6 +211,7 @@ describe("cli", () => {
     const missingFile = await cli(["--task-file", join(t.path, "nope.md")]);
     expect([missingFile.code, missingFile.err.includes("cannot read task file")]).toEqual([1, true]);
     expect((await cli(["stauts"])).err).toContain("did you mean 'status'");
+    expect((await cli(["teem"])).err).toContain("did you mean 'team'");
     writeConfig(repo, { codex: { bin: join(t.path, "missing") } });
     expect((await cli(["Fix"])).err).toContain("CLI not found: codex");
     writeFileSync(join(t.path, "a-file"), "x\n");
@@ -237,26 +241,26 @@ describe("cli", () => {
   });
 
   it("resumes with the run's saved config unless --reload-config", async () => {
-    writeConfig(repo, { limits: { max_review_rounds: 1 } });
+    writeConfig(repo, { pipeline: fixRounds(1) });
     fake.setScenario({ ...happy(), code_reviewer: [{ output: review(false, [finding("F1")]) }] });
     const first = await cli(["Make app.txt fixed"]);
     expect(first.code).toBe(2);
-    expect(first.out).toContain("HUMAN_REVIEW needed (max_review_rounds)");
+    expect(first.out).toContain("HUMAN_REVIEW needed (fix_rounds)");
     writeConfig(repo, { codex: { bin: join(t.path, "missing") } });
     expect((await cli(["resume", "--reload-config", "--decision", "resume"])).err).toContain("CLI not found: codex");
-    writeConfig(repo, { limits: { max_review_rounds: 1 } });
+    writeConfig(repo, { pipeline: fixRounds(1) });
     const store = RunStore.open(join(repo, ".agentduo", "runs"));
-    writeFileSync(store.path("config.json"), JSON.stringify(testConfig(fake, { limits: { max_review_rounds: 1 } })));
+    writeFileSync(store.path("config.json"), JSON.stringify(testConfig(fake, { pipeline: fixRounds(1) })));
     writeConfig(repo, { codex: { bin: join(t.path, "missing") } });
     expect((await cli(["resume", "--decision", "resume"])).code).toBe(2);
     writeFileSync(store.path("config.json"), JSON.stringify(testConfig(fake, { codex: { bin: join(t.path, "missing") } })));
-    writeConfig(repo, { limits: { max_review_rounds: 1 } });
+    writeConfig(repo, { pipeline: fixRounds(1) });
     const stale = await cli(["resume", "--decision", "resume"]);
     expect([stale.err.includes("CLI not found: codex"), stale.err.includes("--reload-config")]).toEqual([true, true]);
-    writeFileSync(store.path("config.json"), JSON.stringify(testConfig(fake, { limits: { max_review_rounds: 1 } })));
+    writeFileSync(store.path("config.json"), JSON.stringify(testConfig(fake, { pipeline: fixRounds(1) })));
     expect((await cli(["resume", "--note", "x"])).err).toContain("--note is only accepted together with --decision");
     unlinkSync(store.path("config.json"));
-    writeConfig(repo, { limits: { max_review_rounds: 1 } });
+    writeConfig(repo, { pipeline: fixRounds(1) });
     expect((await cli(["resume", "--decision", "abort"])).code).toBe(3);
     expect(existsSync(store.path("config.json"))).toBe(true);
   });
@@ -265,10 +269,13 @@ describe("cli", () => {
     const plain = join(t.path, "plain project");
     mkdirSync(plain);
     writeFileSync(join(plain, "check.mjs"), CHECK_SCRIPT);
-    writeConfig(plain, { limits: { max_review_rounds: 1 } });
+    writeConfig(plain, { pipeline: fixRounds(1) });
     const data = join(t.path, "data");
     const env = { ...process.env, ...userConfigEnv(join(t.path, "xdg")), ...userDataEnv(data), CI: "" };
-    fake.setScenario({ ...happy(), code_reviewer: [{ output: review(false, [finding("F1")]) }, { output: review(true, [], ["F1"]) }] });
+    // Its one fix round does not settle F1: the run stops for you, and a new process resumes it.
+    fake.setScenario({
+      ...happy(), code_reviewer: [{ output: review(false, [finding("F1")]) }, { output: review(false, [finding("F1")]) }, { output: review(true, [], ["F1"]) }],
+    });
     const first = await cli(["Make app.txt fixed"], plain, { env });
     expect(first.code, first.err).toBe(2);
     expect(first.out).toContain("This run keeps its snapshots in agentduo's own Git repository");
@@ -290,7 +297,7 @@ describe("cli", () => {
     const plain = join(t.path, "plain");
     mkdirSync(plain);
     writeFileSync(join(plain, "check.mjs"), CHECK_SCRIPT);
-    writeConfig(plain, { limits: { max_review_rounds: 1 } });
+    writeConfig(plain, { pipeline: fixRounds(1) });
     const env = { ...process.env, ...userConfigEnv(join(t.path, "xdg")), ...userDataEnv(join(t.path, "data")), CI: "" };
     fake.setScenario({ ...happy(), code_reviewer: [{ output: review(false, [finding("F1")]) }] });
     expect((await cli(["Make app.txt fixed"], plain, { env })).code).toBe(2);

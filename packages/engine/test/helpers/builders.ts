@@ -6,6 +6,8 @@ export function plan(title = "Demo plan", extra: Partial<Plan> = {}): Plan {
     scope_out: ["everything else"], architecture: "single file",
     steps: [{ id: "S1", description: "write app.txt", files: ["app.txt"] }],
     acceptance_criteria: [{ id: "AC1", criterion: "check.mjs exits 0" }], risks: [{ risk: "none", mitigation: "n/a" }],
+    // A risk area that is not deep: auto picks balanced, which checks the plan and reviews the code (the pipeline as most scenarios test it).
+    risk_areas: ["cross_module"],
     test_strategy: "run check.mjs", open_questions: [], feedback_resolution: [],
     // The test repository's check gate fails before any change (no app.txt yet): fixing it is the task.
     baseline_failures: [{ gate: "check", in_scope: true, rationale: "the task makes app.txt pass the check" }], repo_notes: [], ...extra,

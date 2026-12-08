@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import YAML from "yaml";
-import { CLAUDE_EFFORTS, CODEX_EFFORTS, PIPELINE_PROFILES, type PipelineProfile } from "../chat/commands.js";
+import { CLAUDE_EFFORTS, CODEX_EFFORTS, PIPELINE_MODE_CHOICES, PIPELINE_MODES, type PipelineMode, type PipelineModeChoice } from "../chat/commands.js";
 import { RESEARCH_DEFAULTS, researchConfigErrors, type ResearchConfig } from "../research/config.js";
 import { TEAM_DEFAULTS, teamConfigErrors, type TeamConfig } from "../team/config.js";
 
@@ -14,9 +14,27 @@ export type RoleValues = Partial<Record<AgentRole, string | null>>;
 
 export const AGENT_ROLES: AgentRole[] = ["planner", "plan_reviewer", "implementer", "code_reviewer"];
 export const SEVERITIES = ["critical", "high", "medium", "low"] as const;
-/** How much planning and review a pipeline run spends (packages/engine/src/workflow/profiles.ts); standard is the pipeline as it always was. */
-export const PROFILES = PIPELINE_PROFILES;
-export type ProfileName = PipelineProfile;
+/**
+ * The pipeline's two agents. The builder plans and implements (one session through both), the verifier checks the plan
+ * when the mode asks for it and reviews the code. A run whose fix loop stalled switches them once (state.swapped).
+ */
+export type Side = "builder" | "verifier";
+export const SIDES: Side[] = ["builder", "verifier"];
+/** Which agent plays each pipeline step; the steps stay the keys of role_args, role_models and role_efforts. */
+export const STEP_AGENT: Record<AgentRole, Side> = { planner: "builder", implementer: "builder", plan_reviewer: "verifier", code_reviewer: "verifier" };
+/** How much planning and review a pipeline run spends (packages/engine/src/workflow/modes.ts). */
+export const MODES = PIPELINE_MODES;
+export type ModeName = PipelineMode;
+export const MODE_CHOICES = PIPELINE_MODE_CHOICES;
+export type ModeChoice = PipelineModeChoice;
+/** When a run stops for you to approve its plan before any code: in deep mode only, always, or never. */
+export const PLAN_APPROVALS = ["deep", "always", "never"] as const;
+export type PlanApproval = (typeof PLAN_APPROVALS)[number];
+/** A mode's limits: the versions of the plan the verifier may send back for, and the fix rounds after a review. */
+export interface ModeLimits {
+  plan_versions: number;
+  fix_rounds: number;
+}
 
 export interface GateConfig {
   name: string;
@@ -30,10 +48,11 @@ export interface GateConfig {
  * Permissions are deliberately absent; each CLI takes them from its own configuration.
  */
 export interface ConfigData {
-  agents: Record<AgentRole, Backend>;
+  /** The CLI that plays each of the pipeline's two agents. */
+  agents: Record<Side, Backend>;
   limits: {
+    /** Plan versions of a team's planning; a pipeline run's come from its mode (pipeline.modes). */
     max_planning_rounds: number;
-    max_review_rounds: number;
     /** /discuss: how many reviews at most before Codex synthesizes the final answer. */
     max_discussion_rounds: number;
     max_retries: number;
@@ -44,10 +63,10 @@ export interface ConfigData {
     max_diff_chars: number;
     max_gate_output_chars: number;
     /**
-     * A pipeline run's budget (null: no limit), across all its phases, rounds and retries. When one is reached the run
+     * A run's budget (pipeline, team or research; null: no limit), across all its phases, rounds and retries. When one is reached the run
      * stops before its next step or agent call and waits for your decision. Calls and minutes are checked before every
-     * agent call; tokens and cost are known only when a call ends, so the last call can go past them (Claude's calls
-     * are capped by Claude itself at the cost left). Cost counts what the CLIs report: Codex reports none.
+     * agent call; tokens and cost are known only when a call ends, so the last call can go past them (a pipeline's Claude
+     * calls are capped by Claude itself at the cost left). Cost counts what the CLIs report: Codex reports none.
      */
     max_run_tokens: number | null;
     max_run_cost_usd: number | null;
@@ -55,7 +74,6 @@ export interface ConfigData {
     max_run_minutes: number | null;
   };
   quality_gates: {
-    require_plan_approval: boolean;
     require_tests_pass: boolean;
     require_codex_approval: boolean;
     stop_on_critical_issue: boolean;
@@ -63,8 +81,11 @@ export interface ConfigData {
     review_on_gate_failure: boolean;
   };
   gates: GateConfig[];
-  /** profile: the pipeline profile new runs start with; a run keeps its own (state.profile). */
-  pipeline: { profile: ProfileName };
+  /**
+   * mode: the mode new runs start with (auto: agentduo picks one from the first plan; a run keeps its own, state.mode);
+   * plan_approval: when a run stops for you to approve its plan; modes: each mode's limits.
+   */
+  pipeline: { mode: ModeChoice; plan_approval: PlanApproval; modes: Record<ModeName, ModeLimits> };
   /**
    * enabled: agents may ask you structured questions (Claude's AskUserQuestion inside a turn, the planner between its turns)
    * when someone can answer. Independent of claude.permission_prompts: it never allows a tool.
@@ -72,7 +93,6 @@ export interface ConfigData {
   clarification: { enabled: boolean };
   /** What the screens show beyond the work itself. usage_summary: a line of each CLI's usage once a run, a /discuss or a team or research stretch is over. */
   display: { usage_summary: boolean };
-  safety: { pause_before_implement: boolean };
   /**
    * role_models / role_efforts: the model and effort a pipeline role runs with when this CLI plays it, over `model`
    * and the effort in `args` (a role's own args still come last and win); absent or null: the CLI's.
@@ -91,10 +111,9 @@ export interface ConfigData {
 }
 
 const DEFAULTS: ConfigData = {
-  agents: { planner: "codex", plan_reviewer: "claude", implementer: "claude", code_reviewer: "codex" },
+  agents: { builder: "claude", verifier: "codex" },
   limits: {
     max_planning_rounds: 4,
-    max_review_rounds: 5,
     max_discussion_rounds: 3,
     max_retries: 1,
     max_consecutive_gate_failures: 3,
@@ -109,7 +128,6 @@ const DEFAULTS: ConfigData = {
     max_run_minutes: null,
   },
   quality_gates: {
-    require_plan_approval: true,
     require_tests_pass: true,
     require_codex_approval: true,
     stop_on_critical_issue: true,
@@ -117,10 +135,13 @@ const DEFAULTS: ConfigData = {
     review_on_gate_failure: false,
   },
   gates: [],
-  pipeline: { profile: "standard" },
+  pipeline: {
+    mode: "auto",
+    plan_approval: "deep",
+    modes: { fast: { plan_versions: 1, fix_rounds: 1 }, balanced: { plan_versions: 2, fix_rounds: 2 }, deep: { plan_versions: 3, fix_rounds: 3 } },
+  },
   clarification: { enabled: true },
   display: { usage_summary: false },
-  safety: { pause_before_implement: false },
   // No session flag here: agentduo keeps a pipeline role's sessions to continue them, and passes --ephemeral /
   // --no-session-persistence to every other call. Listing one in args turns the continuation off.
   codex: { bin: "codex", model: null, args: [], role_args: {}, role_models: {}, role_efforts: {} },
@@ -130,7 +151,7 @@ const DEFAULTS: ConfigData = {
   research: RESEARCH_DEFAULTS,
 };
 
-/** Keys from agentduo v1 that kept their meaning under a new name. */
+/** Keys from agentduo v1 that kept their meaning under a new name (the pipeline's later renames: migrateLayer). */
 const RENAMED: Record<string, string> = { "codex.extra_args": "codex.args", "claude.extra_args": "claude.args" };
 /** Mappings whose keys are user-chosen (validated later) rather than fixed by the defaults. */
 /** Open mappings whose entries a layer may drop with null (`team.roles.qa: null`: the team has no qa role). */
@@ -145,6 +166,89 @@ export const EFFORTS: Record<Backend, readonly string[]> = { claude: CLAUDE_EFFO
 
 /** A model name as a CLI takes it: one word, no control characters. */
 export const isModelName = (v: unknown): v is string => typeof v === "string" && !!v.trim() && v.length <= 200 && !/[\s\u0000-\u001f]/.test(v);
+
+/** The agent that plays a pipeline step; `swapped`: the run switched its builder and verifier. */
+export function stepSide(role: AgentRole, swapped = false): Side {
+  const side = STEP_AGENT[role];
+  return swapped ? (side === "builder" ? "verifier" : "builder") : side;
+}
+
+/** The CLI that plays a pipeline step; `swapped`: the run switched its builder and verifier. */
+export function stepBackend(cfg: Pick<ConfigData, "agents">, role: AgentRole, swapped = false): Backend {
+  return cfg.agents[stepSide(role, swapped)];
+}
+
+/**
+ * The pipeline's keys before builder and verifier and the modes, read as today's (agentduo 0.19 and before):
+ * `agents.implementer` and `agents.code_reviewer` are the builder and the verifier, `pipeline.profile` the mode
+ * (lightweight fast, standard balanced, thorough deep), `safety.pause_before_implement: true` plan approval always.
+ * The keys with no meaning now are dropped. Each says what it became in `warnings`; the layer itself is left alone.
+ */
+/** The keys of agentduo 0.19 that a key of today's replaces (migrateLayer reads them as it): saving it drops them from the file. */
+export const REPLACED_KEYS: Readonly<Record<string, readonly string[][]>> = {
+  "agents.builder": [["agents", "implementer"]],
+  "agents.verifier": [["agents", "code_reviewer"]],
+  "pipeline.mode": [["pipeline", "profile"]],
+  "pipeline.plan_approval": [["safety", "pause_before_implement"]],
+};
+
+export function migrateLayer(layer: Record<string, unknown>, warnings: string[] = []): Record<string, unknown> {
+  const out = { ...layer };
+  const agents = out.agents;
+  if (isPlainObject(agents)) {
+    const next: Record<string, unknown> = { ...agents };
+    for (const [old, side] of [["implementer", "builder"], ["code_reviewer", "verifier"]] as const) {
+      if (!(old in next)) continue;
+      if (!(side in next) && next[old] !== null && next[old] !== undefined) next[side] = next[old];
+      delete next[old];
+      warnings.push(`config key 'agents.${old}' is now 'agents.${side}' (read as it)`);
+    }
+    for (const old of ["planner", "plan_reviewer"]) {
+      if (!(old in next)) continue;
+      delete next[old];
+      warnings.push(`config key 'agents.${old}' is gone: the ${old === "planner" ? "builder plans" : "verifier checks the plan"} now (ignored)`);
+    }
+    out.agents = next;
+  }
+  if (isPlainObject(out.pipeline) && "profile" in out.pipeline) {
+    const pipeline: Record<string, unknown> = { ...out.pipeline };
+    const old = pipeline.profile;
+    const mode = ({ lightweight: "fast", standard: "balanced", thorough: "deep" } as Record<string, string>)[old as string];
+    if (mode && !("mode" in pipeline)) pipeline.mode = mode;
+    delete pipeline.profile;
+    out.pipeline = pipeline;
+    warnings.push(`config key 'pipeline.profile' is now 'pipeline.mode'${mode ? ` (${String(old)} read as ${mode})` : " (ignored)"}`);
+  }
+  if ("safety" in out) {
+    const safety = out.safety;
+    delete out.safety;
+    const pause = isPlainObject(safety) ? safety.pause_before_implement : undefined;
+    if (pause === true) {
+      const pipeline: Record<string, unknown> = isPlainObject(out.pipeline) ? { ...out.pipeline } : {};
+      if (!("plan_approval" in pipeline)) pipeline.plan_approval = "always";
+      out.pipeline = pipeline;
+    }
+    if (pause !== undefined) warnings.push(`config key 'safety.pause_before_implement' is now 'pipeline.plan_approval'${pause === true ? " (read as always)" : " (ignored)"}`);
+    // The section is gone: every other key in it is unknown, each said by its name.
+    if (isPlainObject(safety)) {
+      for (const key of Object.keys(safety)) if (key !== "pause_before_implement") warnings.push(`unknown config key 'safety.${key}' (ignored)`);
+    } else if (safety !== undefined && safety !== null) {
+      warnings.push("unknown config key 'safety' (ignored)");
+    }
+  }
+  for (const [section, key, why] of [
+    ["quality_gates", "require_plan_approval", "the verifier checks a plan as the mode says, and pipeline.plan_approval says when you approve it"],
+    ["limits", "max_review_rounds", "each mode has its fix rounds (pipeline.modes.<mode>.fix_rounds)"],
+  ] as const) {
+    const sec = out[section];
+    if (!isPlainObject(sec) || !(key in sec)) continue;
+    const next = { ...sec };
+    delete next[key];
+    out[section] = next;
+    warnings.push(`config key '${section}.${key}' is gone: ${why} (ignored)`);
+  }
+  return out;
+}
 
 /** The model a pipeline role runs with on this CLI: its own, else the CLI's (null: the CLI's own configuration says). */
 export function roleModel(cli: { model: string | null; role_models: RoleValues }, role: AgentRole): string | null {
@@ -235,7 +339,7 @@ function readYaml(path: string): Record<string, unknown> {
 function mergeFile(data: Record<string, unknown>, path: string, warnings: string[]): Record<string, unknown> {
   const fileWarnings: string[] = [];
   try {
-    data = mergeInto(data, readYaml(path), "", fileWarnings);
+    data = mergeInto(data, migrateLayer(readYaml(path), fileWarnings), "", fileWarnings);
   } catch (err) {
     if (err instanceof ConfigError && !err.message.startsWith(path)) throw new ConfigError(`${path}: ${err.message}`);
     throw err;
@@ -275,14 +379,14 @@ export function configFromFiles(files: string[]): ConfigData {
  */
 export function configFromLayers(layers: Array<Record<string, unknown>>, warnings: string[] = []): ConfigData {
   let data = defaultConfig() as unknown as Record<string, unknown>;
-  for (const layer of layers) data = mergeInto(data, layer, "", warnings);
+  for (const layer of layers) data = mergeInto(data, migrateLayer(layer, warnings), "", warnings);
   return data as unknown as ConfigData;
 }
 
 /** A run's saved config.json, merged over today's defaults so keys added later get their default value. */
 export function configFromSaved(raw: unknown): ConfigData {
   if (!isPlainObject(raw)) throw new ConfigError("saved run config is not a mapping");
-  return mergeInto(defaultConfig() as unknown as Record<string, unknown>, raw, "", []) as unknown as ConfigData;
+  return mergeInto(defaultConfig() as unknown as Record<string, unknown>, migrateLayer(raw), "", []) as unknown as ConfigData;
 }
 
 const isPosInt = (v: unknown): boolean => Number.isInteger(v) && (v as number) >= 1;
@@ -299,10 +403,10 @@ export function validateConfig(cfg: ConfigData, source?: string): void {
 /** What is wrong with `cfg`, one line per key ("limits.max_retries must be an integer >= 0"); empty when nothing. */
 export function configErrors(cfg: ConfigData): string[] {
   const errors: string[] = [];
-  for (const role of AGENT_ROLES) {
-    if (cfg.agents[role] !== "codex" && cfg.agents[role] !== "claude") errors.push(`agents.${role} must be one of codex, claude`);
+  for (const side of SIDES) {
+    if (cfg.agents[side] !== "codex" && cfg.agents[side] !== "claude") errors.push(`agents.${side} must be one of codex, claude`);
   }
-  for (const key of ["max_planning_rounds", "max_review_rounds", "max_discussion_rounds", "max_consecutive_gate_failures", "agent_timeout_sec",
+  for (const key of ["max_planning_rounds", "max_discussion_rounds", "max_consecutive_gate_failures", "agent_timeout_sec",
     "gate_timeout_sec", "max_diff_chars", "max_gate_output_chars"] as const) {
     if (!isPosInt(cfg.limits[key])) errors.push(`limits.${key} must be a positive integer`);
   }
@@ -340,9 +444,8 @@ export function configErrors(cfg: ConfigData): string[] {
   }
   // YAML 1.2 reads `no`/`yes` as strings; a string flag must not be mistaken for false.
   const flags: Array<[string, unknown]> = [
-    ...(["require_plan_approval", "require_tests_pass", "require_codex_approval", "stop_on_critical_issue", "review_on_gate_failure"] as const)
+    ...(["require_tests_pass", "require_codex_approval", "stop_on_critical_issue", "review_on_gate_failure"] as const)
       .map((k): [string, unknown] => [`quality_gates.${k}`, cfg.quality_gates[k]]),
-    ["safety.pause_before_implement", cfg.safety.pause_before_implement],
     ["clarification.enabled", cfg.clarification?.enabled],
     ["display.usage_summary", cfg.display?.usage_summary],
   ];
@@ -353,7 +456,16 @@ export function configErrors(cfg: ConfigData): string[] {
     if (value !== null && typeof value !== "string") errors.push(`${name} must be a string or null`);
   }
   if (!["ask", "deny"].includes(cfg.claude.permission_prompts as string)) errors.push("claude.permission_prompts must be 'ask' or 'deny'");
-  if (!(PROFILES as readonly string[]).includes(cfg.pipeline?.profile as string)) errors.push(`pipeline.profile must be one of ${PROFILES.join(", ")}`);
+  if (!(MODE_CHOICES as readonly string[]).includes(cfg.pipeline?.mode as string)) errors.push(`pipeline.mode must be one of ${MODE_CHOICES.join(", ")}`);
+  if (!(PLAN_APPROVALS as readonly string[]).includes(cfg.pipeline?.plan_approval as string)) errors.push(`pipeline.plan_approval must be one of ${PLAN_APPROVALS.join(", ")}`);
+  for (const mode of MODES) {
+    const limits = cfg.pipeline?.modes?.[mode] as unknown;
+    if (!isPlainObject(limits)) {
+      errors.push(`pipeline.modes.${mode} must be a mapping`);
+      continue;
+    }
+    for (const key of ["plan_versions", "fix_rounds"] as const) if (!isPosInt(limits[key])) errors.push(`pipeline.modes.${mode}.${key} must be a positive integer`);
+  }
   const budget = cfg.claude.max_budget_usd;
   if (budget !== null && !(typeof budget === "number" && budget > 0)) errors.push("claude.max_budget_usd must be a positive number or null");
   for (const backend of ["codex", "claude"] as const) {

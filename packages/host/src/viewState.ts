@@ -3,7 +3,7 @@
 import type { ChatStatus } from "@agentduo/engine/chat/chat";
 import type { Attachment } from "@agentduo/engine/inputs/attachment-types";
 import type { ClarificationAnswer, ClarificationEntry, ClarificationQuestion, ClarificationRequest, ClarificationStatus } from "@agentduo/engine/clarification/clarification";
-import { AGENT_NAMES, CLAUDE_EFFORTS, CLAUDE_MODELS, CODEX_EFFORTS, modelName, type Backend, type PipelineProfile } from "@agentduo/engine/chat/commands";
+import { AGENT_NAMES, CLAUDE_EFFORTS, CLAUDE_MODELS, CODEX_EFFORTS, modelName, type Backend, type PipelineMode } from "@agentduo/engine/chat/commands";
 import type { CodexCatalog } from "@agentduo/engine/config/models";
 import type { SettingsView } from "@agentduo/engine/config/settings";
 import type { UsageReport } from "@agentduo/engine/system/usage";
@@ -214,8 +214,8 @@ export interface ViewState {
   impl: RoundInfo;
   /** The run's budget when its current step started; absent or null: it has none (or a view saved before budgets). */
   budget?: BudgetView | null;
-  /** The run's pipeline profile as its current step started; absent: none said (standard, or a view saved before profiles). */
-  profile?: PipelineProfile;
+  /** The run's pipeline mode as its current step started; absent: none said (auto before its first plan, or a view saved before modes). */
+  runMode?: PipelineMode;
   totals: { costUsd: number; tokens: number };
   live: { costUsd: number; tokens: number };
   /** `totals` and `live` by CLI, so no line hides which CLI spent them. Absent in a view saved before: only the totals show. */
@@ -562,7 +562,7 @@ function onEvent(s: ViewState, e: DuoEvent, now: number): ViewState {
     case "phase.started":
       return {
         ...s, current: newStep(e.phase, e.round, now, e.role, e.agent), stopped: null, planning: e.planning, impl: e.impl, budget: e.budget ?? null,
-        reached: s.reached.includes(e.phase) ? s.reached : [...s.reached, e.phase], live: { costUsd: 0, tokens: 0 }, liveBy: {}, profile: e.profile,
+        reached: s.reached.includes(e.phase) ? s.reached : [...s.reached, e.phase], live: { costUsd: 0, tokens: 0 }, liveBy: {}, runMode: e.mode,
       };
     case "agent.activity":
       return withActivity(s, e.activity);
@@ -877,7 +877,7 @@ export const researchActive = (s: ViewState): boolean => !!s.research && !s.rese
 export function placeholder(s: ViewState, next: "pipeline" | "discuss" | "team" | "research" | null = null): string {
   if (s.session === "choose-folder") return "Choose a workspace folder first";
   const name = AGENT_NAMES[s.recipient];
-  if (next === "pipeline" && s.status !== "running") return "A task for the pipeline: Codex plans and reviews, Claude critiques and implements";
+  if (next === "pipeline" && s.status !== "running") return "A task for the pipeline: Claude plans and implements, Codex checks the plan and reviews";
   if (next === "team" && s.status !== "running") return "A request for the team: its PM asks what it needs, then the team plans, builds and tests it";
   if (next === "research" && s.status !== "running") return "A research question: its advisor asks what it needs, then the team surveys, maps the gaps, ranks ideas and plans them";
   if (next === "discuss" && s.status !== "running") {
@@ -943,16 +943,26 @@ export function permissionChoices(request: PermissionRequest): Array<Choice<Perm
 
 export type StageStatus = "done" | "active" | "stopped" | "pending";
 
+/** The step a reached phase goes before, the first of these the flow has. */
+const PLACE: Partial<Record<Phase, Phase[]>> = {
+  VERIFY: ["CODE_REVIEW"], PLAN_PROPOSAL: ["PLAN_REVIEW", "IMPLEMENT"], PLAN_REVIEW: ["IMPLEMENT"], PLAN_FINALIZE: ["IMPLEMENT"],
+};
+const KNOWN_STEPS: Partial<Record<Phase, { label: string; role: PipelineStep["role"] }>> = {
+  VERIFY: { label: "VERIFY", role: null }, PLAN_PROPOSAL: { label: "PROPOSAL", role: "plan_proposer" }, PLAN_REVIEW: { label: "PLAN CHECK", role: "plan_reviewer" },
+  PLAN_FINALIZE: { label: "FINALIZE", role: "plan_finalizer" },
+};
+
 /** The configured flow plus any phase the run actually reached (a resumed run may have gates the config no longer has). */
 export function pipelineView(s: ViewState): Array<PipelineStep & { status: StageStatus }> {
   const steps = [...s.pipeline];
   for (const phase of s.reached) {
     if (steps.some((p) => p.phase === phase) || phase === "HUMAN_REVIEW" || phase === "DONE" || phase === "ABORTED") continue;
-    // Where it goes in the flow: gates before the review, a sign-off (a lightweight run that escalated) before implementing.
-    const before = phase === "VERIFY" ? "CODE_REVIEW" : phase === "PLAN_FINALIZE" ? "IMPLEMENT" : null;
+    // Where it goes in the flow: gates before the review; the verifier's plan (a run auto or a rise made deep) and the plan
+    // check (a fast run raised) before implementing, the plan before its check; an older run's sign-off before implementing.
+    const before = (PLACE[phase] ?? []).find((b) => steps.some((p) => p.phase === b));
     const at = before ? steps.findIndex((p) => p.phase === before) : -1;
-    const label = phase === "VERIFY" ? "VERIFY" : phase === "PLAN_FINALIZE" ? "FINALIZE" : phase;
-    const step: PipelineStep = { phase, label, role: phase === "PLAN_FINALIZE" ? "plan_finalizer" : null, agent: phase === "VERIFY" ? "gates" : null };
+    const known = KNOWN_STEPS[phase];
+    const step: PipelineStep = { phase, label: known?.label ?? phase, role: known?.role ?? null, agent: phase === "VERIFY" ? "gates" : null };
     if (at >= 0) steps.splice(at, 0, step);
     else steps.push(step);
   }

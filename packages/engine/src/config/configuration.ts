@@ -6,7 +6,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import YAML from "yaml";
-import { configErrors, ConfigError, configFromLayers, defaultConfig, userConfigPath, type ConfigData } from "./config.js";
+import { configErrors, ConfigError, configFromLayers, defaultConfig, migrateLayer, REPLACED_KEYS, userConfigPath, type ConfigData } from "./config.js";
 import type { TeamRole } from "../team/config.js";
 import type { ResearchMemberEntry } from "../research/config.js";
 import type { TeamConfig } from "../team/config.js";
@@ -226,7 +226,11 @@ const belongs = (k: SettingKey) => (e: string) => e === k.key || e.startsWith(`$
 function view(o: ConfigurationOptions, loaded: Loaded): ConfigurationView {
   const { layers, cfg, warnings } = loaded;
   const errors = configErrors(cfg);
-  const of = (scope: "global" | "project") => layers.find((l) => l.info.scope === scope && !l.info.error)?.raw ?? null;
+  // Each file as it is read (an older file's keys as today's), so a key's source is the file that sets it in any spelling.
+  const of = (scope: "global" | "project") => {
+    const raw = layers.find((l) => l.info.scope === scope && !l.info.error)?.raw;
+    return raw ? migrateLayer(raw) : null;
+  };
   const global = of("global");
   const project = of("project");
   const session = o.session ?? null;
@@ -304,6 +308,8 @@ export function updateConfiguration(o: ConfigurationOptions, scope: "global" | "
   const file = fileFor(o, scope);
   const doc = documentOf(file);
   doc.setIn(k.path, structuredClone(value));
+  // The older spelling of the key would say otherwise in the same file (and earn a warning): it goes.
+  for (const old of REPLACED_KEYS[k.key] ?? []) if (doc.hasIn(old)) doc.deleteIn(old);
   guard(o, scope, doc);
   atomicWrite(file, configText(doc));
   return readConfiguration(o);
@@ -428,8 +434,10 @@ export function clearConfiguration(o: ConfigurationOptions, scope: "global" | "p
   const file = fileFor(o, scope);
   if (!existsSync(file)) return readConfiguration(o);
   const doc = documentOf(file);
-  if (!doc.hasIn(k.path)) return readConfiguration(o);
-  removeKeys(doc, [k.path]);
+  // The key in any spelling the file has it (an older file's too, which the view shows as this key).
+  const paths = [k.path, ...(REPLACED_KEYS[k.key] ?? [])].filter((p) => doc.hasIn(p));
+  if (!paths.length) return readConfiguration(o);
+  removeKeys(doc, paths);
   guard(o, scope, doc);
   atomicWrite(file, configText(doc));
   return readConfiguration(o);

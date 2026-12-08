@@ -28,8 +28,9 @@ export function TurnFooter({ view, now, frame }: { view: ViewState; now: number;
 
 function Pipeline({ view }: { view: ViewState }) {
   const current = view.current?.phase;
-  // A lightweight run has no sign-off step, unless it escalated to one.
-  const phases = PIPELINE.filter((p) => !(p.phase === "PLAN_FINALIZE" && view.profile === "lightweight" && !view.reached.includes(p.phase)));
+  // The verifier's plan only in deep mode, the plan check in every mode but fast, unless the run reached them anyway.
+  const skipped = (phase: string) => (phase === "PLAN_PROPOSAL" && view.runMode !== "deep") || (phase === "PLAN_REVIEW" && view.runMode === "fast");
+  const phases = PIPELINE.filter((p) => view.reached.includes(p.phase) || !skipped(p.phase));
   return (
     <Text wrap="truncate-end">
       {phases.map((p, i) => {
@@ -45,8 +46,8 @@ function Pipeline({ view }: { view: ViewState }) {
           </Text>
         );
       })}
-      <Text dimColor>{`    plan ${view.planning.round}/${view.planning.limit} · impl ${view.impl.round}/${view.impl.limit}${view.budget ? ` · ${budgetText(view.budget)}` : ""}` +
-        (view.profile && view.profile !== "standard" ? ` · ${view.profile}` : "")}</Text>
+      <Text dimColor>{`    ${view.runMode ? `${view.runMode} · ` : ""}plan ${view.planning.round}/${view.planning.limit} · fix ${view.impl.round}/${view.impl.limit}` +
+        (view.budget ? ` · ${budgetText(view.budget)}` : "")}</Text>
     </Text>
   );
 }

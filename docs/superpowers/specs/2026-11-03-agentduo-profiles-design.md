@@ -1,6 +1,7 @@
 # agentduo: pipeline profiles and planning convergence
 
-Status: implemented. Builds on `2026-11-03-agentduo-context-sharing-design.md`, `2026-11-03-agentduo-run-budget-design.md`,
+Status: superseded by `2026-12-08-agentduo-adaptive-pipeline-design.md` (modes replace profiles; the sign-off is gone).
+Its planning convergence check stays. Builds on `2026-11-03-agentduo-context-sharing-design.md`, `2026-11-03-agentduo-run-budget-design.md`,
 `2026-11-03-agentduo-convergence-design.md` and `2026-11-03-agentduo-final-verification-design.md`. Amends
 `2026-10-27-agentduo-channel-design.md` (the planning flow and its escalation reasons).
 

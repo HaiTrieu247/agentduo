@@ -3,10 +3,11 @@ import { modelName } from "./chat/commands.js";
 import type { UsageReport, UsageState } from "./system/usage.js";
 import type { Activity, Agent, BudgetView, DiscussionStatus, DiscussionStep, Message, ModelIdentity, Party, PermissionAnswer, Phase, Role, Verdict } from "./events.js";
 
+/** The pipeline's steps in order; PLAN_PROPOSAL runs in deep mode only, PLAN_REVIEW when the mode checks the plan. */
 export const PIPELINE: Array<{ phase: Phase; label: string }> = [
   { phase: "PLAN", label: "PLAN" },
-  { phase: "PLAN_REVIEW", label: "CRITIQUE" },
-  { phase: "PLAN_FINALIZE", label: "FINALIZE" },
+  { phase: "PLAN_PROPOSAL", label: "PROPOSAL" },
+  { phase: "PLAN_REVIEW", label: "PLAN CHECK" },
   { phase: "IMPLEMENT", label: "IMPLEMENT" },
   { phase: "VERIFY", label: "VERIFY" },
   { phase: "CODE_REVIEW", label: "REVIEW" },
@@ -16,13 +17,17 @@ export const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", 
 
 const PARTY_LABELS: Record<Party, string> = { codex: "Codex", claude: "Claude", gates: "Gates", human: "You", orchestrator: "agentduo" };
 const ROLE_LABELS: Record<Role, string> = {
-  planner: "planner", plan_reviewer: "plan critic", plan_finalizer: "plan sign-off", implementer: "implementer", code_reviewer: "code reviewer",
+  planner: "builder · plan", plan_proposer: "verifier · own plan", plan_reviewer: "verifier · plan check", plan_finalizer: "plan sign-off",
+  implementer: "builder · implement", code_reviewer: "verifier · review",
 };
 const STATUS_ICONS: Record<Activity["status"], string> = { running: "…", ok: "✓", error: "✗", denied: "⊘" };
 
 const RESUME_HINTS: Record<string, string> = {
   max_planning_rounds: "implement the latest plan as-is",
   plan_ready: "start implementation",
+  fix_rounds: "allow more fix rounds and start the next one",
+  usage_limit: "run the step again (once the CLI's usage limit has reset)",
+  // An older run's reason.
   max_review_rounds: "start another fix round",
   critical_finding: "start another fix round",
   gates_failing: "start another fix round",

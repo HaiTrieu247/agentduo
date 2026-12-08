@@ -1,7 +1,7 @@
 # AgentDuo (desktop app)
 
-AgentDuo is agentduo in a window of its own, on macOS, Windows and Linux: Codex plans and reviews, Claude Code
-critiques and implements, and you talk to both. It is the same engine as the `duo` CLI and the VS Code extension (the
+AgentDuo is agentduo in a window of its own, on macOS, Windows and Linux: by default Claude Code plans and
+implements, Codex checks the plan and reviews the code, and you talk to both. It is the same engine as the `duo` CLI and the VS Code extension (the
 worker, `RuntimeSession` and the protocol from `packages/host`, the chat's page from `packages/webview`), hosted by Electron.
 
 - **Sidebar**: Conversations for chats without a project, your projects and each project's conversations (open, waiting for you), plus runs you can resume. A project or conversation where an agent is working (a chat answer, a discussion, a pipeline) has a slowly pulsing dot; the others have none. At the bottom, above Settings, a compact **Account & Usage** box shows each agent's email and its limits (a percent and a thin meter each; the plan and when a limit resets are in tooltips). Click its title to fold it; it stays folded. Above it, a button appears when a new version of the app needs you: *Restart to update*, or *Get AgentDuo x.y.z* where this build cannot install it ([Updates](#updates)). Drag its right edge to make it wider or narrower (180–480 px; the chat keeps at least 360 px), or focus the edge and use ←/→ (Shift for bigger steps), Home and End; double-click it to go back to 248 px. The width is saved with the app's preferences.
@@ -64,8 +64,9 @@ copies the app's PNG to `dist/main` for the window on Windows and Linux and the 
 2. **Projects**: *Open Project…* (the native folder picker). Each project runs its own engine worker; switching project
    or conversation keeps the others going in the background, with their drafts.
 3. **Conversations**: the app opens a chat without requiring a folder. The sidebar's *Conversations* button returns to these chats from any project; their history and drafts survive restarts. These chats use your home folder and save under `~/.agentduo/runs` by default. Each project keeps its own history. Plain messages go to the recipient you chose; `/discuss <question>` has both agents discuss it and
-   Codex sum it up; `/pipeline <task>` (or the route picker) runs the full plan → critique → implement → review workflow.
-   Chat and discuss work in any folder; pipeline and resume need a git repository.
+   Codex sum it up; `/pipeline <task>` (or the route picker) runs the workflow: the builder plans and implements, the verifier
+   checks the plan when the mode asks and reviews the code. Chat and discuss work in any folder; a pipeline needs Git
+   installed but no repository (in a folder without one it keeps a repository of its own), and never runs in your home folder.
 4. **Resume**: the sidebar lists the project's stopped or waiting runs; one click sends `/resume <id>`. Conversations come
    back after a restart with what they showed. Conversations and runs started in `duo` or VS Code are listed too, and go
    on here; the app holds a project's lock only while its work runs, so they can go on there while it is idle (see
@@ -95,8 +96,8 @@ copies the app's PNG to `dist/main` for the window on Windows and Linux and the 
    overwritten unless you choose to. Leaving a document with unsaved edits (closing it, another document, conversation
    or project, Settings), closing the window, quitting or restarting to update asks first: **Lưu**, **Bỏ thay đổi**
    (Discard) or **Tiếp tục chỉnh sửa** (Keep editing). Keep editing, or a save that fails, cancels the quit or close,
-   and the next one asks again. Only Markdown opens today; another type is one entry in `DOCUMENT_FORMATS`, a codec in
-   main and a viewer in the page (design: `docs/superpowers/specs/2026-11-18-desktop-open-markdown-design.md`).
+   and the next one asks again. Markdown opens in its editor and every other UTF-8 file as code (Monaco); a binary file
+   does not open. Another format is one entry in `DOCUMENT_FORMATS`, a codec in main and a viewer in the page (design: `docs/superpowers/specs/2026-11-18-desktop-open-markdown-design.md`).
 
 ### Settings
 
@@ -118,13 +119,17 @@ copies the app's PNG to `dist/main` for the window on Windows and Linux and the 
   already running keep the version they started with; the next call uses the new one. Another install (an editor's
   extension, winget, a binary of your own) gets no button: *How to update* opens the CLI's install page. **Doctor**
   checks one CLI as `duo doctor` does (found, version, the flags agentduo passes it), with no project and no model call.
-- **Configuration**: a tab per agent, *Workflow roles* and *Rounds & limits*. A change saves at once, into the scope chosen
+- **Configuration**: a tab per agent, *Workflow roles* (the pipeline's mode, plan approval and rounds per mode, who builds
+  and who verifies, a model and effort per step), *Rounds & limits* (with the *Budget per run* of a pipeline, team or
+  research run) and *Research* (its members, edited as one list, and how far a run goes). A change saves at once, into the scope chosen
   at the top (all projects, this project, until the app closes). The model is picked from a list (Claude's by version,
   Fable 5.2 to Haiku 5.5, then the aliases that follow your Claude Code, each named for what it is, such as *Newest Opus
   (opus)*; Codex's comes from its own catalog once a chat has read it; *Other model…* takes any name). A CLI's options are added from a menu, each with a
   control of its own: reasoning effort, Claude's permission mode or Codex's sandbox, allowed and denied tools, extra
   folders, skipping MCP servers, not saving sessions; *Other flag…* takes any other flag and its value. Settings writes
   the flags into `args`. The executable and each role's own options are under *Advanced*.
+- **Team**: the team's roles, levels and members (see "Team mode" in the main README). Saving writes the whole `team:`
+  key; a role you removed is written as `null`, so it stays dropped.
 - **Scopes**: each value shows where it comes from (default, user config, project config, this session) and whether the
   project overrides your user config. *Reset* removes the key from that file, so it inherits again; it never writes `null`.
   A change that would make the configuration invalid is not written. A file that is not valid YAML is left alone: Settings
@@ -133,7 +138,7 @@ copies the app's PNG to `dist/main` for the window on Windows and Linux and the 
   budget, permission prompts, questions from the agents (`clarification.enabled`, under *Workflow roles*)) apply from the agent's next call, also to a run that is going and when it is resumed.
   *Next run* settings (`agents.*` roles and every `limits.*`) apply to new work only: a run that is going, a discussion
   under way and a resumed run keep the values they started with.
-- **Storage** (read only): where runs and conversations live (`paths.runs_dir`, by default `<project>/.agentduo/runs`)
+- **Data & storage** (read only): where runs and conversations live (`paths.runs_dir`, by default `<project>/.agentduo/runs`)
   and where the app keeps its own data. Change `paths.runs_dir` in the config file with every agentduo closed: the
   workspace lock lives there.
 - **Diagnostics**: versions, the PATH the agents get and where it came from, both CLIs' status, `duo doctor`'s checks.

@@ -8,12 +8,12 @@ import { attachmentFile } from "../inputs/attachments.js";
 import type { ClarificationDecider, Decider, DuoEvent, EventBus, HistoryEntry, HumanReview, Message, Party, PermissionDecider, Phase, Role } from "../events.js";
 import { addCliUsage, hasUsage } from "../cli-usage.js";
 import { budgetView, costLeft, ensureBudget, exhaustedMessage, newWarnings, raiseReached, reachedLimits, usageOf } from "./budget.js";
-import type { AgentRole, Backend, ConfigData } from "../config/config.js";
+import { stepBackend, type AgentRole, type Backend, type ConfigData, type ModeName } from "../config/config.js";
 import {
   answeredEntries, answerSummary, MAX_PLANNER_ASKS, ledgerAnswer, ledgerClose, ledgerOpen, parseAnswersFile, parseQuestions, pendingEntry,
   type ClarificationAnswer, type ClarificationEntry, type ClarificationRequest,
 } from "../clarification/clarification.js";
-import { acceptRepoNotes, addRepoNotes, planTurn, rememberSession, sessionSlot, type Turn } from "./context.js";
+import { acceptRepoNotes, addRepoNotes, planTurn, rememberSession, sessionSlot, swapSessions, type Turn } from "./context.js";
 import { GatesInterrupted, runGates, type GateResult } from "../quality/gates.js";
 import type { Change, Git } from "../git/git.js";
 import { taggedPaths } from "../inputs/mentions.js";
@@ -34,8 +34,9 @@ import {
   planStallReview, stallHeldReview, stallReview, trackCritique,
 } from "../quality/progress.js";
 import {
-  escalate, LIGHTWEIGHT, newProfile, planTooLarge, profileOf, profileText, reviewsOnGateFailure, signsOff, unplannedFiles, type EscalationSignal,
-} from "./profiles.js";
+  approvesPlan, chooseMode, decideMode, effortFor, modeLimits, modeOf, modeRecord, modeText, newMode, planChecked, proposalOwed, raiseMode,
+  reviewNeeded, reviewsOnGateFailure, THRESHOLDS, unplannedFiles, verifiable, type RaiseSignal,
+} from "./modes.js";
 import { internalNotice, openRunGit, prepareRunGit } from "../git/run-git.js";
 import { leavesBase } from "../paths.js";
 import {
@@ -50,15 +51,18 @@ export const EXIT = { DONE: 0, ERROR: 1, HUMAN_REVIEW: 2, ABORTED: 3, INTERRUPTE
 // from anywhere else it re-runs the same round.
 const NEW_ROUND_FROM: Phase[] = ["VERIFY", "CODE_REVIEW"];
 const IMPL_PHASES: Phase[] = ["IMPLEMENT", "VERIFY", "CODE_REVIEW"];
+/** Each step's role, and the step whose agent, session and settings (role_args, role_models, role_efforts) it runs with. */
 const PHASE_ROLES: Partial<Record<Phase, { role: Role; agentRole: AgentRole }>> = {
   PLAN: { role: "planner", agentRole: "planner" },
+  // The verifier's plan of its own: in the session it checks the plan in, with the plan check's settings.
+  PLAN_PROPOSAL: { role: "plan_proposer", agentRole: "plan_reviewer" },
   PLAN_REVIEW: { role: "plan_reviewer", agentRole: "plan_reviewer" },
-  PLAN_FINALIZE: { role: "plan_finalizer", agentRole: "planner" },
   IMPLEMENT: { role: "implementer", agentRole: "implementer" },
   CODE_REVIEW: { role: "code_reviewer", agentRole: "code_reviewer" },
 };
 const ROLE_NAMES: Record<Role, string> = {
-  planner: "planner", plan_reviewer: "plan critic", plan_finalizer: "plan sign-off", implementer: "implementer", code_reviewer: "code reviewer",
+  planner: "builder, planning", plan_proposer: "verifier, own plan", plan_reviewer: "verifier, plan check", plan_finalizer: "plan sign-off",
+  implementer: "builder, implementation", code_reviewer: "verifier, code review",
 };
 const SEVERITY_ORDER: Record<string, number> = { critical: 0, high: 1, medium: 2, low: 3 };
 const MAX_WARNINGS = 50;
@@ -104,8 +108,9 @@ interface AgentTurn<T> {
   /** Code reviewer: the revision it reviews, which its next turn's diff starts from. */
   reviewed?: string;
   /**
-   * The role's own answers, by key (answerKey), for a session the plan critic and the implementer share: previous, the
-   * one its prompt refers to (null: none); of, this turn's. A session that does not hold `previous` is given it again.
+   * The role's own answers, by key (answerKey), for a session several roles share (the builder's, the verifier's):
+   * previous, the one its prompt refers to (null: none); of, this turn's. A session that does not hold `previous` is
+   * given it again.
    */
   answer?: { previous: string | null; of: (data: T) => string };
 }
@@ -273,16 +278,16 @@ export class Workflow {
   // ------------------------------------------------------------------ loop
   async run(): Promise<number> {
     const st = this.state;
-    const configured = this.o.cfg.pipeline?.profile ?? "standard";
-    if (!st.profile) {
-      // A new run takes the config's profile; an older run, which had none, goes on as it always did (standard).
-      st.profile = newProfile(st.step === 0 ? configured : "standard");
+    const configured = this.o.cfg.pipeline?.mode ?? "auto";
+    if (!st.mode) {
+      // A new run takes the config's mode; an older run keeps the depth of its profile (standard: balanced).
+      st.mode = st.step === 0 && !st.profile ? newMode(configured) : modeRecord(st);
       this.save();
     }
-    this.emit({ type: "run.started", runId: st.taskId, task: st.task, repo: this.o.repo, runDir: this.o.store.dir, profile: st.profile.name });
-    if (configured !== st.profile.initial) {
-      // Never changed on resume: the run keeps the review policy it started with (escalations aside).
-      this.emit({ type: "warning", text: `this run keeps its pipeline profile, ${profileText(st.profile)}; pipeline.profile '${configured}' applies to new runs` });
+    this.emit({ type: "run.started", runId: st.taskId, task: st.task, repo: this.o.repo, runDir: this.o.store.dir, ...(st.mode.decided ? { mode: st.mode.name } : {}) });
+    if (configured !== st.mode.choice) {
+      // Never changed on resume: the run keeps the mode it started with (rises aside).
+      this.emit({ type: "warning", text: `this run keeps its pipeline mode, ${modeText(st.mode)}; pipeline.mode '${configured}' applies to new runs` });
     }
     // A question of Claude that an earlier process left open: asked again before anything runs (see holdLeftQuestion).
     this.holdLeftQuestion();
@@ -370,8 +375,10 @@ export class Workflow {
   private handler(phase: Phase): () => Promise<void> {
     switch (phase) {
       case "PLAN": return () => this.stepPlan();
+      case "PLAN_PROPOSAL": return () => this.stepProposal();
       case "PLAN_REVIEW": return () => this.stepPlanReview();
-      case "PLAN_FINALIZE": return () => this.stepPlanFinalize();
+      // An older run stopped before its plan sign-off: the critic had approved the plan, which is final now.
+      case "PLAN_FINALIZE": return async () => this.freezePlan(this.state.planVersion);
       case "IMPLEMENT": return () => this.stepImplement();
       case "VERIFY": return () => this.stepVerify();
       case "CODE_REVIEW": return () => this.stepCodeReview();
@@ -440,9 +447,9 @@ export class Workflow {
   private ctx(): prompts.PromptContext {
     const st = this.state;
     return {
-      repo: this.o.repo, taskId: st.taskId, task: st.task, agents: this.o.cfg.agents, gates: this.o.cfg.gates, notes: st.humanNotes, earlier: st.earlier,
+      repo: this.o.repo, taskId: st.taskId, task: st.task, agents: this.stepAgents(), gates: this.o.cfg.gates, notes: st.humanNotes, earlier: st.earlier,
       conversation: st.conversationContext, attachments: st.attachments, locate: (a) => attachmentFile(this.o.store.runsDir, a),
-      tagged: (text) => taggedPaths(text, this.o.repo), internalSnapshots: this.internal, baseline: st.baseline?.results ?? null, profile: st.profile,
+      tagged: (text) => taggedPaths(text, this.o.repo), internalSnapshots: this.internal, baseline: st.baseline?.results ?? null, mode: modeRecord(st),
       clarifications: answeredEntries(st.clarifications), mayAsk: this.mayAsk(),
       canAskNow: !!this.o.clarifier && this.o.cfg.clarification?.enabled !== false,
     };
@@ -458,12 +465,22 @@ export class Workflow {
     return all.filter((a, i) => all.findIndex((b) => b.id === a.id) === i);
   }
 
+  /** The CLI that plays a step now: the config's builder or verifier, or the other once the run switched them. */
+  private backendOf(role: AgentRole): Backend {
+    return stepBackend(this.o.cfg, role, !!this.state.swap);
+  }
+
+  /** The CLI of each step now, as the prompts name them. */
+  private stepAgents(): Record<AgentRole, Backend> {
+    return { planner: this.backendOf("planner"), plan_reviewer: this.backendOf("plan_reviewer"), implementer: this.backendOf("implementer"), code_reviewer: this.backendOf("code_reviewer") };
+  }
+
   private party(role: AgentRole): Party {
-    return this.o.cfg.agents[role];
+    return this.backendOf(role);
   }
 
   private agentName(role: AgentRole): string {
-    return this.o.cfg.agents[role] === "codex" ? "Codex" : "Claude";
+    return this.backendOf(role) === "codex" ? "Codex" : "Claude";
   }
 
   private logPrefix(label: string, round: number): string {
@@ -502,8 +519,8 @@ export class Workflow {
       round: IMPL_PHASES.includes(phase) ? Math.max(st.implRound, 1) : st.planningRound,
       role: info?.role, agent: gates ? "gates" : info ? this.party(info.agentRole) : undefined,
       planning: { round: st.planningRound, limit: st.limits.planningRounds },
-      impl: { round: st.implRound, limit: st.limits.reviewRounds },
-      ...(budgetView(st) ? { budget: budgetView(st)! } : {}), profile: profileOf(st),
+      impl: { round: st.fixRounds ?? 0, limit: st.limits.reviewRounds },
+      ...(budgetView(st) ? { budget: budgetView(st)! } : {}), ...(modeRecord(st).decided ? { mode: modeOf(st) } : {}),
     });
   }
 
@@ -525,16 +542,15 @@ export class Workflow {
   }
 
   /**
-   * A deterministic signal that the task needs more than the run's profile gives (packages/engine/src/workflow/profiles.ts): a lightweight
-   * run moves to standard, recorded in the timeline and the report, keeping everything it did; nothing is run again,
-   * approved or waived for it. Other profiles stay as they are.
+   * A deterministic signal that the task needs more than the run's mode gives (packages/engine/src/workflow/modes.ts): the
+   * mode goes up (to `to`, or the next one), recorded in the timeline and the report, keeping everything the run did;
+   * nothing is run again, approved or waived for it. A deep run stays as it is.
    */
-  private escalateProfile(signal: EscalationSignal, reason: string, phase: Phase = this.state.phase): void {
+  private raise(signal: RaiseSignal, reason: string, phase: Phase = this.state.phase, to?: ModeName): void {
     const st = this.state;
-    if (!st.profile) return;
     const round = IMPL_PHASES.includes(phase) ? st.implRound : st.planningRound;
-    const change = escalate(st.profile, { signal, reason, phase, round, at: nowIso() });
-    if (change) this.record(phase, round, "orchestrator", "profile escalated", `${change.from} → ${change.to}: ${reason}`, "warn");
+    const change = raiseMode(st, this.o.cfg, { signal, reason, phase, round, at: nowIso(), ...(to ? { to } : {}) });
+    if (change) this.record(phase, round, "orchestrator", "mode raised", `${change.from} → ${change.to}: ${reason}`, "warn");
   }
 
   /**
@@ -585,7 +601,7 @@ export class Workflow {
   private addUsage(r: AgentResult, role: Role): void {
     const st = this.state;
     this.waitedInStep += r.waitedSec ?? 0;
-    // By role too: what each profile spends where (the report's metrics).
+    // By role too: what each mode spends where (the report's metrics).
     const by = st.usageByRole?.[role] ?? { calls: 0, tokens: 0, costUsd: 0, unpricedCalls: 0 };
     st.usageByRole = {
       ...st.usageByRole,
@@ -596,6 +612,7 @@ export class Workflow {
     if (r.tokens) st.tokens += r.tokens;
     st.agentCalls = (st.agentCalls ?? 0) + r.calls;
     st.unpricedCalls = (st.unpricedCalls ?? 0) + r.unpricedCalls;
+    if (r.continuations) st.continuations = (st.continuations ?? 0) + r.continuations;
     for (const text of newWarnings(st)) this.warn(text);
   }
 
@@ -681,11 +698,12 @@ export class Workflow {
    * the files of the notes it has not seen). The runner falls back to the fresh prompt if that session is gone.
    */
   private async callAgent<T>(o: AgentTurn<T>, tree: string): Promise<{ res: AgentResult; turn: Turn }> {
-    const { agents } = this.o.cfg;
-    const backend = agents[o.agentRole];
+    const st = this.state;
+    const backend = this.backendOf(o.agentRole);
     const keep = this.runner.backends[backend].keepsSessions(o.agentRole);
     const turn = await planTurn({
-      state: this.state, role: o.agentRole, backend, keep, slot: sessionSlot(o.agentRole, agents, keep), tree, planHash: o.plan.about,
+      // The builder plans and implements in one session, the verifier checks and reviews in another (a swap moves them).
+      state: st, role: o.agentRole, backend, keep, slot: sessionSlot(o.agentRole, keep), tree, planHash: o.plan.about,
       answer: o.answer?.previous ?? null, changes: (a, b) => this.git.nameStatus(a, b),
     });
     const ctx: prompts.PromptContext = { ...this.ctx(), planFile: o.plan.file };
@@ -701,7 +719,8 @@ export class Workflow {
       }
       : undefined;
     const res = await this.runner.call({
-      role: o.role, agentRole: o.agentRole, prompt, schemaName: o.schemaName, logPrefix: this.logPrefix(o.label, o.round), check: o.check,
+      role: o.role, agentRole: o.agentRole, backend, effort: effortFor(st, o.agentRole), prompt, schemaName: o.schemaName,
+      logPrefix: this.logPrefix(o.label, o.round), check: o.check,
       signal: this.abort.signal, attachments: this.files(), skipGitRepoCheck: this.internal, session: { keep: turn.keep, ...(resume ? { resume } : {}) },
       budget: this.callBudget(),
     });
@@ -732,16 +751,26 @@ export class Workflow {
     }
     await this.warnOutside(beforeOutside, this.state.phase);
     if (!r.ok) {
-      // Stopped by the budget, or failed once it was reached (a Claude call cut at the cost left): the budget's decision.
-      if (!this.budgetExhausted(this.state.phase)) {
-        // The reasons its last answer was rejected, if it was: what you can act on.
-        this.escalate("agent_error", `${o.role} (${r.backend}) failed after ${r.attempts} attempt(s): ${r.error}`, this.state.phase,
-          r.rejections?.at(-1)?.errors ?? []);
-      }
+      this.callFailed(o.role, r, this.state.phase);
       return null;
     }
     this.afterTurn(o, r, turn, afterTree);
     return r;
+  }
+
+  /**
+   * An agent call that failed: the budget's decision when it stopped the call (or the call failed once it was reached),
+   * the CLI's usage limit (no attempt is made until you resume), else an agent error with the reasons its last answer was
+   * rejected, if it was: what you can act on.
+   */
+  private callFailed(role: Role, r: AgentResult, phase: Phase): void {
+    if (this.budgetExhausted(phase)) return;
+    if (r.usageLimit) {
+      this.escalate("usage_limit", `${r.backend === "codex" ? "Codex" : "Claude"} refused the ${ROLE_NAMES[role]} call: its account reached a usage limit ` +
+        `(${r.usageLimit}). Nothing was retried. Once the limit resets, 'resume' runs the step again; 'abort' ends the run.`, phase);
+      return;
+    }
+    this.escalate("agent_error", `${role} (${r.backend}) failed after ${r.attempts} attempt(s): ${r.error}`, phase, r.rejections?.at(-1)?.errors ?? []);
   }
 
   // -------------------------------------------------------------- planning
@@ -815,15 +844,12 @@ export class Workflow {
     const v = st.planVersion + 1;
     const previous = v > 1 ? store.readJson<{ output: Plan }>(`plan.v${v - 1}.json`).output : null;
     const feedback = st.planFeedback;
+    // Deep: the verifier's plan of its own, which this turn merges into the builder's.
+    const merging = previous && st.proposal && !st.proposal.merged && store.exists("proposal.md") ? store.readText("proposal.md") : null;
     await this.runBaseline(r);
-    const planChecks = (p: Plan) => [
-      ...(["goals", "scope_in", "steps", "acceptance_criteria"] as const).filter((k) => p[k].length === 0).map((k) => `'${k}' must not be empty`),
-      ...criteriaErrors(p),
-      ...missingBaselineEntries(p, st.baseline?.results),
-    ];
     // Questions or the plan: each answer is checked as what it claims to be, so a plan's checks never run on a question.
     const check = (out: PlannerOutput) => {
-      if (out.result.kind === "plan") return planChecks(out.result.plan);
+      if (out.result.kind === "plan") return this.planChecks(out.result.plan);
       if (!this.mayAsk()) {
         return [this.o.cfg.clarification?.enabled === false
           ? "asking the user is turned off in this run (clarification.enabled: false): return `result.kind` `plan`, with each assumption in `open_questions`"
@@ -834,7 +860,7 @@ export class Workflow {
     };
     const res = await this.callReviewer<PlannerOutput>({
       role: "planner", agentRole: "planner", label: "plan", schemaName: "planner", round: r, check,
-      build: (ctx) => prompts.planner(ctx, r, v, previous, feedback),
+      build: (ctx) => prompts.planner(ctx, r, v, previous, feedback, merging),
       // A turn that asks leaves its session with the plan it had before (none, for a first plan).
       plan: {
         about: previous ? st.planHash : null, file: previous ? store.path(`plan.v${v - 1}.md`) : undefined,
@@ -852,27 +878,96 @@ export class Workflow {
     store.writeText("plan.md", md);
     st.planVersion = v;
     st.planHash = planHash(plan);
+    if (merging) st.proposal = { ...st.proposal!, merged: true };
+    const risks = plan.risk_areas?.length ? ` · risk areas: ${plan.risk_areas.join(", ")}` : "";
     this.message({
       from: this.party("planner"), to: this.party("plan_reviewer"), kind: "plan",
-      headline: `Plan v${v} "${plan.title}" · ${plan.steps.length} steps · ${plan.acceptance_criteria.length} criteria · ${plan.risks.length} risks`,
+      headline: `Plan v${v} "${plan.title}" · ${plan.steps.length} steps · ${plan.acceptance_criteria.length} criteria · ${plan.risks.length} risks${risks}`,
       items: plan.feedback_resolution.map((f) => `${f.issue_id} ${f.decision}: ${f.rationale}`), artifact: `plan.v${v}.md`,
     });
-    this.record("PLAN", r, this.agentName("planner"), v === 1 ? "plan created" : "plan revised",
+    this.record("PLAN", r, this.agentName("planner"), merging ? "plans merged" : v === 1 ? "plan created" : "plan revised",
       `v${v} '${plan.title}' (${plan.steps.length} steps, ${plan.acceptance_criteria.length} acceptance criteria, ${plan.risks.length} risks)`,
       "info", `plan.v${v}.md`, res);
-    // The reviewers' suggestions beyond the task widen it only with your approval: asked before the critic spends a turn on them.
+    // The mode: chosen from the first plan when the run's is auto; a later version that calls for more raises it. A mode you
+    // chose stays yours (a plan naming security or data is reviewed all the same).
+    const chosen = decideMode(st, this.o.cfg, plan);
+    if (chosen) {
+      this.record("PLAN", r, "orchestrator", "mode chosen", `${chosen.mode}: ${chosen.reason}`, "info");
+    } else if (modeRecord(st).choice === "auto") {
+      const called = chooseMode(plan, { verifiable: verifiable(this.o.cfg) });
+      this.raise("plan", `plan v${v}: ${called.reason}`, "PLAN", called.mode);
+    }
+    // The reviewers' suggestions beyond the task widen it only with your approval: asked before the verifier spends a turn on them.
     const adopted = adoptedSuggestions(plan, feedback, st.accepted);
     if (adopted.length) {
       st.scopePending = adopted;
-      this.escalateProfile("scope", `the revised plan adopts ${adopted.length} suggestion(s) outside the task's scope`);
       const { message, details } = expansionReview(adopted, addedCriteria(previous, plan), v);
       this.escalate("scope_expansion", message, "PLAN_REVIEW", details);
       return;
     }
-    // More than a small task: the critic's approval no longer ends planning on its own (a sign-off follows).
-    const large = profileOf(st) === "lightweight" ? planTooLarge(plan) : null;
-    if (large) this.escalateProfile("plan_size", large);
-    st.phase = "PLAN_REVIEW";
+    this.afterPlan(v, plan);
+  }
+
+  /** What every plan must pass, the builder's and the verifier's own. */
+  private planChecks(p: Plan): string[] {
+    return [
+      ...(["goals", "scope_in", "steps", "acceptance_criteria"] as const).filter((k) => p[k].length === 0).map((k) => `'${k}' must not be empty`),
+      ...criteriaErrors(p),
+      ...missingBaselineEntries(p, this.state.baseline?.results),
+    ];
+  }
+
+  /**
+   * Where a new plan version goes, by the run's mode: the verifier's plan of its own first (deep), then the verifier's
+   * check when the mode asks for it (a plan a check sent back is checked again, whatever it names now), else it is final.
+   */
+  private afterPlan(v: number, plan: Plan): void {
+    const st = this.state;
+    if (proposalOwed(st)) {
+      st.phase = "PLAN_PROPOSAL";
+      return;
+    }
+    if (planChecked(st, plan) || st.planFeedback?.critique) {
+      st.phase = "PLAN_REVIEW";
+      return;
+    }
+    this.record("PLAN", st.planningRound, "orchestrator", "no plan check",
+      `${modeOf(st)} mode: the plan names no risk area that calls for the verifier's check`, "info");
+    // Unchecked, the plan still meets the acceptance contract: a required gate it leaves failing is yours to settle first.
+    const cfg = this.o.cfg;
+    const conflicts = requirementConflicts({ plan, critique: null, baseline: st.baseline?.results, requireTestsPass: cfg.quality_gates.require_tests_pass && cfg.gates.length > 0 });
+    if (conflicts.length) {
+      st.conflicts = conflicts;
+      const { message, details } = conflictReview(conflicts);
+      this.escalate("requirements_conflict", message, "IMPLEMENT", details);
+      return;
+    }
+    this.freezePlan(v);
+  }
+
+  /** Deep mode: the verifier writes a plan of its own, without seeing the builder's, which the builder then merges. */
+  private async stepProposal(): Promise<void> {
+    const st = this.state;
+    const { store } = this.o;
+    const r = st.planningRound;
+    const res = await this.callReviewer<Plan>({
+      role: "plan_proposer", agentRole: "plan_reviewer", label: "plan_proposal", schemaName: "plan", round: r, check: (p) => this.planChecks(p),
+      build: (ctx) => prompts.proposer(ctx, r),
+      plan: { about: null, after: (p) => planHash(p) },
+    });
+    if (!res) return;
+    const plan = res.data as Plan;
+    store.writeJson("proposal.json", await this.envelope("plan_proposer", r, res, { beside_plan_version: st.planVersion }, plan));
+    store.writeText("proposal.md", render.planMarkdown(plan, st.planVersion).replace(/^# Plan v\d+:/, "# The verifier's plan:"));
+    st.proposal = { version: st.planVersion, hash: planHash(plan), merged: false };
+    this.message({
+      from: this.party("plan_reviewer"), to: this.party("planner"), kind: "plan",
+      headline: `The verifier's plan "${plan.title}" · ${plan.steps.length} steps · ${plan.acceptance_criteria.length} criteria · ${plan.risks.length} risks`,
+      items: [], artifact: "proposal.md",
+    });
+    this.record("PLAN_PROPOSAL", r, this.agentName("plan_reviewer"), "plan proposed",
+      `'${plan.title}' (${plan.steps.length} steps, ${plan.acceptance_criteria.length} acceptance criteria), for the builder to merge`, "info", "proposal.md", res);
+    st.phase = "PLAN";
   }
 
   // ----------------------------------------------------- the user's answers to questions
@@ -950,7 +1045,7 @@ export class Workflow {
     const done = st.clarifications!.find((e) => e.id === entry.id)!;
     this.o.store.writeJson(`clarification.${done.seq}.json`, { request: { ...done, answers: undefined, status: undefined, closedAt: undefined }, answers: done.answers, answeredAt: done.closedAt });
     this.emit({ type: "clarification.answered", id: done.id, callId: done.callId, answers: done.answers! });
-    const role: AgentRole = done.role === undefined || done.role === "plan_finalizer" ? "planner" : done.role;
+    const role: AgentRole = done.role === undefined || done.role === "plan_finalizer" ? "planner" : done.role === "plan_proposer" ? "plan_reviewer" : done.role;
     this.message({
       from: "human", to: this.party(role), kind: "decision", headline: `answered ${done.source === "planner" ? "the planner's" : "Claude's"} ${done.questions.length === 1 ? "question" : `${done.questions.length} questions`}`,
       items: done.questions.map((q) => answerSummary({ questions: [q], answers: done.answers, status: "answered" })),
@@ -1090,73 +1185,34 @@ export class Workflow {
     if (conflicts.length) {
       st.planFeedback = { critique };
       st.conflicts = conflicts;
-      this.escalateProfile("requirements_conflict", `${conflicts.length} contradiction(s) in the requirements, which you settle`);
       const { message, details } = conflictReview(conflicts);
       this.escalate("requirements_conflict", message, "IMPLEMENT", details);
       return;
     }
     if (!approved) {
       st.planFeedback = { critique };
-      this.escalateProfile("plan_blocking", blocking.length
-        ? `the plan critic raised ${blocking.length} blocking issue(s) (${blocking.map((i) => i.id).join(", ")})` : "the plan critic requested changes");
       // Critiques that keep blocking on the same issues stop the loop before it spends every planning round.
       if (this.planningStalled(r, plan, tracked, blockingKeys)) return;
       this.nextPlanningRound();
       return;
     }
     st.planStall = null;
-    // The profile decides whether the planner signs off what the critic approved (lightweight: no; thorough: always).
-    if (signsOff(profileOf(st), cfg)) st.phase = "PLAN_FINALIZE";
-    else this.freezePlan(v);
-  }
-
-  private async stepPlanFinalize(): Promise<void> {
-    const st = this.state;
-    const { store } = this.o;
-    const r = st.planningRound;
-    const v = st.planVersion;
-    const critique = store.readJson<{ output: Critique }>(`critique.r${r}.json`).output;
-    const planMd = store.readText(`plan.v${v}.md`);
-    const res = await this.callReviewer<Approval>({
-      role: "plan_finalizer", agentRole: "planner", label: "plan_finalize", schemaName: "plan_approval", round: r,
-      check: (a) => [...consistentStatus(a), ...issueRefusalErrors(a)],
-      build: (ctx) => prompts.planFinalizer(ctx, r, v, planMd, critique),
-      plan: { about: st.planHash, after: () => st.planHash, file: store.path(`plan.v${v}.md`) },
-    });
-    if (!res) return;
-    const approval = res.data as Approval;
-    store.writeJson(`approval.r${r}.json`, await this.envelope("plan_finalizer", r, res));
-    store.appendText("plan-feedback.md", render.approvalMarkdown(approval, r, v, this.agentName("planner")));
-    const blocking = this.blocking(taskIssues(approval.issues));
-    const approved = approval.approved && blocking.length === 0;
-    this.message({
-      from: this.party("planner"), to: this.party("implementer"), kind: "approval",
-      headline: approved ? `plan finalized v${v}` : `changes requested · ${blocking.length} blocking`,
-      items: issueItems(approval.issues), artifact: `approval.r${r}.json`,
-    });
-    this.record("PLAN_FINALIZE", r, this.agentName("planner"), approved ? "plan finalized" : "changes requested",
-      `v${v}: ${approval.summary.slice(0, 120)}`, approved ? "ok" : "warn", `approval.r${r}.json`, res);
-    if (approved) {
-      this.freezePlan(v);
-    } else {
-      st.planFeedback = { critique, approval };
-      this.nextPlanningRound();
-    }
+    this.freezePlan(v);
   }
 
   /**
-   * How the final plan became final, for an implementer that goes on in the plan critic's session: the sign-off of
-   * the round it was frozen in, or the human operator's acceptance (freezePlan's header says so), and what the user
-   * accepted about its contract.
+   * How the final plan became final, for an implementer that goes on in a session whose last turn was another role's:
+   * the verifier's check of the round it was frozen in, or the human operator's acceptance (freezePlan's header says so),
+   * and what the user accepted about its contract.
    */
   private planHandoff(finalMd: string): prompts.PlanHandoff {
     const st = this.state;
     const { store } = this.o;
-    const name = `approval.r${st.planningRound}.json`;
-    const approval = store.exists(name) ? store.readJson<{ output: Approval | null }>(name).output : null;
+    const name = `critique.r${st.planningRound}.json`;
+    const critique = store.exists(name) ? store.readJson<{ output: Critique | null }>(name).output : null;
     const byHuman = /^<!-- final plan [^\n]*accepted by the human operator/.test(finalMd);
     return {
-      version: st.finalPlanVersion, byHuman, signOff: !byHuman && approval?.approved ? approval.summary : null,
+      version: st.finalPlanVersion, byHuman, checked: !byHuman && !!critique?.approved,
       ...(st.accepted ? { accepted: { conflicts: st.accepted.conflicts, scope: st.accepted.scope ?? [] } } : {}),
     };
   }
@@ -1181,14 +1237,16 @@ export class Workflow {
     const header = `<!-- final plan v${version}, sha256 ${st.planHash}${byHuman ? ", accepted by the human operator" : ""} -->\n`;
     store.writeText("plan.final.md", header + store.readText(`plan.v${version}.md`));
     if (st.base !== null) {
-      // Re-planned after implementation started: continue in a new round, with no stale review or gate results.
+      // Re-planned after implementation started: continue in a new round, with no stale review or gate results, and the
+      // fix rounds of the new plan's code counted afresh.
       st.implRound += 1;
+      st.fixRounds = 0;
       setFindings(st, [], null);
       this.clearEvidence();
-      this.ensureReviewBudget();
     }
-    if (cfg.safety.pause_before_implement && !byHuman) {
-      this.escalate("plan_ready", `final plan v${version} is ready for your review (${store.path("plan.final.md")}). Resume to start implementation.`, "IMPLEMENT");
+    if (approvesPlan(st, cfg) && !byHuman) {
+      this.escalate("plan_ready", `final plan v${version} is ready for your approval (${store.path("plan.final.md")}): no code is written before it. ` +
+        "'resume' starts the implementation; 'revise' re-plans with your note; 'abort' ends the run.", "IMPLEMENT");
       return;
     }
     st.phase = "IMPLEMENT";
@@ -1347,21 +1405,51 @@ export class Workflow {
     st.phase = next;
   }
 
+  /** Your decision to go on past the fix rounds: as many again as the mode gives. */
   private ensureReviewBudget(): void {
     const st = this.state;
-    if (st.implRound > st.limits.reviewRounds) st.limits.reviewRounds = st.implRound + this.o.cfg.limits.max_review_rounds - 1;
+    const used = st.fixRounds ?? 0;
+    if (used > st.limits.reviewRounds) st.limits.reviewRounds = used + modeLimits(this.o.cfg, modeOf(st)).fix_rounds - 1;
   }
 
-  private nextImplRound(): void {
+  /** Back to the builder for failing gates, without a review: bounded by limits.max_consecutive_gate_failures, not by fix rounds. */
+  private gateFixRound(): void {
     const st = this.state;
-    if (st.implRound >= st.limits.reviewRounds) {
-      this.escalate("max_review_rounds",
-        `not approved after ${st.implRound} implementation round(s). Inspect review.json and the working tree, then 'resume' for ` +
-        "more fix rounds (optionally with a --note), 'revise' to re-plan, or 'abort'.", "IMPLEMENT");
-      return;
-    }
     st.implRound += 1;
     st.phase = "IMPLEMENT";
+  }
+
+  /**
+   * A fix round after a review that blocks: every blocking finding goes to the builder in one turn. When the mode's fix
+   * rounds are spent the run stops not done (`fix_rounds`): nothing is waived, and only your decision goes on.
+   */
+  private nextFixRound(): void {
+    const st = this.state;
+    const used = st.fixRounds ?? 0;
+    if (used >= st.limits.reviewRounds) {
+      this.escalate("fix_rounds",
+        `not done: the review still blocks after ${used} fix round(s), the most the ${modeOf(st)} mode allows. Nothing was waived. Inspect ` +
+        "review.json and the working tree, then 'resume' for more fix rounds (optionally with a --note), 'revise' to re-plan, or 'abort'.", "IMPLEMENT");
+      return;
+    }
+    st.fixRounds = used + 1;
+    st.implRound += 1;
+    st.phase = "IMPLEMENT";
+  }
+
+  /**
+   * The first stall of the fix loop: the builder and the verifier switch, and the steps' effort goes up a level. The new
+   * builder goes on in the session it reviewed in (it knows the findings and the code); the new verifier starts fresh, so
+   * its review is not of its own work. Recorded, once per run.
+   */
+  private swapAgents(round: number, reason: string): void {
+    const st = this.state;
+    const before = { builder: this.agentName("implementer"), verifier: this.agentName("code_reviewer") };
+    st.swap = { round, reason, at: nowIso() };
+    swapSessions(st);
+    st.stall = null;
+    this.record("CODE_REVIEW", round, "orchestrator", "builder and verifier switched",
+      `${reason}: ${before.verifier} builds and ${before.builder} reviews from now on, one effort level up`, "warn");
   }
 
   private async stepImplement(): Promise<void> {
@@ -1395,7 +1483,7 @@ export class Workflow {
     const turnSpec: AgentTurn<Implementation> = {
       role: "implementer", agentRole: "implementer", label: "implement", schemaName: "implementation", round: k, check,
       build: (ctx) => prompts.implementer(ctx, k, planMd, findings, failed, { summary: lastReport?.summary ?? null, rerun },
-        ctx.continued?.from === "plan_reviewer" ? this.planHandoff(planMd) : null),
+        ctx.continued?.from && ctx.continued.from !== "implementer" ? this.planHandoff(planMd) : null),
       plan: { about: st.finalPlanHash, after: () => st.finalPlanHash, file: store.path("plan.final.md") },
       answer: {
         previous: lastReport?.summary ? answerKey({ round: lastReport.round, summary: lastReport.summary }) : null,
@@ -1428,12 +1516,9 @@ export class Workflow {
     st.lastImplementation = {
       round: k, summary: report?.summary ?? null, status: report?.status ?? null, blockingReason: report?.blocking_reason ?? null, permissionDenials: denials,
     };
-    if (denials.length) this.warn(denialHint(cfg.agents.implementer, denials));
+    if (denials.length) this.warn(denialHint(this.backendOf("implementer"), denials));
     if (!res.ok || !report) {
-      if (!this.budgetExhausted("IMPLEMENT")) {
-        this.escalate("agent_error", `implementer (${res.backend}) failed after ${res.attempts} attempt(s): ${res.error}`, "IMPLEMENT",
-          res.rejections?.at(-1)?.errors ?? []);
-      }
+      this.callFailed("implementer", res, "IMPLEMENT");
       return;
     }
     this.afterTurn(turnSpec, res, turn, post.tree);
@@ -1450,14 +1535,14 @@ export class Workflow {
       report.status === "completed" ? "ok" : "warn", `implementation.r${k}.json`, res);
     // A blocked attempt stops before some findings by its nature; the round's next attempt answers them.
     if (missing.length && report.status !== "blocked") this.warn(`implementer did not respond to finding(s): ${missing.join(", ")}`);
-    const plan = profileOf(st) === "lightweight" ? this.finalPlan() : null;
+    // More than a fast task: the builder went well beyond the files its plan names.
+    const plan = modeOf(st) === "fast" ? this.finalPlan() : null;
     const unplanned = plan ? unplannedFiles(plan, changes, this.o.repo) : [];
-    if (unplanned.length >= LIGHTWEIGHT.unplannedFiles) {
-      this.escalateProfile("unplanned_files", `round ${k} changed ${unplanned.length} file(s) no step of the plan names ` +
+    if (unplanned.length >= THRESHOLDS.unplannedFiles) {
+      this.raise("unplanned_files", `round ${k} changed ${unplanned.length} file(s) no step of the plan names ` +
         `(${unplanned.slice(0, 5).join(", ")}${unplanned.length > 5 ? ", …" : ""})`, "IMPLEMENT");
     }
     if (report.status === "blocked") {
-      this.escalateProfile("implementer_blocked", `the implementer is blocked: ${report.blocking_reason ?? "no reason given"}`, "IMPLEMENT");
       // A blocker needs something from you: until something the implementer is given changes, resume does not run it.
       const mark = await this.progressMark(post.tree, notesGiven);
       st.blocker = nextBlocker(st.blocker, report.blocking_reason ?? "implementer reported blocked", k, mark, post.tree !== now);
@@ -1521,8 +1606,8 @@ export class Workflow {
     const passed = verdicts.length === 0;
     st.consecutiveGateFailures = fixable.length ? st.consecutiveGateFailures + 1 : 0;
     const enforce = cfg.quality_gates.require_tests_pass;
-    // The profile may spend a review on failing gates too (thorough), so the findings come with each round.
-    const reviewAnyway = reviewsOnGateFailure(profileOf(st), cfg);
+    // Deep reviews failing gates too, so the findings come with each round; the other modes send them straight back.
+    const reviewAnyway = reviewsOnGateFailure(st, cfg);
     const toReviewer = !fixable.length || !enforce || reviewAnyway;
     this.message({
       from: "gates", to: toReviewer ? this.party("code_reviewer") : this.party("implementer"), kind: "gates",
@@ -1531,9 +1616,6 @@ export class Workflow {
     });
     this.record("VERIFY", k, "gates", passed ? "passed" : fixable.length ? "failed" : "failing as before the task",
       results.map((g) => `${g.name} ${g.passed ? "PASS" : "FAIL"}`).join(", ") || "no gates", passed ? "ok" : "warn", `gates.r${k}.json`);
-    if (fixable.length && st.consecutiveGateFailures >= LIGHTWEIGHT.gateFailures) {
-      this.escalateProfile("gates_failing", `required quality gates failed ${st.consecutiveGateFailures} rounds in a row`, "VERIFY");
-    }
     if (fixable.length && enforce) {
       const limit = cfg.limits.max_consecutive_gate_failures;
       if (st.consecutiveGateFailures >= limit) {
@@ -1541,12 +1623,21 @@ export class Workflow {
         return;
       }
       if (!reviewAnyway) {
-        this.nextImplRound(); // back to the implementer without spending a review
+        this.gateFixRound(); // back to the builder without spending a review
         return;
       }
     }
     // The gates passed on code the latest review approved (they ran again for the final check): no review again.
     if (passed && this.approvalCovers(ranOn.tree)) {
+      await this.finalCheck("VERIFY");
+      return;
+    }
+    // Fast: when the gates verify the code and nothing calls for a review, their pass is what DONE rests on.
+    const needed = passed ? reviewNeeded(st, cfg, this.finalPlan()) : "a gate fails";
+    if (!needed) {
+      st.reviewApproval = { round: k, revision: ranOn.commit, tree: ranOn.tree, plan: st.finalPlanHash, approved: true, by: "gates" };
+      this.record("VERIFY", k, "orchestrator", "no review needed", "fast mode: the required quality gates verify the code, the plan names " +
+        "no risk area, and no fix round was needed", "ok");
       await this.finalCheck("VERIFY");
       return;
     }
@@ -1613,7 +1704,7 @@ export class Workflow {
     }
     const since = samePlan ? { round: samePlan.round, changed: changedSincePrev } : null;
     // What the reviewer's session last reviewed: a continued review gets the changes since then instead of the whole diff.
-    const reviewed = st.sessions?.code_reviewer?.reviewed ?? null;
+    const reviewed = st.sessions?.verifier?.reviewed ?? st.sessions?.code_reviewer?.reviewed ?? null;
     const build = async (ctx: prompts.PromptContext): Promise<string> => {
       if (ctx.continued && reviewed) {
         try {
@@ -1675,6 +1766,8 @@ export class Workflow {
       ? { round: k, revision: snap, tree: st.lastSnapshot!.tree, plan: st.finalPlanHash, approved: review.approved }
       : null;
     if (review.approved && fixable.length) this.warn("the reviewer approved but reported blocking findings; continuing with a fix round");
+    // Whether the code as it was first built passed its first review (the report's metrics).
+    st.firstReview ??= { round: k, approved: done };
     // The cycle this review closes: what still blocks, and what moved since the review before it (same plan).
     const keyOf = (f: Finding) => tracking.findings[f.id]?.key ?? f.id;
     const now = { plan: st.finalPlanHash, tree: st.lastSnapshot!.tree, blocking: fixable.map((f) => ({ key: keyOf(f), file: f.file })), failingGates: fixableGates.map((v) => v.gate.name) };
@@ -1705,13 +1798,8 @@ export class Workflow {
       await this.finalCheck("CODE_REVIEW");
       return;
     }
-    // More than a lightweight task: the first signal that says so, before whatever this review leads to.
-    const signal: [EscalationSignal, string] | null = scope.length ? ["scope", `the reviewer raised ${scope.length} critical problem(s) outside the task's scope`]
-      : stalled.stop ? ["review_stalled", `round ${k}'s review blocks on the same finding(s) as the review before it`]
-        : critical.length && cfg.quality_gates.stop_on_critical_issue ? ["critical_finding", `the reviewer reported ${critical.length} critical finding(s)`]
-          : fixable.length && k >= LIGHTWEIGHT.reviewRound ? ["review_rounds", `round ${k}'s review still blocks on ${fixable.length} finding(s) after ${k - 1} fix round(s)`]
-            : null;
-    if (signal) this.escalateProfile(signal[0], signal[1], "CODE_REVIEW");
+    // A critical finding of the task's: more than the mode's depth, before whatever this review leads to.
+    if (critical.length) this.raise("critical_finding", `the reviewer reported ${critical.length} critical finding(s)`, "CODE_REVIEW");
     if (!fixable.length && !fixableGates.length && (pre.length || scope.length)) {
       // Nothing left the task can fix: another round would loop on an impossible contract, or widen the task. You decide.
       st.preexisting = pre.length ? pre : null;
@@ -1733,8 +1821,14 @@ export class Workflow {
       this.escalate("out_of_scope_critical", message, "IMPLEMENT", details);
       return;
     }
-    if (stalled.stop) {
-      // Fix rounds that move nothing: another one would repeat the same work. You decide; nothing is waived.
+    if (stalled.stop && !st.swap && (st.fixRounds ?? 0) < st.limits.reviewRounds) {
+      // The first stall: another round of the same builder would repeat the same work, so the other agent takes it on.
+      this.swapAgents(k, `round ${k}'s review blocks on the same finding(s) as the review before it`);
+      this.nextFixRound();
+      return;
+    }
+    if (stalled.stop && st.swap) {
+      // Fix rounds that move nothing, also after the switch: another one would repeat the same work. You decide; nothing is waived.
       st.stall!.mark = await this.progressMark();
       const { message, details } = stallReview(st.stall!, this.stallItems(cycle, samePlan!, answers, implReport, changedSincePrev));
       this.escalate("review_stalled", message, "IMPLEMENT", details);
@@ -1743,10 +1837,10 @@ export class Workflow {
     if (critical.length && cfg.quality_gates.stop_on_critical_issue) {
       this.escalate("critical_finding",
         `the reviewer reported critical finding(s): ${critical.map((f) => `${f.id} ${f.issue}`).join("; ")}. Inspect them, then resume to let the ` +
-        "implementer fix them, revise, or abort.", "IMPLEMENT");
+        "builder fix them, revise, or abort.", "IMPLEMENT");
       return;
     }
-    this.nextImplRound();
+    this.nextFixRound();
   }
 
   /**
@@ -1808,7 +1902,7 @@ export class Workflow {
       st.finalPlanHash = null;
       this.clearEvidence();
       st.planningRound += 1;
-      st.limits.planningRounds = Math.max(st.limits.planningRounds, st.planningRound + this.o.cfg.limits.max_planning_rounds - 1);
+      st.limits.planningRounds = Math.max(st.limits.planningRounds, st.planningRound + modeLimits(this.o.cfg, modeOf(st)).plan_versions - 1);
       st.phase = "PLAN";
     } else if (!held) {
       // Your decision lets the final check try again as often as before, and the planning loop's count start anew.
@@ -1820,6 +1914,8 @@ export class Workflow {
         this.freezePlan(st.planVersion, true);
       } else if (target === "IMPLEMENT" && NEW_ROUND_FROM.includes(hr.fromPhase)) {
         st.implRound += 1;
+        // After a review, the round you allow is a fix round, past the mode's limit if need be; after failing gates, a gate fix.
+        if (hr.fromPhase === "CODE_REVIEW") st.fixRounds = (st.fixRounds ?? 0) + 1;
         this.ensureReviewBudget();
       }
       st.consecutiveGateFailures = 0;
@@ -1883,7 +1979,7 @@ export class Workflow {
         diffStat = "";
       }
     }
-    // What the run spent and where, for comparing profiles (also in the report).
+    // What the run spent and where, for comparing modes (also in the report and `duo stats`).
     store.writeJson("metrics.json", render.runMetrics(st));
     return store.writeText("report.md", render.reportMarkdown(st, diffStat, lastReview, this.lastCritique(st.planningRound + 1), store.dir));
   }

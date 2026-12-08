@@ -111,18 +111,25 @@ describe("scope: review findings against the contract", () => {
     expect(check([oos("F3", "high")])).toEqual([]);
   });
 
-  it("refuses a review that holds the change back on findings outside the task alone", () => {
-    const refusal = "'approved' is false, but no finding the task must fix or that only the user can settle remains (F2, F3 are outside the " +
-      "task's scope, and those never hold back approval): approve the change, or report what the task must still fix as a finding (origin " +
-      "regression, in_scope with the criteria it fails, or unclear)";
-    expect(check([oos("F2"), oos("F3", "medium")], { approved: false })).toEqual([refusal]);
-    // A finding the task must fix, a critical one outside it, a pre-existing blocker or a failing gate can hold it back.
-    expect(check([oos("F2"), finding("F1", "low")], { approved: false })).toEqual([]);
+  it("refuses a review that holds the change back on no blocking finding", () => {
+    const refusal = (held: string) => "'approved' is false, but no critical or high finding the task must fix, or that only the user can settle, " +
+      `remains (${held} hold nothing back): approve the change, or report what the task must still fix as a critical or high finding ` +
+      "(origin regression, in_scope with the criteria it fails, or unclear)";
+    expect(check([oos("F2"), oos("F3", "medium")], { approved: false })).toEqual([refusal("F2 [high, out_of_scope], F3 [medium, out_of_scope]")]);
+    // A finding the task must fix below the blocking severities is a suggestion too: it never starts a fix round.
+    expect(check([oos("F2"), finding("F1", "low")], { approved: false })).toEqual([refusal("F2 [high, out_of_scope], F1 [low, regression]")]);
+    // A blocking finding the task must fix, a critical one outside it, a pre-existing blocker or a failing gate can hold it back.
+    expect(check([oos("F2"), finding("F1", "high")], { approved: false })).toEqual([]);
     expect(check([oos("F2"), oos("F3", "critical", "leaks tokens")], { approved: false })).toEqual([]);
     expect(check([oos("F2"), finding("F4", "high", "a.css", "pre_existing")], { approved: false })).toEqual([]);
     expect(check([oos("F2")], { approved: false, gatesFailing: true })).toEqual([]);
     // What you already decided no longer holds it back.
-    expect(check([oos("F2"), oos("F3", "critical", "leaks tokens")], { approved: false, decided: ["F3"] })).toEqual([refusal]);
+    expect(check([oos("F2"), oos("F3", "critical", "leaks tokens")], { approved: false, decided: ["F3"] }))
+      .toEqual([refusal("F2 [high, out_of_scope], F3 [critical, out_of_scope]")]);
+    // A refusal with no finding at all says only that.
+    expect(check([], { approved: false })).toEqual(["'approved' is false, but no critical or high finding the task must fix, or that only the user " +
+      "can settle, remains: approve the change, or report what the task must still fix as a critical or high finding (origin regression, in_scope " +
+      "with the criteria it fails, or unclear)"]);
     expect(reviewScopeErrors({
       review: review(false, [oos("F2")]), criteria: [], blockingSeverities: blocking, requireApproval: false, gatesFailing: false, decided: new Set(),
     })).toEqual([]);

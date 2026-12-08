@@ -6,7 +6,7 @@ import { AttachmentError, existingAttachmentFile } from "../inputs/attachments.j
 import {
   answerErrors, clarificationSection, cleanAnswers, openEntry, type ClarificationEntry, type ClarificationRequest, type ClarificationResponse,
 } from "../clarification/clarification.js";
-import type { AgentRole, Backend, ConfigData } from "../config/config.js";
+import { stepBackend, type AgentRole, type Backend, type ConfigData } from "../config/config.js";
 import type { CallProfile } from "../team/config.js";
 import type { Activity, CallContext, ClarificationDecider, EventBus, Party, PermissionAnswer, PermissionDecider, Role } from "../events.js";
 import { ClaudeBackend } from "./claude.js";
@@ -44,6 +44,10 @@ export interface StructuredCall extends StructuredBase {
   role: Role;
   agentRole: AgentRole;
   member?: undefined;
+  /** The CLI that plays the step in this run (its builder's or verifier's); absent: the config's (stepBackend). */
+  backend?: Backend;
+  /** The effort agentduo chooses for the step (the run's mode), where the user set none; absent: the CLI's. */
+  effort?: string;
 }
 
 /**
@@ -139,6 +143,13 @@ export interface AgentResult {
   unpricedCalls: number;
   /** The run's budget stopped the call before an attempt: why. */
   budgetStop: string | null;
+  /**
+   * The CLI refused the call because its account reached a usage limit: the CLI's own words, which say when it resets.
+   * No further attempt was made (a pipeline call's); null otherwise.
+   */
+  usageLimit: string | null;
+  /** Times the call went on in the same session after being stopped (a timeout or silence); 0 for every other call. */
+  continuations: number;
   /** Every answer agentduo rejected (not JSON, or failing the schema or the role's check), by attempt; empty for a text call. */
   rejections: Rejection[];
   /** Seconds the call waited for the user (permission prompts and questions, together, never counted twice): not work. */
@@ -178,6 +189,32 @@ const brief = (error: string) => {
 };
 
 const sameErrors = (a: string[], b: string[]) => a.length === b.length && [...a].sort().every((e, i) => e === [...b].sort()[i]);
+
+/** How many times a pipeline call goes on in its session after a timeout or silence, none of them a failed attempt. */
+export const MAX_CONTINUATIONS = 3;
+
+/** What a session that was stopped is told when it goes on: it finishes, from where it is, never starts over. */
+export function stoppedNote(why: string): string {
+  return "## You were stopped\n" +
+    `agentduo stopped your previous turn on this request because it ${why}. Everything you changed in the workspace is still there. ` +
+    "Do not start over: check where you stopped, finish the work, and give your final answer in the required format.\n";
+}
+
+/** What a fresh session is told when an earlier attempt, in a session it cannot see, was stopped: it goes on from the workspace. */
+export function stoppedFreshNote(why: string): string {
+  return "\n\n## An earlier attempt was stopped\n" +
+    `agentduo stopped an earlier attempt at this request, in a session you cannot see, because it ${why}. What it changed in the workspace ` +
+    "is still there: look at the workspace first and go on from it rather than start over, then give your final answer in the required format.\n";
+}
+
+/** The words a CLI refuses a call with when its account reached a usage limit (Claude Code 2.1.32x, codex-cli 0.167). */
+const USAGE_LIMIT = /hit your [\w\s-]*limit|usage limit|out of (?:credits|extra usage)/i;
+
+/** The CLI's own words when `error` (its reported reason) is a usage limit; null otherwise. */
+export function usageLimitOf(error: string): string | null {
+  const own = /^(?:claude reported an error|codex failed): ([\s\S]+)$/.exec(error.trim())?.[1] ?? error.trim();
+  return USAGE_LIMIT.test(own) ? own : null;
+}
 
 export interface RunnerOptions {
   backends?: Record<"codex" | "claude", AgentBackend>;
@@ -449,12 +486,14 @@ export class AgentRunner {
   async call(o: CallOptions): Promise<AgentResult> {
     const text = o.mode === "text";
     const member = o.mode !== "text" && o.member ? o.member : null;
-    const backend = this.backends[o.mode === "text" ? o.backend : member ? member.backend : this.cfg.agents[o.agentRole!]];
+    // A pipeline step's call: the CLI and effort its run chose for it.
+    const step = o.mode !== "text" && !o.member ? o : null;
+    const backend = this.backends[o.mode === "text" ? o.backend : member ? member.backend : step!.backend ?? stepBackend(this.cfg, step!.agentRole)];
     const agent: Party = backend.name;
     const channel = this.channel(o, agent);
     const resume = o.session?.resume;
     // A resumed first attempt comes on top of the fresh attempts, so a lost session never costs a retry.
-    const attemptsAllowed = (text ? 1 : this.cfg.limits.max_retries + 1) + (resume ? 1 : 0);
+    let attemptsAllowed = (text ? 1 : this.cfg.limits.max_retries + 1) + (resume ? 1 : 0);
     const timeoutMs = this.cfg.limits.agent_timeout_sec * 1000;
     const idleTimeoutMs = this.cfg.limits.agent_idle_timeout_sec * 1000;
     mkdirSync(this.logDir, { recursive: true });
@@ -473,6 +512,23 @@ export class AgentRunner {
     let rejected: { errors: string[]; answer: unknown } | null = null;
     const rejections: Rejection[] = [];
     let resuming: CallSession["resume"];
+    // A pipeline call whose session is kept goes on in that session after a timeout or silence (told to finish; not a
+    // failed attempt, at most MAX_CONTINUATIONS times) and after an answer agentduo rejected (told only what to correct):
+    // `pending` is the session the next attempt continues, its prompt, and the effort it takes. A member's call never does.
+    const continues = !text && !member && !!o.session?.keep;
+    // Every prompt of an orchestrated turn opens with its role (AGENTS.md), a continuation's too.
+    const roleTag = step ? `[orchestrator-role: ${step.role}]\n` : "";
+    let pending: (NonNullable<CallSession["resume"]> & { effort?: string }) | null = null;
+    let continuations = 0;
+    // Why the last attempt was stopped (a timeout, silence), for a fresh session after it; null once an attempt answered.
+    let stoppedWhy: string | null = null;
+    // The previous attempt went on in a session: a fresh one after it never saw that session.
+    let wasResumed = false;
+    // A failed continuation is followed by a fresh session once without costing a retry, as a lost first resume is.
+    let freeFallback = true;
+    let usageLimit: string | null = null;
+    // What the next retry event says, when it is more than the last error (the session it goes on in).
+    let retryReason: string | null = null;
     // Whether the CLI compacted the session of the current attempt: the answer's session is the last attempt's.
     let compacted = false;
     let calls = 0;
@@ -488,7 +544,7 @@ export class AgentRunner {
       ok, data, error, attempts, durationSec: (Date.now() - started) / 1000,
       costUsd: costSeen ? cost : null, tokens: tokensSeen ? tokens : null, meta, backend: backend.name, interrupted, model,
       sessionId: meta.sessionId ?? null, resumed: ok && !!resuming, compacted: ok && compacted, calls, unpricedCalls: calls - priced, budgetStop, rejections,
-      waitedSec: waits.ms / 1000,
+      waitedSec: waits.ms / 1000, usageLimit, continuations,
     });
     const budget = o.mode === "text" ? undefined : o.budget;
 
@@ -497,11 +553,13 @@ export class AgentRunner {
       // The run's budget comes before every attempt: a retry or a fresh session after a lost one is a call too.
       const stop = budget?.stop({ tokens, costUsd: cost, calls, waitedSec: waits.ms / 1000 }) ?? null;
       if (stop) return finish(false, attempt - 1, null, stop, false, stop);
-      resuming = attempt === 1 ? resume : undefined;
+      const continuing: typeof pending = attempt > 1 ? pending : null;
+      pending = null;
+      resuming = attempt === 1 ? resume : continuing ?? undefined;
       compacted = false;
       // The fresh session after a resumed attempt never saw that attempt: a lost session needs no note, but an answer
-      // agentduo rejected does, or the new session would repeat it.
-      const fellBack = attempt === 2 && !!resume;
+      // agentduo rejected does, or the new session would repeat it, and so does a stopped attempt's work.
+      const fellBack = !resuming && wasResumed;
       if (fellBack) {
         // A conversation turn shows no retries: the second call, and why, would go unseen.
         if (text) {
@@ -517,8 +575,9 @@ export class AgentRunner {
       }
       if (attempt > 1 && o.mode !== "text") {
         if (member) this.bus.emit({ type: member.crew === "research" ? "research.retry" : "team.retry", member: member.name, agent, attempt, max: attemptsAllowed, reason: lastError ?? "" });
-        else this.bus.emit({ type: "agent.retry", role: o.role!, agent, attempt, max: attemptsAllowed, reason: lastError ?? "" });
+        else this.bus.emit({ type: "agent.retry", role: o.role!, agent, attempt, max: attemptsAllowed, reason: (continuing && retryReason) || lastError || "" });
       }
+      retryReason = null;
       const stem = join(this.logDir, `${prefix}.a${attempt}`);
       // Only a new session needs them: a continued one (attempt 1, nothing answered yet) already holds its own conversation.
       const base = o.prompt + earlierAnswers();
@@ -526,7 +585,9 @@ export class AgentRunner {
         ? resuming.prompt
         : rejected
           ? base + rejectionNote(rejected.errors, rejected.answer, fellBack)
-          : lastError && !fellBack
+          : stoppedWhy
+            ? base + stoppedFreshNote(stoppedWhy)
+            : lastError && !fellBack
             ? `${base}\n\n## Previous attempt was rejected by the orchestrator\n${lastError}\nReturn ONLY a JSON object that matches the required schema exactly.\n`
             : base;
       // A resumed session already has the files of its earlier turns: it gets only the ones it was not given.
@@ -551,6 +612,8 @@ export class AgentRunner {
             ...(member ? { profile: member.profile, cwd: member.cwd } : { role: o.agentRole! }),
             ...(session ? { session } : {}),
             ...(budget?.costCap(cost) != null ? { costCap: budget.costCap(cost)! } : {}),
+            // The effort agentduo chooses: low to correct an answer's form, else the step's (the run's mode), where the user set none.
+            ...(step && (continuing?.effort ?? step.effort) ? { effort: (continuing?.effort ?? step.effort)! } : {}),
           });
       } catch (e) {
         if (e instanceof BinaryNotFound) return finish(false, attempt, null, e.message);
@@ -643,15 +706,28 @@ export class AgentRunner {
         }
       }
       if (run.aborted) return finish(false, attempt, null, "interrupted", true);
-      // A conversation turn that hung ends here, also in a continued session (see TextCall).
-      if (run.timedOut) {
-        lastError = `${backend.name} timed out after ${this.cfg.limits.agent_timeout_sec}s`;
+      wasResumed = !!resuming;
+      // The session the attempt ran in, also when it never finished: the one a stopped or rejected attempt goes on in.
+      const sessionOf = (): string | null => meta.sessionId ?? parser.sessionId?.() ?? resuming?.id ?? null;
+      // A conversation turn that hung ends here, also in a continued session (see TextCall). A pipeline call whose
+      // session is kept goes on in it, told to finish, and this attempt is no failed one (up to MAX_CONTINUATIONS).
+      if (run.timedOut || run.idle) {
+        lastError = run.timedOut
+          ? `${backend.name} timed out after ${this.cfg.limits.agent_timeout_sec}s`
+          : `${backend.name} produced no output for ${this.cfg.limits.agent_idle_timeout_sec}s`;
         if (text) return finish(false, attempt, null, lastError);
-        continue;
-      }
-      if (run.idle) {
-        lastError = `${backend.name} produced no output for ${this.cfg.limits.agent_idle_timeout_sec}s`;
-        if (text) return finish(false, attempt, null, lastError);
+        stoppedWhy = run.timedOut
+          ? `ran past the time limit of a call (${this.cfg.limits.agent_timeout_sec}s)`
+          : `produced no output for ${this.cfg.limits.agent_idle_timeout_sec}s`;
+        const id: string | null = continues ? sessionOf() : null;
+        if (id) {
+          pending = { id, prompt: `${roleTag}${stoppedNote(stoppedWhy)}` };
+          retryReason = `${lastError}; going on in the same session`;
+          if (continuations < MAX_CONTINUATIONS) {
+            continuations += 1;
+            attemptsAllowed += 1;
+          }
+        }
         continue;
       }
       let data: unknown = null;
@@ -679,28 +755,57 @@ export class AgentRunner {
       // Each attempt starts over: only the answer it gives can be rejected.
       const before = rejected;
       rejected = null;
+      // A continuation that failed with no answer (its session lost, say) leaves what the fresh session after it must be
+      // told (the rejection, the stop), and that fresh session costs no retry, once a call.
+      const failedContinuation = () => {
+        if (!continuing) return;
+        rejected = before;
+        if (freeFallback) {
+          freeFallback = false;
+          attemptsAllowed += 1;
+        }
+      };
+      // An answer in the wrong form or failing the role's check: a kept session corrects it itself, told only what to
+      // correct (it has its answer), at low effort when only the form was wrong.
+      const correct = (errors: string[], form: boolean) => {
+        const id: string | null = continues ? sessionOf() : null;
+        if (!id) return;
+        pending = { id, prompt: `${roleTag}${rejectionNote(errors, null, false).trimStart()}`, ...(form ? { effort: "low" } : {}) };
+        retryReason = `${lastError}; corrected in the same session`;
+      };
       if (parseError) {
         // The CLI's own reason (a usage limit, say) when it gave one; else what it printed last.
         lastError = run.code === 0 ? parseError : `${backend.name} exited with code ${run.code}: ${reported ? parseError : (run.stderr || run.stdout).trim().slice(-800)}`;
+        // A usage limit: no attempt would get further until it resets, which the CLI's words say.
+        if (run.code !== 0 && reported && !text && !member) {
+          usageLimit = usageLimitOf(parseError);
+          if (usageLimit) return finish(false, attempt, null, lastError);
+        }
         if (run.code === 0 && o.mode !== "text") {
           rejections.push({ attempt, errors: [parseError] });
           if (before && sameErrors(before.errors, [parseError])) {
             return finish(false, attempt, null, `the same invalid answer came back after it was told what to correct, so no further attempt was made:\n- ${parseError}`);
           }
           rejected = { errors: [parseError], answer: null };
+          stoppedWhy = null;
+          correct([parseError], true);
+        } else {
+          failedContinuation();
         }
         continue;
       }
       if (run.code !== 0) {
         lastError = `${backend.name} exited with code ${run.code}: ${run.stderr.trim().slice(-800)}`;
+        failedContinuation();
         continue;
       }
+      stoppedWhy = null;
       if (o.mode === "text") {
         writeFileSync(`${stem}.answer.md`, String(data));
         return finish(true, attempt, data, null);
       }
-      let errors = validateOutput(o.schemaName, data);
-      if (!errors.length && o.check) errors = o.check(data);
+      const formErrors = validateOutput(o.schemaName, data);
+      const errors = formErrors.length || !o.check ? formErrors : o.check(data);
       if (errors.length) {
         const shown = errors.slice(0, 20);
         lastError = `output failed validation:\n- ${shown.join("\n- ")}`;
@@ -710,6 +815,7 @@ export class AgentRunner {
           return finish(false, attempt, null, `the same invalid answer came back after it was told what to correct, so no further attempt was made:\n- ${shown.join("\n- ")}`);
         }
         rejected = { errors: shown, answer: data };
+        correct(shown, formErrors.length > 0);
         continue;
       }
       writeFileSync(`${stem}.output.json`, JSON.stringify(data, null, 2));

@@ -2,7 +2,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
-  acceptRepoNotes, addRepoNotes, MAX_NOTE_CHARS, MAX_NOTES_PER_TURN, MAX_REPO_NOTES, planTurn, rememberSession, sessionSlot, SHARED_SESSION, visibleRepoNotes,
+  acceptRepoNotes, addRepoNotes, MAX_NOTE_CHARS, MAX_NOTES_PER_TURN, MAX_REPO_NOTES, planTurn, rememberSession, sessionSlot, SHARED_SESSION, swapSessions, visibleRepoNotes,
   type TreeChanges,
 } from "../../src/workflow/context.js";
 import type { Change } from "../../src/git/git.js";
@@ -17,7 +17,7 @@ beforeEach(() => {
 });
 afterEach(() => t.cleanup());
 
-const state = (): RunState => newState("t1", "task", { max_planning_rounds: 4, max_review_rounds: 5 });
+const state = (): RunState => newState("t1", "task", { planVersions: 4, fixRounds: 5 });
 /** Trees as names, and what changed between two of them. */
 const changesOf = (diffs: Record<string, Change[]>): TreeChanges => async (from, to) => {
   const key = `${from}>${to}`;
@@ -73,7 +73,8 @@ describe("repository notes", () => {
     const paths = async (role: Parameters<typeof visibleRepoNotes>[1], tree: string) => (await visibleRepoNotes(st, role, tree, changes)).map((n) => `${n.role}:${n.path}`);
     // A change to a file under a folder note takes the folder's note too; the file next to it keeps its own.
     expect(await paths("implementer", "T2")).toEqual(["planner:package.json", "plan_reviewer:src/core/b.ts", "implementer:src/core/a.ts"]);
-    expect(await paths("code_reviewer", "T2")).toEqual(["planner:package.json", "plan_reviewer:src/core/b.ts"]);
+    // The verifier reviews what the builder planned and built: none of the builder's notes.
+    expect(await paths("code_reviewer", "T2")).toEqual(["plan_reviewer:src/core/b.ts"]);
     expect(await paths("plan_reviewer", "T3")).toEqual(["plan_reviewer:src/core/b.ts", "implementer:src/core/a.ts"]);
     // A tree git can no longer diff takes its notes with it.
     expect(await paths("planner", "T4")).toEqual([]);
@@ -128,111 +129,127 @@ describe("planTurn", () => {
   });
 });
 
-describe("the session the plan critic and the implementer share", () => {
-  const sameCli = { planner: "codex", plan_reviewer: "claude", implementer: "claude", code_reviewer: "codex" } as const;
-  const changes = changesOf({ "T1>T2": [["M", "app.txt"]], "T2>T3": [] });
-  /** A turn of `role` against tree `tree`, in the slot the configuration gives it. */
-  const turnOf = (st: RunState, role: "plan_reviewer" | "implementer", o: { tree?: string; planHash?: string | null; answer?: string | null; keeps?: boolean } = {}) =>
+describe("the builder's and the verifier's sessions", () => {
+  type Step = "planner" | "plan_reviewer" | "implementer" | "code_reviewer";
+  const changes = changesOf({ "T1>T2": [["M", "app.txt"]], "T2>T3": [], "T1>T3": [["M", "app.txt"]] });
+  /** A turn of `role` against tree `tree`, in the slot of what it does. */
+  const turnOf = (st: RunState, role: Step, o: { backend?: "claude" | "codex"; tree?: string; planHash?: string | null; answer?: string | null; keeps?: boolean } = {}) =>
     planTurn({
-      state: st, role, backend: "claude", keep: o.keeps ?? true, slot: sessionSlot(role, sameCli, o.keeps ?? true), tree: o.tree ?? "T2",
+      state: st, role, backend: o.backend ?? "claude", keep: o.keeps ?? true, slot: sessionSlot(role, o.keeps ?? true), tree: o.tree ?? "T2",
       planHash: o.planHash ?? null, answer: o.answer ?? null, changes,
     });
 
-  it("is the slot of both roles when one CLI plays them and each keeps sessions; every other role, or another CLI, keeps its own", () => {
-    expect([sessionSlot("plan_reviewer", sameCli, true), sessionSlot("implementer", sameCli, true)]).toEqual([SHARED_SESSION, SHARED_SESSION]);
-    expect([sessionSlot("planner", sameCli, true), sessionSlot("code_reviewer", sameCli, true)]).toEqual(["planner", "code_reviewer"]);
-    const apart = { ...sameCli, plan_reviewer: "codex" } as const;
-    expect([sessionSlot("plan_reviewer", apart, true), sessionSlot("implementer", apart, true)]).toEqual(["plan_reviewer", "implementer"]);
-    // A role whose sessions are off runs on its own: no slot at all.
-    expect([sessionSlot("implementer", sameCli, false), sessionSlot("planner", sameCli, false)]).toEqual([null, null]);
+  it("keeps a session by what its role does, whichever CLI plays it; none when the role's sessions are off", () => {
+    expect([sessionSlot("planner", true), sessionSlot("implementer", true)]).toEqual(["builder", "builder"]);
+    expect([sessionSlot("plan_reviewer", true), sessionSlot("code_reviewer", true)]).toEqual(["verifier", "verifier"]);
+    expect([sessionSlot("implementer", false), sessionSlot("code_reviewer", false)]).toEqual([null, null]);
   });
 
-  it("goes from the critic to the implementer with what is new since the session's last turn, the planner's notes the critic never saw included", async () => {
+  it("lets the builder implement in the session it planned in, told only what is new, never its own notes again", async () => {
     const st = state();
-    st.humanNotes = [{ at: "a", phase: "PLAN", note: "given to the critic" }];
-    addRepoNotes(st, { role: "planner", backend: "codex", round: 1, tree: "T2" }, [{ path: "package.json", note: "PLANNER-NOTE" }]);
-    const critic = await turnOf(st, "plan_reviewer", { tree: "T1" });
-    expect([critic.slot, critic.continuation, critic.repoNotes]).toEqual([SHARED_SESSION, null, []]);
-    addRepoNotes(st, { role: "plan_reviewer", backend: "claude", round: 1, tree: "T1" }, [{ path: "package.json", note: "CRITIC-NOTE" }]);
-    rememberSession(st, "plan_reviewer", { sessionId: "s-1", backend: "claude", resumed: false }, critic, { tree: "T1", planHash: "P1", answer: "CRITIQUE-1" });
+    st.humanNotes = [{ at: "a", phase: "PLAN", note: "given to the planner" }];
+    const plan = await turnOf(st, "planner", { tree: "T1" });
+    expect([plan.slot, plan.continuation]).toEqual(["builder", null]);
+    addRepoNotes(st, { role: "planner", backend: "claude", round: 1, tree: "T1" }, [{ path: "package.json", note: "PLANNER-NOTE" }]);
+    rememberSession(st, "planner", { sessionId: "b-1", backend: "claude", resumed: false }, plan, { tree: "T1", planHash: "P1", answer: "PLAN-1" });
     expect(st.sessions).toEqual({
-      [SHARED_SESSION]: { backend: "claude", id: "s-1", tree: "T1", notes: 1, repoNotes: 2, planHash: "P1", reviewed: null, role: "plan_reviewer", answers: { plan_reviewer: "CRITIQUE-1" }, withheld: [1] },
+      builder: { backend: "claude", id: "b-1", tree: "T1", notes: 1, repoNotes: 1, planHash: "P1", reviewed: null, role: "planner", answers: { planner: "PLAN-1" } },
     });
-    addRepoNotes(st, { role: "planner", backend: "codex", round: 2, tree: "T2" }, [{ path: "src/core", note: "PLANNER-LATER" }]);
-    st.humanNotes.push({ at: "b", phase: "PLAN_FINALIZE", note: "new to the session" });
-    const impl = await turnOf(st, "implementer", { planHash: "P2", answer: null });
-    expect(impl.continuation).toMatchObject({ from: "plan_reviewer", knowsPlan: false, knowsAnswer: true, changed: [["M", "app.txt"]] });
-    expect(impl.continuation!.session.id).toBe("s-1");
+    st.humanNotes.push({ at: "b", phase: "IMPLEMENT", note: "new to the session" });
+    const impl = await turnOf(st, "implementer", { planHash: "P1" });
+    expect(impl.continuation).toMatchObject({ from: "planner", knowsPlan: true, knowsAnswer: true, changed: [["M", "app.txt"]], repoNotes: [] });
+    expect(impl.continuation!.session.id).toBe("b-1");
     expect(impl.continuation!.notes.map((n) => n.note)).toEqual(["new to the session"]);
-    // Both of the planner's notes (the critic could see neither), and not the critic's own.
-    expect(impl.continuation!.repoNotes.map((n) => n.note)).toEqual(["PLANNER-NOTE", "PLANNER-LATER"]);
-    rememberSession(st, "implementer", { sessionId: "s-1", backend: "claude", resumed: true }, impl, { tree: "T3", planHash: "P2", answer: "REPORT-1" });
-    expect(st.sessions![SHARED_SESSION]).toEqual({
-      backend: "claude", id: "s-1", tree: "T3", notes: 2, repoNotes: 3, planHash: "P2", reviewed: null, role: "implementer",
-      answers: { plan_reviewer: "CRITIQUE-1", implementer: "REPORT-1" },
+    rememberSession(st, "implementer", { sessionId: "b-1", backend: "claude", resumed: true }, impl, { tree: "T3", planHash: "P1", answer: "REPORT-1" });
+    expect(st.sessions!.builder).toEqual({
+      backend: "claude", id: "b-1", tree: "T3", notes: 2, repoNotes: 1, planHash: "P1", reviewed: null, role: "implementer",
+      answers: { planner: "PLAN-1", implementer: "REPORT-1" },
     });
-    // Back to the critic (a re-plan): the session still holds the critic's last critique, and knows when a later one is not it.
-    const again = await turnOf(st, "plan_reviewer", { tree: "T3", answer: "CRITIQUE-1" });
+    // A re-plan goes on in it too, and knows when the plan it refers to is not its last one.
+    const again = await turnOf(st, "planner", { tree: "T3", answer: "PLAN-1" });
     expect(again.continuation).toMatchObject({ from: "implementer", knowsAnswer: true, changed: [] });
-    expect((await turnOf(st, "plan_reviewer", { tree: "T3", answer: "CRITIQUE-OTHER" })).continuation!.knowsAnswer).toBe(false);
-    expect((await turnOf(st, "implementer", { tree: "T3", answer: "REPORT-1" })).continuation).toMatchObject({ knowsAnswer: true, knowsPlan: false });
-    expect((await turnOf(st, "implementer", { tree: "T3", answer: "REPORT-1" })).continuation!.from).toBeUndefined();
+    expect((await turnOf(st, "planner", { tree: "T3", answer: "PLAN-OTHER" })).continuation!.knowsAnswer).toBe(false);
   });
 
-  it("starts the shared record over after a fresh session (a lost one), with the cursors of that fresh turn", async () => {
+  it("lets the verifier review in the session it checked the plan in, never given the builder's notes", async () => {
     const st = state();
-    addRepoNotes(st, { role: "planner", backend: "codex", round: 1, tree: "T2" }, [{ path: "package.json", note: "PLANNER-NOTE" }]);
-    st.sessions = { [SHARED_SESSION]: { backend: "claude", id: "gone", tree: "T1", notes: 0, repoNotes: 0, planHash: "P1", reviewed: null, role: "implementer", answers: { implementer: "R1" } } };
-    const critic = await turnOf(st, "plan_reviewer", { answer: "C0" });
-    expect(critic.continuation!.session.id).toBe("gone");
+    addRepoNotes(st, { role: "planner", backend: "claude", round: 1, tree: "T1" }, [{ path: "package.json", note: "PLANNER-NOTE" }]);
+    const check = await turnOf(st, "plan_reviewer", { backend: "codex", tree: "T1" });
+    expect([check.slot, check.repoNotes]).toEqual(["verifier", []]);
+    addRepoNotes(st, { role: "plan_reviewer", backend: "codex", round: 1, tree: "T1" }, [{ path: "src/core/b.ts", note: "CRITIC-NOTE" }]);
+    rememberSession(st, "plan_reviewer", { sessionId: "v-1", backend: "codex", resumed: false }, check, { tree: "T1", planHash: "P1", answer: "CRITIQUE-1" });
+    expect(st.sessions!.verifier).toMatchObject({ id: "v-1", role: "plan_reviewer", withheld: [1] });
+    addRepoNotes(st, { role: "implementer", backend: "claude", round: 1, tree: "T1" }, [{ path: "src/core/a.ts", note: "IMPL-NOTE" }]);
+    const review = await turnOf(st, "code_reviewer", { backend: "codex", tree: "T2", planHash: "P1" });
+    expect(review.continuation).toMatchObject({ from: "plan_reviewer", knowsPlan: true, repoNotes: [] });
+    expect(review.continuation!.session.id).toBe("v-1");
+    rememberSession(st, "code_reviewer", { sessionId: "v-1", backend: "codex", resumed: true }, review, { tree: "T2", planHash: "P1", reviewed: "R1", answer: "REVIEW-1" });
+    expect(st.sessions!.verifier).toMatchObject({ role: "code_reviewer", reviewed: "R1", answers: { plan_reviewer: "CRITIQUE-1", code_reviewer: "REVIEW-1" }, withheld: [1, 3] });
+  });
+
+  it("swaps the sessions: the new builder goes on where it verified, with the notes it was withheld; the new verifier starts fresh", async () => {
+    const st = state();
+    addRepoNotes(st, { role: "planner", backend: "claude", round: 1, tree: "T1" }, [{ path: "package.json", note: "PLANNER-NOTE" }]);
+    st.sessions = {
+      builder: { backend: "claude", id: "b-1", tree: "T1", notes: 0, repoNotes: 1, planHash: "P1", reviewed: null, role: "implementer", answers: {} },
+      verifier: { backend: "codex", id: "v-1", tree: "T1", notes: 0, repoNotes: 1, planHash: "P1", reviewed: "R1", role: "code_reviewer", answers: {}, withheld: [1] },
+    };
+    swapSessions(st);
+    expect(Object.keys(st.sessions!)).toEqual(["builder"]);
+    const impl = await turnOf(st, "implementer", { backend: "codex", tree: "T1", planHash: "P1" });
+    expect(impl.continuation).toMatchObject({ from: "code_reviewer", knowsPlan: true });
+    expect(impl.continuation!.session.id).toBe("v-1");
+    expect(impl.continuation!.repoNotes.map((n) => n.note)).toEqual(["PLANNER-NOTE"]);
+    expect((await turnOf(st, "code_reviewer", { backend: "claude", tree: "T1" })).continuation).toBeNull();
+    // A run with no sessions has nothing to swap.
+    const none = state();
+    swapSessions(none);
+    expect(none.sessions).toBeUndefined();
+  });
+
+  it("starts the record over after a fresh session (a lost one), and keeps none when the CLI named none", async () => {
+    const st = state();
+    st.sessions = { builder: { backend: "claude", id: "gone", tree: "T1", notes: 0, repoNotes: 0, planHash: "P1", reviewed: null, role: "planner", answers: { planner: "P0" } } };
+    const impl = await turnOf(st, "implementer", { planHash: "P1" });
+    expect(impl.continuation!.session.id).toBe("gone");
     // The CLI lost it: the runner's fresh attempt answered, with the whole prompt.
-    rememberSession(st, "plan_reviewer", { sessionId: "fresh", backend: "claude", resumed: false }, critic, { tree: "T2", planHash: "P2", answer: "C1" });
-    expect(st.sessions![SHARED_SESSION]).toEqual({
-      backend: "claude", id: "fresh", tree: "T2", notes: 0, repoNotes: 1, planHash: "P2", reviewed: null, role: "plan_reviewer", answers: { plan_reviewer: "C1" }, withheld: [1],
-    });
-    // A CLI that named no session leaves nothing to continue.
-    rememberSession(st, "plan_reviewer", { sessionId: null, backend: "claude", resumed: false }, critic, { tree: "T2", planHash: "P2", answer: "C1" });
-    expect(st.sessions![SHARED_SESSION]).toBeUndefined();
+    rememberSession(st, "implementer", { sessionId: "fresh", backend: "claude", resumed: false }, impl, { tree: "T2", planHash: "P1", answer: "R1" });
+    expect(st.sessions!.builder).toEqual({ backend: "claude", id: "fresh", tree: "T2", notes: 0, repoNotes: 0, planHash: "P1", reviewed: null, role: "implementer", answers: { implementer: "R1" } });
+    rememberSession(st, "implementer", { sessionId: null, backend: "claude", resumed: false }, impl, { tree: "T2", planHash: "P1", answer: "R1" });
+    expect(st.sessions!.builder).toBeUndefined();
   });
 
-  it("leaves the shared session alone for a role whose sessions are off", async () => {
+  it("leaves the slot's session alone for a role whose sessions are off", async () => {
     const st = state();
-    const shared = { backend: "claude" as const, id: "s-1", tree: "T1", notes: 0, repoNotes: 0, planHash: "P1", reviewed: null, role: "plan_reviewer" as const, answers: {} };
-    st.sessions = { [SHARED_SESSION]: shared };
+    const kept = { backend: "claude" as const, id: "b-1", tree: "T1", notes: 0, repoNotes: 0, planHash: "P1", reviewed: null, role: "planner" as const, answers: {} };
+    st.sessions = { builder: kept };
     const alone = await turnOf(st, "implementer", { keeps: false });
     expect([alone.slot, alone.keep, alone.continuation]).toEqual([null, false, null]);
     rememberSession(st, "implementer", { sessionId: "own", backend: "claude", resumed: false }, alone, { tree: "T2", planHash: "P1", answer: "R1" });
-    expect(st.sessions).toEqual({ [SHARED_SESSION]: shared });
+    expect(st.sessions).toEqual({ builder: kept });
   });
 
-  it("continues, in a run from before sharing, only the role's own session with its own cursors, then keeps it as the shared one", async () => {
+  it("continues an older run's sessions: the critic's shared one by the implementer, a role's own by that role alone", async () => {
     const st = state();
-    addRepoNotes(st, { role: "planner", backend: "codex", round: 1, tree: "T3" }, [{ path: "package.json", note: "PLANNER-NOTE" }]);
-    const legacy =(id: string, tree: string, notes: number) => ({ backend: "claude" as const, id, tree, notes, repoNotes: 1, planHash: "P1", reviewed: null });
-    st.humanNotes = [{ at: "a", phase: "PLAN", note: "one" }, { at: "b", phase: "IMPLEMENT", note: "two" }];
-    st.sessions = { plan_reviewer: legacy("critic-old", "T1", 0), implementer: legacy("impl-old", "T2", 2) };
-    const impl = await turnOf(st, "implementer", { tree: "T3", planHash: "P1", answer: "R1" });
-    expect(impl.continuation).toMatchObject({ changed: [], knowsPlan: true, knowsAnswer: true, notes: [] });
-    expect(impl.continuation!.session.id).toBe("impl-old");
-    expect(impl.continuation!.from).toBeUndefined();
-    // The implementer's own old session had the planner's note already.
-    expect(impl.continuation!.repoNotes).toEqual([]);
-    rememberSession(st, "implementer", { sessionId: "impl-old", backend: "claude", resumed: true }, impl, { tree: "T3", planHash: "P1", answer: "R2" });
-    expect(st.sessions).toEqual({
-      plan_reviewer: legacy("critic-old", "T1", 0),
-      [SHARED_SESSION]: { ...legacy("impl-old", "T3", 2), role: "implementer", answers: { implementer: "R2" } },
-    });
-    // The critic's old session, from the start of the run, never goes on: its next turn continues the shared one.
-    const critic = await turnOf(st, "plan_reviewer", { tree: "T3" });
-    expect(critic.continuation!.session.id).toBe("impl-old");
-    // A legacy critic session is continued by the critic alone, with the planner's notes withheld from it.
+    addRepoNotes(st, { role: "planner", backend: "codex", round: 1, tree: "T1" }, [{ path: "package.json", note: "PLANNER-NOTE" }]);
+    const legacy = (id: string, notes: number) => ({ backend: "claude" as const, id, tree: "T1", notes, repoNotes: 1, planHash: "P1", reviewed: null });
+    st.humanNotes = [{ at: "a", phase: "PLAN", note: "one" }];
+    st.sessions = { [SHARED_SESSION]: { ...legacy("shared-old", 1), role: "plan_reviewer", answers: { plan_reviewer: "C1" }, withheld: [1] } };
+    const impl = await turnOf(st, "implementer", { tree: "T1", planHash: "P1" });
+    expect(impl.continuation!.session.id).toBe("shared-old");
+    expect(impl.continuation).toMatchObject({ from: "plan_reviewer", knowsPlan: true, notes: [] });
+    // The critic was withheld the planner's note; the implementer is given it.
+    expect(impl.continuation!.repoNotes.map((n) => n.note)).toEqual(["PLANNER-NOTE"]);
+    rememberSession(st, "implementer", { sessionId: "shared-old", backend: "claude", resumed: true }, impl, { tree: "T1", planHash: "P1", answer: "R1" });
+    expect(st.sessions).toEqual({ builder: { ...legacy("shared-old", 1), role: "implementer", answers: { plan_reviewer: "C1", implementer: "R1" } } });
+    // A role's own session from before is continued by that role alone, with the notes it could not see withheld.
     const old = state();
     addRepoNotes(old, { role: "planner", backend: "codex", round: 1, tree: "T1" }, [{ path: "package.json", note: "PLANNER-NOTE" }]);
-    old.sessions = { plan_reviewer: legacy("critic-old", "T1", 0) };
-    expect((await turnOf(old, "implementer", { tree: "T1" })).continuation).toBeNull();
-    const c = await turnOf(old, "plan_reviewer", { tree: "T1" });
-    rememberSession(old, "plan_reviewer", { sessionId: "critic-old", backend: "claude", resumed: true }, c, { tree: "T1", planHash: "P1", answer: "C1" });
-    expect(old.sessions![SHARED_SESSION]).toMatchObject({ id: "critic-old", role: "plan_reviewer", withheld: [1] });
-    expect((await turnOf(old, "implementer", { tree: "T1" })).continuation!.repoNotes.map((n) => n.note)).toEqual(["PLANNER-NOTE"]);
+    old.sessions = { code_reviewer: { ...legacy("review-old", 0), backend: "codex" } };
+    expect((await turnOf(old, "plan_reviewer", { backend: "codex", tree: "T1" })).continuation).toBeNull();
+    const review = await turnOf(old, "code_reviewer", { backend: "codex", tree: "T1" });
+    expect(review.continuation!.session.id).toBe("review-old");
+    rememberSession(old, "code_reviewer", { sessionId: "review-old", backend: "codex", resumed: true }, review, { tree: "T1", planHash: "P1", answer: "V1" });
+    expect(old.sessions).toEqual({ verifier: expect.objectContaining({ id: "review-old", role: "code_reviewer", withheld: [1] }) });
   });
 });

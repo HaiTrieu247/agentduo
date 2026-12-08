@@ -39,8 +39,8 @@ function render(verbose: boolean, color = false): string {
 describe("plain renderer", () => {
   it("prints one line per event with time, agent and phase columns", () => {
     const text = render(false);
-    expect(text.split("\n")).toContain("12:00:00  codex        PLAN r1          ▶ planner");
-    expect(text.split("\n")).toContain("12:00:00  claude       PLAN_REVIEW r1   ▶ plan critic (budget 1k/10k tok · 1/40 calls)");
+    expect(text.split("\n")).toContain("12:00:00  codex        PLAN r1          ▶ builder · plan");
+    expect(text.split("\n")).toContain("12:00:00  claude       PLAN_REVIEW r1   ▶ verifier · plan check (budget 1k/10k tok · 1/40 calls)");
     expect(text.split("\n")).toContain(`${" ".repeat(40)}- [high] C1 problem`);
     for (const s of ["agentduo 0.1.0 · run run-1", "✓ exec  cat README.md", "↻ retry 2/2: output is not valid JSON", "Codex → Claude  Plan v1",
       "- [high] C1 problem", "● plan created: v1 (32s · Codex 1k tok)", "✗ gate tests (exit 1)", "warning: something odd",
@@ -234,7 +234,7 @@ describe("plain questions", () => {
     bus.emit({ type: "clarification.answered", id: "clq-1", callId: "c", answers: [{ questionId: "q1", optionIds: ["q1o1"], otherText: null }, { questionId: "q2", optionIds: [], otherText: "docs" }] });
     bus.emit({ type: "clarification.requested", request: { ...request(), id: "clq-2" } });
     bus.emit({ type: "clarification.closed", id: "clq-2", callId: "c", status: "deferred" });
-    expect(text).toContain("planner");
+    expect(text).toContain("builder · plan");
     expect(text).toContain("? asks you 2 questions");
     expect(text).toContain("→ answered: Database: SQLite; Targets: docs");
     expect(text).toContain("→ to be answered later");

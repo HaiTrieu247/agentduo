@@ -45,10 +45,18 @@ function start(scenario: Scenario, overrides?: ConfigOverrides, opts: { task?: s
 }
 const happy = (): Scenario => ({
   planner: [{ output: plan() }],
+  plan_proposer: [{ output: plan("The verifier's plan") }],
   plan_reviewer: [{ output: critique(true) }],
-  plan_finalizer: [{ output: approval(true) }],
   implementer: [{ write: { "app.txt": "fixed\n" }, output: impl() }],
   code_reviewer: [{ output: review(true) }],
+});
+/** The pipeline's limits, the same in every mode: the plan versions the verifier may see, and the fix rounds after a review. */
+const rounds = (plan_versions: number, fix_rounds: number) =>
+  ({ modes: { fast: { plan_versions, fix_rounds }, balanced: { plan_versions, fix_rounds }, deep: { plan_versions, fix_rounds } } });
+/** A review that keeps blocking on F1 while each round changes its file: progress, so the fix rounds run out, not a stall. */
+const stuck = (): Scenario => ({
+  ...happy(), code_reviewer: [{ output: review(false, [finding("F1")]) }],
+  implementer: [1, 2, 3, 4, 5, 6].map((n) => ({ write: { "app.txt": `fixed\nround ${n}\n` }, output: impl("completed", n > 1 ? ["F1"] : []) })),
 });
 const messages = (): Message[] => h.events.flatMap((e) => (e.type === "message" ? [e.message] : []));
 const readRun = (name: string) => readFileSync(join(runDirOf(h), name), "utf8");
@@ -65,12 +73,11 @@ describe("Workflow", () => {
 
   it("debates the plan, fixes gate failures and review findings, then reaches DONE", async () => {
     const code = await start({
-      planner: [{ output: plan("v1") }, { output: plan("v2", { feedback_resolution: [{ issue_id: "C1", decision: "accepted", rationale: "ok" }] }) }],
-      plan_reviewer: [
-        { activities: [{ tool: "Read", input: { file_path: join(h.repo, "check.mjs") } }], output: critique(false, [issue("C1")]) },
-        { output: critique(true) },
+      planner: [
+        { activities: [{ tool: "Read", input: { file_path: join(h.repo, "check.mjs") } }], output: plan("v1") },
+        { output: plan("v2", { feedback_resolution: [{ issue_id: "C1", decision: "accepted", rationale: "ok" }] }) },
       ],
-      plan_finalizer: [{ output: approval(true) }],
+      plan_reviewer: [{ output: critique(false, [issue("C1")]) }, { output: critique(true) }],
       implementer: [
         { write: { "app.txt": "buggy\n" }, output: impl() },
         { write: { "app.txt": "fixed\n" }, output: impl() },
@@ -84,7 +91,7 @@ describe("Workflow", () => {
     expect([st.planningRound, st.planVersion, st.finalPlanVersion, st.implRound]).toEqual([2, 2, 2, 3]);
     expect(st.openFindings).toEqual([]);
     expect(st.history.map((x) => `${x.phase}:${x.status}`)).toEqual([
-      "PLAN:baseline failing", "PLAN:plan created", "PLAN_REVIEW:changes requested", "PLAN:plan revised", "PLAN_REVIEW:approved", "PLAN_FINALIZE:plan finalized",
+      "PLAN:baseline failing", "PLAN:plan created", "PLAN:mode chosen", "PLAN_REVIEW:changes requested", "PLAN:plan revised", "PLAN_REVIEW:approved",
       "IMPLEMENT:completed", "VERIFY:failed",
       "IMPLEMENT:completed", "VERIFY:passed", "CODE_REVIEW:changes requested",
       "IMPLEMENT:completed", "VERIFY:passed", "CODE_REVIEW:approved",
@@ -102,12 +109,12 @@ describe("Workflow", () => {
     expect(envelope.output.reviewed_commit).toBe(st.lastSnapshot!.commit);
     expect(readRun("report.md")).toContain("**Status:** DONE");
     expect(messages().map((m) => `${m.from}>${m.to}:${m.kind}`)).toEqual([
-      "gates>codex:gates", "codex>claude:plan", "claude>codex:critique", "codex>claude:plan", "claude>codex:critique", "codex>claude:approval",
+      "gates>claude:gates", "claude>codex:plan", "codex>claude:critique", "claude>codex:plan", "codex>claude:critique",
       "claude>codex:implementation", "gates>claude:gates",
       "claude>codex:implementation", "gates>codex:gates", "codex>claude:review",
       "claude>codex:implementation", "gates>codex:gates", "codex>claude:review",
     ]);
-    expect(h.events.some((e) => e.type === "agent.activity" && e.role === "plan_reviewer" && e.activity.label === "Read  check.mjs")).toBe(true);
+    expect(h.events.some((e) => e.type === "agent.activity" && e.role === "planner" && e.activity.label === "Read  check.mjs")).toBe(true);
     const implCalls = fake.calls("implementer");
     expect(implCalls[1]!.prompt).toContain("Failing quality gates");
     expect(implCalls[1]!.prompt).toContain("check failed");
@@ -120,12 +127,14 @@ describe("Workflow", () => {
     fake.setScenario(happy());
     const { wf } = newWorkflow(h, "Make @README.md say what @check.mjs checks (@nothing.md is not there)");
     expect(await wf.run()).toBe(0);
-    for (const role of ["planner", "plan_reviewer", "code_reviewer"] as const) {
+    for (const role of ["planner", "plan_reviewer"] as const) {
       const prompt = fake.calls(role)[0]!.prompt;
       expect(prompt, role).toContain("### Workspace paths the user tagged in the task");
       expect(prompt, role).toContain("- `README.md` (file)\n- `check.mjs` (file)\n");
       expect(prompt, role).not.toContain("`nothing.md`");
     }
+    // The implementer and the reviewer go on in the sessions that were given them: not again.
+    for (const role of ["implementer", "code_reviewer"] as const) expect(fake.calls(role)[0]!.prompt, role).not.toContain("### Workspace paths the user tagged");
   });
 
   it("gives every call the task's files, retries too, and a note's files from the step after it", async () => {
@@ -145,15 +154,15 @@ describe("Workflow", () => {
     });
     expect(await wf.run()).toBe(0);
     const calls = fake.calls().map((c) => [c.role, c.call, c.images?.length ?? 0]);
-    // Plan sign-off continues the planner's session, which has the task's image: it gets only the note's. The implementer
-    // goes on in the critic's session, which has both images already.
-    expect(calls).toEqual([["planner", 0, 1], ["planner", 1, 1], ["plan_reviewer", 0, 2], ["plan_finalizer", 0, 1], ["implementer", 0, 0], ["code_reviewer", 0, 2]]);
+    // The planner's rejected answer is corrected in its session, which has the task's image. The implementer goes on in the
+    // builder's session, which has the task's image: it gets only the note's. The reviewer goes on in the verifier's, which has both.
+    expect(calls).toEqual([["planner", 0, 1], ["planner", 1, 0], ["plan_reviewer", 0, 2], ["implementer", 0, 1], ["code_reviewer", 0, 0]]);
     const implementer = fake.calls("implementer")[0]!;
-    expect(implementer.resumed).toBe(fake.calls("plan_reviewer")[0]!.session);
-    for (const given of ["### Files the user attached to the task", "and this detail"]) expect(implementer.prompt, given).not.toContain(given);
-    expect(fake.calls("plan_finalizer")[0]!.prompt).toContain("## New notes from the human operator");
-    expect(fake.calls("plan_finalizer")[0]!.prompt).toContain("notes.txt");
-    expect(fake.calls("plan_finalizer")[0]!.prompt).not.toContain("mockup.png");
+    expect(implementer.resumed).toBe(fake.calls("planner")[0]!.session);
+    expect(implementer.prompt).not.toContain("### Files the user attached to the task");
+    expect(implementer.prompt).toContain("## New notes from the human operator");
+    expect(implementer.prompt).toContain("notes.txt");
+    expect(implementer.prompt).not.toContain("mockup.png");
     expect(fake.calls("plan_reviewer")[0]!.prompt).toContain("and this detail\n  Files:");
     expect(fake.calls("plan_reviewer")[0]!.prompt).toContain("notes.txt");
     expect(fake.calls("planner")[1]!.prompt).not.toContain("and this detail");
@@ -177,7 +186,7 @@ describe("Workflow", () => {
 
   it("tells every role what the user and both agents said before the task, also after a resume", async () => {
     fake.setScenario({ ...happy(), plan_reviewer: [{ output: critique(false, [issue("C1")]) }] });
-    h.cfg = testConfig(fake, { limits: { max_planning_rounds: 1 } });
+    h.cfg = testConfig(fake, { pipeline: rounds(1, 2) });
     const context = { exchanges: [{ backend: "claude" as const, question: "Should the fix keep the old format?", answer: "Yes, keep the old format readable." }], omitted: 0 };
     const { wf } = newWorkflow(h, "Make app.txt fixed", undefined, (st) => {
       st.conversationContext = context;
@@ -185,25 +194,24 @@ describe("Workflow", () => {
     expect(await wf.run()).toBe(2);
     expect(await resume(h, { decision: "resume", note: "go ahead" })).toBe(0);
     expect(stateOf(h).conversationContext).toEqual(context);
-    for (const role of ["planner", "plan_reviewer", "code_reviewer"]) {
-      for (const call of fake.calls(role)) {
-        expect(call.prompt, role).toContain("Yes, keep the old format readable.");
-        expect(call.prompt.split("Should the fix keep the old format?").length - 1, role).toBe(1);
-      }
-      expect(fake.calls(role).length, role).toBeGreaterThan(0);
+    for (const role of ["planner", "plan_reviewer"]) {
+      const prompt = fake.calls(role)[0]!.prompt;
+      expect(prompt, role).toContain("Yes, keep the old format readable.");
+      expect(prompt.split("Should the fix keep the old format?").length - 1, role).toBe(1);
     }
-    // The implementer goes on in the critic's session, which was told it, also across the resume: not again. It is told
-    // the plan became final by the decision, and the decision's note.
+    // The implementer goes on in the builder's session, the reviewer in the verifier's: each was told it, also across the
+    // resume, so not again. The implementer is told the plan became final by the decision, and the decision's note.
     const implementer = fake.calls("implementer")[0]!;
-    expect(implementer.resumed).toBe(fake.calls("plan_reviewer")[0]!.session);
-    expect(implementer.prompt).not.toContain("Should the fix keep the old format?");
-    expect(implementer.prompt).toContain("- The human operator accepted the plan as it was, without a further review.");
+    expect(implementer.resumed).toBe(fake.calls("planner")[0]!.session);
+    expect(fake.calls("code_reviewer")[0]!.resumed).toBe(fake.calls("plan_reviewer")[0]!.session);
+    for (const call of [implementer, fake.calls("code_reviewer")[0]!]) expect(call.prompt).not.toContain("Should the fix keep the old format?");
+    expect(implementer.prompt).toContain("- The user accepted the plan as it was.");
     expect(implementer.prompt).toContain("go ahead");
   });
 
   it("revise re-plans with the operator's note", async () => {
     await start({ ...happy(), plan_reviewer: [{ output: critique(false, [issue("C1")]) }, { output: critique(false, [issue("C1")]) }, { output: critique(true) }] },
-      { limits: { max_planning_rounds: 2 } });
+      { pipeline: rounds(2, 2) });
     expect(await resume(h, { decision: "revise", note: "drop the cache layer" })).toBe(0);
     const st = stateOf(h);
     expect([st.phase, st.planningRound]).toEqual(["DONE", 3]);
@@ -214,15 +222,28 @@ describe("Workflow", () => {
     await start({
       ...happy(),
       plan_reviewer: [{ raw: "I think the plan is fine!" }, { output: critique(true) }],
-      plan_finalizer: [{ output: { ...approval(true), status: "changes_requested" } }, { output: approval(true) }],
       code_reviewer: [{ output: review(true, [], [], "0".repeat(40)) }, { output: review(true) }],
     });
     expect(stateOf(h).phase).toBe("DONE");
-    for (const name of ["critique.r1.json", "approval.r1.json", "review.r1.json"]) expect(JSON.parse(readRun(name)).attempts, name).toBe(2);
+    for (const name of ["critique.r1.json", "review.r1.json"]) expect(JSON.parse(readRun(name)).attempts, name).toBe(2);
     const retry = fake.calls("code_reviewer")[1]!.prompt;
     expect(retry).toContain("## Your previous answer was rejected");
     expect(retry).toContain("reviewed_commit");
-    expect(h.events.filter((e) => e.type === "agent.retry")).toHaveLength(3);
+    expect(h.events.filter((e) => e.type === "agent.retry")).toHaveLength(2);
+  });
+
+  it("stops at a CLI's usage limit without retrying, and runs the step again when you resume", async () => {
+    const limit = "You've hit your 5-hour limit · resets 4am (Asia/Saigon)";
+    const scenario = { ...happy(), code_reviewer: [{ apiError: limit }, { output: review(true) }] };
+    expect(await start(scenario, { limits: { max_retries: 3 } })).toBe(2);
+    let st = stateOf(h);
+    expect(st.humanReview).toMatchObject({ reason: "usage_limit", fromPhase: "CODE_REVIEW", resumePhase: "CODE_REVIEW" });
+    expect(st.humanReview!.message).toContain("Codex refused the verifier, code review call: its account reached a usage limit");
+    expect(st.humanReview!.message).toContain("Nothing was retried.");
+    expect(fake.calls("code_reviewer")).toHaveLength(1);
+    expect(await resume(h, { decision: "resume" })).toBe(0);
+    st = stateOf(h);
+    expect([st.phase, fake.calls("code_reviewer").length, fake.calls("implementer").length]).toEqual(["DONE", 2, 1]);
   });
 
   it("escalates an agent that keeps failing", async () => {
@@ -257,22 +278,22 @@ describe("Workflow", () => {
     expect(fake.calls("code_reviewer")).toHaveLength(0);
   });
 
-  it("escalates after max review rounds; abort ends the run", async () => {
+  it("stops not done once the mode's fix rounds are spent; abort ends the run", async () => {
     // Each round changes the finding's file: progress, though the reviewer is not satisfied.
     const scenario = {
       ...happy(), code_reviewer: [{ output: review(false, [finding("F1")]) }],
       implementer: [{ write: { "app.txt": "fixed\n" }, output: impl() }, { write: { "app.txt": "fixed\nagain\n" }, output: impl("completed", ["F1"]) }],
     };
-    expect(await start(scenario, { limits: { max_review_rounds: 2 } })).toBe(2);
+    expect(await start(scenario, { pipeline: rounds(2, 1) })).toBe(2);
     const st = stateOf(h);
-    expect([st.humanReview?.reason, st.implRound]).toEqual(["max_review_rounds", 2]);
+    expect([st.humanReview?.reason, st.implRound, st.fixRounds]).toEqual(["fix_rounds", 2, 1]);
     expect(readRun("report.md")).toContain("`F1`");
     expect(await resume(h, { decision: "abort" })).toBe(3);
     expect(stateOf(h).phase).toBe("ABORTED");
   });
 
   it("can pause for the human before implementing", async () => {
-    expect(await start(happy(), { safety: { pause_before_implement: true } })).toBe(2);
+    expect(await start(happy(), { pipeline: { plan_approval: "always" } })).toBe(2);
     expect(stateOf(h).humanReview?.reason).toBe("plan_ready");
     expect(fake.calls("implementer")).toHaveLength(0);
     expect(await resume(h, { decision: "resume" })).toBe(0);
@@ -285,7 +306,7 @@ describe("Workflow", () => {
 
   it("asks the Decider in-process and continues without exiting", async () => {
     const decider = new ScriptedDecider([{ decision: "resume", note: "go" }]);
-    const code = await start({ ...happy(), plan_reviewer: [{ output: critique(false, [issue("C1")]) }] }, { limits: { max_planning_rounds: 1 } }, { decider });
+    const code = await start({ ...happy(), plan_reviewer: [{ output: critique(false, [issue("C1")]) }] }, { pipeline: rounds(1, 2) }, { decider });
     expect(code).toBe(0);
     expect(decider.seen).toEqual(["max_planning_rounds"]);
     expect(messages().some((m) => m.from === "human" && m.headline.includes("go"))).toBe(true);
@@ -329,7 +350,7 @@ describe("Workflow", () => {
 
   it("passes only protocol flags plus the configured args", async () => {
     await start(happy(), { codex: { args: ["--ephemeral", "-c", "x=1"] }, claude: { role_args: { implementer: ["--permission-mode", "acceptEdits"] } } });
-    for (const role of ["planner", "plan_finalizer", "code_reviewer"]) {
+    for (const role of ["plan_reviewer", "code_reviewer"]) {
       const args = fake.calls(role)[0]!.args;
       expect(args).not.toContain("--sandbox");
       expect(args).toContain("x=1");
@@ -337,15 +358,15 @@ describe("Workflow", () => {
       expect(args).not.toContain("--skip-git-repo-check");
     }
     expect(stateOf(h).git).toEqual({ mode: "native" });
-    expect(fake.calls("plan_reviewer")[0]!.args).not.toContain("--tools");
-    expect(fake.calls("plan_reviewer")[0]!.args).not.toContain("--permission-mode");
+    expect(fake.calls("planner")[0]!.args).not.toContain("--tools");
+    expect(fake.calls("planner")[0]!.args).not.toContain("--permission-mode");
     expect(fake.calls("implementer")[0]!.args.slice(-2)).toEqual(["--permission-mode", "acceptEdits"]);
   });
 
   it("reports files changed by a read-only agent and keeps going", async () => {
     expect(await start({ ...happy(), planner: [{ write: { "sneaky.txt": "x" }, output: plan() }] })).toBe(0);
     const warnings = h.events.flatMap((e) => (e.type === "warning" ? [e.text] : []));
-    expect(warnings.some((w) => w.includes("Codex (planner) changed files") && w.includes("sneaky.txt"))).toBe(true);
+    expect(warnings.some((w) => w.includes("Claude (builder, planning) changed files") && w.includes("sneaky.txt"))).toBe(true);
     expect(readRun("report.md")).toContain("sneaky.txt");
   });
 
@@ -421,10 +442,10 @@ describe("Workflow", () => {
     const ask = (command: string, write: Record<string, string> = {}) => ({ tool: "Bash", input: { command }, rules: [{ toolName: "Bash", ruleContent: `${command}:*` }], write });
     expect(await start({
       ...happy(),
-      plan_reviewer: [{ permissions: [ask("npm test")], output: critique(true) }],
+      planner: [{ permissions: [ask("npm test")], output: plan() }],
       implementer: [{ permissions: [ask("node fix.mjs", { "app.txt": "fixed\n" })], output: impl() }],
     })).toBe(0);
-    expect(answers).toEqual(["plan_reviewer: Bash  npm test", "implementer: Bash  node fix.mjs"]);
+    expect(answers).toEqual(["planner: Bash  npm test", "implementer: Bash  node fix.mjs"]);
     expect(readFileSync(join(h.repo, ".claude", "settings.local.json"), "utf8")).toContain("Bash(node fix.mjs:*)");
     expect(JSON.parse(readRun("implementation.r1.json")).changes).toEqual([{ status: "A", path: "app.txt" }]);
     expect(h.events.some((e) => e.type === "warning")).toBe(false);
@@ -468,10 +489,10 @@ describe("Workflow", () => {
     });
     expect(await wf.run()).toBe(0);
     expect(fake.calls("planner")[0]!.prompt).not.toContain("keep app.txt short");
-    for (const role of ["plan_reviewer", "code_reviewer"]) expect(fake.calls(role)[0]!.prompt, role).toContain("keep app.txt short");
-    // The implementer goes on in the critic's session, which has the note: it is not given it twice.
-    expect(fake.calls("implementer")[0]!.resumed).toBe(fake.calls("plan_reviewer")[0]!.session);
-    expect(fake.calls("implementer")[0]!.prompt).not.toContain("keep app.txt short");
+    for (const role of ["plan_reviewer", "implementer"]) expect(fake.calls(role)[0]!.prompt, role).toContain("keep app.txt short");
+    // The reviewer goes on in the verifier's session, which has the note from the plan check: it is not given it twice.
+    expect(fake.calls("code_reviewer")[0]!.resumed).toBe(fake.calls("plan_reviewer")[0]!.session);
+    expect(fake.calls("code_reviewer")[0]!.prompt).not.toContain("keep app.txt short");
     expect(stateOf(h).humanNotes).toMatchObject([{ phase: "PLAN", note: "keep app.txt short" }]);
   });
 
@@ -530,7 +551,7 @@ describe("Workflow in a folder with no git repository", () => {
   it("snapshots, diffs and reviews in agentduo's own repository, and never creates a .git", async () => {
     expect(await run({
       ...happy(),
-      planner: [{ raw: "not json" }, { output: plan() }],
+      plan_reviewer: [{ raw: "not json" }, { output: critique(true) }],
       implementer: [{ write: { "app.txt": "fixed\n", "README.md": "changed\n" }, delete: ["old.txt"], output: impl() }],
     })).toBe(0);
     const st = stateOf(p);
@@ -552,7 +573,7 @@ describe("Workflow in a folder with no git repository", () => {
     expect(JSON.parse(readRunOf(p, "review.json")).output.reviewed_commit).toBe(st.lastSnapshot!.commit);
     expect(readRunOf(p, "diff.r1.patch")).toContain("+fixed");
     // Every Codex call, retries included, starts outside a repository; Claude's need no such flag.
-    expect(codexCalls().map((c) => c.role)).toEqual(["planner", "planner", "plan_finalizer", "code_reviewer"]);
+    expect(codexCalls().map((c) => c.role)).toEqual(["plan_reviewer", "plan_reviewer", "code_reviewer"]);
     for (const call of codexCalls()) expect(call.args).toContain("--skip-git-repo-check");
     for (const call of fake.calls().filter((c) => c.backend === "claude")) expect(call.args).not.toContain("--skip-git-repo-check");
     expect(p.events.some((e) => e.type === "warning" && e.text.includes(`agentduo's own Git repository, ${meta.gitDir}`))).toBe(true);
@@ -594,10 +615,10 @@ describe("Workflow in a folder with no git repository", () => {
 
   it("resumes in a new workflow with the same repository, base and refs, also after `git init`", async () => {
     const scenario = {
-      ...happy(), code_reviewer: [{ output: review(false, [finding("F1")]) }, { output: review(false, [finding("F1")]) }, { output: review(true, [], ["F1"]) }],
-      implementer: [1, 2, 3].map((n) => ({ write: { "app.txt": `fixed\nround ${n}\n` }, output: impl() })),
+      ...happy(), code_reviewer: [1, 2, 3].map(() => ({ output: review(false, [finding("F1")]) })).concat({ output: review(true, [], ["F1"]) }),
+      implementer: [1, 2, 3, 4].map((n) => ({ write: { "app.txt": `fixed\nround ${n}\n` }, output: impl() })),
     };
-    expect(await run(scenario, { limits: { max_review_rounds: 1 } })).toBe(2);
+    expect(await run(scenario, { pipeline: rounds(2, 1) })).toBe(2);
     const first = stateOf(p);
     expect(await resume(p, { decision: "resume" })).toBe(2);
     expect(existsSync(join(plain, ".git"))).toBe(false);
@@ -606,15 +627,15 @@ describe("Workflow in a folder with no git repository", () => {
     const calls = codexCalls().length;
     expect(await resume(p, { decision: "resume" })).toBe(0);
     const st = stateOf(p);
-    expect([st.phase, st.implRound, st.git, st.base]).toEqual(["DONE", 3, first.git, first.base]);
+    expect([st.phase, st.implRound, st.git, st.base]).toEqual(["DONE", 4, first.git, first.base]);
     const refs = bare(internalOf(st).gitDir, "for-each-ref", "--format=%(refname)", "refs/agentduo");
-    for (const ref of ["base", "impl-r1-pre", "impl-r1", "impl-r2", "impl-r3"]) expect(refs).toContain(`refs/agentduo/${st.taskId}/${ref}`);
+    for (const ref of ["base", "impl-r1-pre", "impl-r1", "impl-r2", "impl-r3", "impl-r4"]) expect(refs).toContain(`refs/agentduo/${st.taskId}/${ref}`);
     expect(git(plain, "for-each-ref", "refs/agentduo")).toBe("");
     for (const call of codexCalls().slice(calls)) expect(call.args).toContain("--skip-git-repo-check");
   });
 
   it("leaves a run as it was when its snapshots cannot be opened, and still aborts it", async () => {
-    expect(await run({ ...happy(), code_reviewer: [{ output: review(false, [finding("F1")]) }] }, { limits: { max_review_rounds: 1 } })).toBe(2);
+    expect(await run(stuck(), { pipeline: rounds(2, 1) })).toBe(2);
     const before = stateOf(p);
     rmSync(internalOf(before).gitDir, { recursive: true, force: true });
     const calls = fake.calls().length;
@@ -633,7 +654,7 @@ describe("Workflow in a folder with no git repository", () => {
   });
 
   it("keeps the decision waiting when a snapshot's tree or a file in it is missing, before any phase changes", async () => {
-    expect(await run({ ...happy(), code_reviewer: [{ output: review(false, [finding("F1")]) }] }, { limits: { max_review_rounds: 1 } })).toBe(2);
+    expect(await run(stuck(), { pipeline: rounds(2, 1) })).toBe(2);
     const before = stateOf(p);
     const { gitDir } = internalOf(before);
     const last = before.lastSnapshot!;
@@ -705,19 +726,16 @@ describe("Workflow after a chat discussion", () => {
     ]);
     for (const role of ["planner", "plan_reviewer", "implementer", "code_reviewer"]) {
       const prompt = fake.calls(role)[0]!.prompt;
-      if (role !== "implementer") expect(prompt, role).toContain("**Codex, after discussing it with Claude Code:**\nSYNTHESIS: keep the old format readable for old readers.");
+      if (role === "planner" || role === "plan_reviewer") expect(prompt, role).toContain("**Codex, after discussing it with Claude Code:**\nSYNTHESIS: keep the old format readable for old readers.");
       for (const draft of ["DRAFT: keep it.", "DRAFT 2:", "REVIEW: say why."]) expect(prompt, role).not.toContain(draft);
     }
-    // The implementer goes on in the run's critic session, which was told it; never in the chat's Claude session.
-    const [critic, implementer] = [fake.calls("plan_reviewer")[0]!, fake.calls("implementer")[0]!];
-    expect([critic.resumed, implementer.resumed]).toEqual([undefined, critic.session]);
-    expect(implementer.prompt).not.toContain("SYNTHESIS:");
+    // The implementer goes on in the run's builder session, the reviewer in its verifier session: each was told it, and
+    // neither is a session of the chat's.
+    const [planner, critic, implementer, reviewer] = (["planner", "plan_reviewer", "implementer", "code_reviewer"] as const).map((r) => fake.calls(r)[0]!);
+    expect([planner.resumed, critic.resumed, implementer.resumed, reviewer.resumed]).toEqual([undefined, undefined, planner.session, critic.session]);
+    for (const call of [implementer, reviewer]) expect(call.prompt).not.toContain("SYNTHESIS:");
     const chatSessions = fake.calls().filter((c) => c.role.startsWith("discuss_")).map((c) => c.session);
-    expect(chatSessions).not.toContain(critic.session);
-    // Plan sign-off continues the planner's session, which was told the conversation already.
-    const signOff = fake.calls("plan_finalizer")[0]!;
-    expect(signOff.resumed).toBe(fake.calls("planner")[0]!.session);
-    expect(signOff.prompt).not.toContain("SYNTHESIS:");
+    for (const call of [planner, critic]) expect(chatSessions).not.toContain(call.session);
   });
 });
 
@@ -749,37 +767,36 @@ describe("Workflow with settings changed while it runs", () => {
     bus.on((e) => {
       if (e.type !== "phase.started" || e.phase !== "PLAN") return;
       setTimeout(() => {
-        chat.follow(settings.value("agents.plan_reviewer", "codex"));
-        chat.follow(settings.value("agents.implementer", "codex"));
+        chat.follow(settings.value("agents.builder", "codex"));
+        chat.follow(settings.value("agents.verifier", "claude"));
         chat.follow(settings.value("limits.max_retries", 0));
         chat.follow(settings.value("limits.agent_timeout_sec", 7));
         chat.follow(settings.value("limits.max_consecutive_gate_failures", 1));
         chat.follow(settings.value("claude.bin", alt));
-        chat.follow(settings.value("claude.role_args.plan_reviewer", ["--max-turns", "9"]));
+        chat.follow(settings.value("claude.role_args.implementer", ["--max-turns", "9"]));
       }, 200);
     });
     try {
       await chat.submit("/pipeline Make app.txt fixed");
       await chat.idle();
       expect(stateOf(h).phase).toBe("DONE");
-      // The roles stayed as the run started: Claude critiqued and implemented, through the binary set meanwhile.
-      for (const role of ["plan_reviewer", "implementer"]) {
-        const calls = fake.calls(role);
-        expect(calls.map((c) => c.backend), role).toEqual(["claude"]);
-        expect(calls[0]!.args, role).toContain("--via-alt");
-      }
-      expect(fake.calls("plan_reviewer")[0]!.args).toEqual(expect.arrayContaining(["--max-turns", "9"]));
+      // The sides stayed as the run started: Claude built, through the binary set meanwhile, and Codex verified.
+      const implementer = fake.calls("implementer");
+      expect(implementer.map((c) => c.backend)).toEqual(["claude"]);
+      expect(implementer[0]!.args).toContain("--via-alt");
+      expect(implementer[0]!.args).toEqual(expect.arrayContaining(["--max-turns", "9"]));
+      for (const role of ["plan_reviewer", "code_reviewer"]) expect(fake.calls(role).map((c) => c.backend), role).toEqual(["codex"]);
       const saved = savedConfig();
-      expect(saved.agents).toMatchObject({ plan_reviewer: "claude", implementer: "claude" });
+      expect(saved.agents).toEqual({ builder: "claude", verifier: "codex" });
       expect(saved.limits).toMatchObject({ max_retries: h.cfg.limits.max_retries, agent_timeout_sec: h.cfg.limits.agent_timeout_sec, max_consecutive_gate_failures: 3 });
       expect(saved.claude.bin).toBe(alt);
-      expect(saved.claude.role_args.plan_reviewer).toEqual(["--max-turns", "9"]);
+      expect(saved.claude.role_args.implementer).toEqual(["--max-turns", "9"]);
       expect(u.lines.some((l) => l.includes("from the next agent call"))).toBe(false); // followed quietly
-      // A new run takes every change: Codex critiques and implements, with the new limits.
+      // A new run takes every change: Codex builds and Claude verifies, with the new limits.
       fake.setScenario({ ...happy(), plan_reviewer: [{ output: critique(true) }], implementer: [{ write: { "app.txt": "fixed\n" }, output: impl() }] });
       await chat.submit("/pipeline Make app.txt fixed again");
       await chat.idle();
-      expect(fake.calls("plan_reviewer").map((c) => c.backend)).toEqual(["claude", "codex"]);
+      expect(fake.calls("plan_reviewer").map((c) => c.backend)).toEqual(["codex", "claude"]);
       expect(fake.calls("implementer").map((c) => c.backend)).toEqual(["claude", "codex"]);
       expect(savedConfig().limits).toMatchObject({ max_retries: 0, agent_timeout_sec: 7, max_consecutive_gate_failures: 1 });
     } finally {
@@ -802,8 +819,8 @@ describe("Workflow with settings changed while it runs", () => {
       await chat.submit("/pipeline Make app.txt fixed");
       await chat.idle();
       expect(stateOf(h).inProgress?.phase ?? stateOf(h).phase).toBe("PLAN_REVIEW");
-      chat.follow(settings.value("agents.implementer", "codex"));
-      chat.follow(settings.value("limits.max_review_rounds", 9));
+      chat.follow(settings.value("agents.builder", "codex"));
+      chat.follow(settings.value("pipeline.modes.balanced.fix_rounds", 9));
       chat.follow(settings.claudeModel("opus"));
       fake.setScenario(happy());
       await chat.submit("/resume");
@@ -812,10 +829,10 @@ describe("Workflow with settings changed while it runs", () => {
       expect(fake.calls("implementer").map((c) => c.backend)).toEqual(["claude"]);
       expect(fake.calls("implementer")[0]!.args).toEqual(expect.arrayContaining(["--model", "opus"]));
       const saved = savedConfig();
-      expect(saved.agents.implementer).toBe("claude");
-      expect(saved.limits.max_review_rounds).toBe(h.cfg.limits.max_review_rounds);
+      expect(saved.agents.builder).toBe("claude");
+      expect(saved.pipeline.modes.balanced.fix_rounds).toBe(h.cfg.pipeline.modes.balanced.fix_rounds);
       expect(saved.claude.model).toBe("opus");
-      expect(stateOf(h).limits.reviewRounds).toBe(h.cfg.limits.max_review_rounds);
+      expect(stateOf(h).limits.reviewRounds).toBe(h.cfg.pipeline.modes.balanced.fix_rounds);
     } finally {
       await chat.stop();
     }
@@ -857,56 +874,52 @@ describe("Workflow: context shared between the agents", () => {
   const twoRounds = (): Scenario => ({
     planner: [{ output: plan("v1") }, { output: plan("v2", { feedback_resolution: [{ issue_id: "C1", decision: "accepted", rationale: "ok" }] }) }],
     plan_reviewer: [{ output: critique(false, [issue("C1")]) }, { output: critique(true) }],
-    plan_finalizer: [{ output: approval(true) }],
     implementer: [{ write: { "app.txt": "fixed\n" }, output: impl() }, { write: { "app.txt": "fixed\nedge case handled\n" }, output: impl("completed", ["F1"]) }],
     code_reviewer: [{ write: { "scratch.txt": "reviewer's\n" }, output: review(false, [finding("F1")]) }, { output: review(true, [], ["F1"]) }],
   });
+  /** The review blocks on F1 three times, each round changing its file, then approves: with one fix round the run stops after the second and the third review. */
+  const stopsAfterReviews = (): Scenario => ({
+    ...stuck(), code_reviewer: [1, 2, 3].map(() => ({ output: review(false, [finding("F1")]) })).concat({ output: review(true, [], ["F1"]) }),
+  });
   const calls = (role: string) => fake.calls(role).filter((c) => !c.lost);
 
-  it("continues each role's session with only what is new; the plan critic's goes on as the implementer's, and no other passes between roles", async () => {
+  it("continues each agent's session with only what is new: the builder plans and implements in one, the verifier checks and reviews in the other", async () => {
     expect(await start(twoRounds())).toBe(0);
     const [planner1, planner2] = calls("planner");
     const [critic1, critic2] = calls("plan_reviewer");
     const [impl1, impl2] = calls("implementer");
     const [review1, review2] = calls("code_reviewer");
-    const signOff = calls("plan_finalizer")[0]!;
-    for (const first of [planner1, critic1, review1]) expect(first!.resumed).toBeUndefined();
-    expect(planner2!.resumed).toBe(planner1!.session);
-    expect(signOff.resumed).toBe(planner1!.session);
-    expect(critic2!.resumed).toBe(critic1!.session);
-    // Claude critiques the plan, implements it and fixes it in one session.
-    expect([impl1!.resumed, impl2!.resumed, impl1!.session, impl2!.session]).toEqual(Array(4).fill(critic1!.session));
-    expect(review2!.resumed).toBe(review1!.session);
-    // Three sessions: the planner's (with its sign-off), the critic's and implementer's, and the reviewer's.
-    expect(new Set(fake.calls().map((c) => c.session)).size).toBe(3);
+    for (const first of [planner1, critic1]) expect(first!.resumed).toBeUndefined();
+    expect([planner2!.resumed, impl1!.resumed, impl2!.resumed]).toEqual(Array(3).fill(planner1!.session));
+    expect([critic2!.resumed, review1!.resumed, review2!.resumed]).toEqual(Array(3).fill(critic1!.session));
+    // Two sessions, one per agent: nothing passes between them.
+    expect(new Set(fake.calls().map((c) => c.session)).size).toBe(2);
     const st = stateOf(h);
     expect(st.sessions).toEqual({
-      planner: { backend: "codex", id: planner1!.session, tree: expect.any(String), notes: 0, repoNotes: 0, planHash: st.finalPlanHash, reviewed: null },
-      [SHARED_SESSION]: expect.objectContaining({ backend: "claude", id: critic1!.session, role: "implementer", planHash: st.finalPlanHash }),
-      code_reviewer: { backend: "codex", id: review1!.session, tree: expect.any(String), notes: 0, repoNotes: 0, planHash: st.finalPlanHash, reviewed: st.lastSnapshot!.commit },
+      builder: expect.objectContaining({ backend: "claude", id: planner1!.session, role: "implementer", planHash: st.finalPlanHash }),
+      verifier: expect.objectContaining({ backend: "codex", id: critic1!.session, role: "code_reviewer", planHash: st.finalPlanHash, reviewed: st.lastSnapshot!.commit }),
     });
-    for (const c of [planner2, critic2, signOff, impl2, review2]) {
-      expect(c!.prompt, c!.role).toContain("this message continues your session");
-      expect(c!.prompt, c!.role).not.toContain("Make app.txt fixed");
-    }
-    for (const c of [planner1, critic1, review1]) expect(c!.prompt, c!.role).toContain("## Task\nMake app.txt fixed");
-    // The critic's session becomes the implementer's: told so, given the whole job, the final plan and how it became final.
-    expect(impl1!.prompt).toContain("This message continues the session in which you were the **plan critic** until now. From this turn on you are the **Implementer**");
-    expect(impl1!.prompt).not.toContain("## Task\nMake app.txt fixed");
-    expect(impl1!.prompt).toContain("## Final approved plan (v2)\nThe version you reviewed in your last turn as plan critic, now final.");
-    for (const part of ["# Plan v2: v2", "## Acceptance criteria", "**AC1**", "- The planner signed the plan off: final decision", "## How to work", "Implement the plan now"]) {
-      expect(impl1!.prompt, part).toContain(part);
-    }
-    // The critique's first version was revised: the implementer works from v2, the one that was signed off.
-    expect(impl1!.prompt).not.toContain("# Plan v1");
+    for (const c of [planner2, critic2, impl2, review2]) expect(c!.prompt, c!.role).toContain("this message continues your session");
+    for (const c of [planner2, critic2, impl1, impl2, review1, review2]) expect(c!.prompt, c!.role).not.toContain("## Task\nMake app.txt fixed");
+    for (const c of [planner1, critic1]) expect(c!.prompt, c!.role).toContain("## Task\nMake app.txt fixed");
+    // The builder's planning session goes on as its implementation: told so, and how the plan it wrote became final.
+    expect(impl1!.prompt).toContain("This message continues the session in which you were the **builder (planning)** until now. From this turn on you are the **Builder (implementation)**");
+    expect(impl1!.prompt).toContain("## Final plan (v2)\nThe version you wrote in your last turn, now final.");
+    for (const part of ["- The verifier checked the plan and approved it.", "## How to work", "Implement the plan now"]) expect(impl1!.prompt, part).toContain(part);
+    // It wrote v2 in that session: not given again.
+    expect(impl1!.prompt).not.toContain("# Plan v2");
     expect(impl1!.args).toContain("--json-schema");
     expect(impl1!.args[impl1!.args.indexOf("--json-schema") + 1]).toContain("files_changed");
     expect(planner2!.prompt).toContain("problem"); // the critique's issue
     expect(planner2!.prompt).not.toContain("as JSON");
     expect(critic2!.prompt).toContain("# Plan v2: v2");
-    // The shared session holds the critic's round-1 critique (its key matches the one critique.r1.json gives back): pointed to, not repeated.
+    // The verifier's session holds its round-1 critique (its key matches the one critique.r1.json gives back): pointed to, not repeated.
     expect(critic2!.prompt).toContain("## Your critique from the previous round\nYour last answer in this session.");
     expect(critic2!.prompt).not.toContain("- `C1` [high] problem");
+    // The verifier's plan-check session goes on as its review, of the whole diff the first time.
+    expect(review1!.prompt).toContain("This message continues the session in which you were the **verifier (plan check)** until now. From this turn on you are the **Verifier (code review)**");
+    expect(review1!.prompt).toContain("+fixed");
+    expect(review1!.prompt).not.toContain("## Changes since the revision you last reviewed");
     // The implementer is told what changed after its turn (the reviewer's file), not its own edit.
     expect(impl2!.prompt).toContain("## Files changed since your last turn");
     expect(impl2!.prompt).toContain("- A `scratch.txt`");
@@ -920,15 +933,14 @@ describe("Workflow: context shared between the agents", () => {
     expect(review2!.prompt).not.toContain("\n+fixed\n+edge case handled");
     expect(review2!.prompt).toContain("- M `app.txt`");
     expect(JSON.parse(readRun("review.r2.json")).resumed_session).toBe(true);
-    expect(JSON.parse(readRun("review.r1.json")).resumed_session).toBe(false);
+    expect(JSON.parse(readRun("review.r1.json")).resumed_session).toBe(true);
   });
 
   it("starts a fresh session with the whole prompt when the CLI lost the one to continue, without spending a retry", async () => {
     expect(await start({ ...twoRounds(), sessions: { lost: true } }, { limits: { max_retries: 0 } })).toBe(0);
     const lost = fake.calls().filter((c) => c.lost).map((c) => c.role);
-    // The implementer's first turn tries the critic's session too.
-    expect(lost).toEqual(["planner", "plan_reviewer", "plan_finalizer", "implementer", "implementer", "code_reviewer"]);
-    for (const role of ["planner", "plan_reviewer", "plan_finalizer", "implementer", "code_reviewer"]) {
+    expect(lost).toEqual(["planner", "plan_reviewer", "implementer", "code_reviewer", "implementer", "code_reviewer"]);
+    for (const role of ["planner", "plan_reviewer", "implementer", "code_reviewer"]) {
       for (const c of calls(role)) {
         expect(c.resumed, role).toBeUndefined();
         expect(c.prompt, role).toContain("## Task\nMake app.txt fixed");
@@ -943,165 +955,157 @@ describe("Workflow: context shared between the agents", () => {
     for (const c of fake.calls()) {
       expect(c.resumed, c.role).toBeUndefined();
       expect(c.args.filter((a) => a === "--ephemeral" || a === "--no-session-persistence"), c.role).toHaveLength(1);
-      if (c.role !== "plan_finalizer") expect(c.prompt, c.role).toContain("## Task\nMake app.txt fixed");
+      expect(c.prompt, c.role).toContain("## Task\nMake app.txt fixed");
     }
     expect(stateOf(h).sessions ?? {}).toEqual({});
   });
 
-  it("continues the sessions of a resumed run from its state, with the decision's note, and starts fresh on a role's new CLI", async () => {
-    const scenario = { ...happy(), code_reviewer: [{ output: review(false, [finding("F1")]) }, { output: review(false, [finding("F1")]) }, { output: review(true, [], ["F1"]) }] };
-    expect(await start(scenario, { limits: { max_review_rounds: 1 } })).toBe(2);
+  it("continues the sessions of a resumed run from its state, with the decision's note, and starts fresh on an agent's new CLI", async () => {
+    expect(await start(stopsAfterReviews(), { pipeline: rounds(2, 1) })).toBe(2);
     const saved = stateOf(h).sessions!;
     expect(await resume(h, { decision: "resume", note: "try the edge case" })).toBe(2);
-    const impl2 = calls("implementer")[1]!;
-    expect(impl2.resumed).toBe(saved[SHARED_SESSION]!.id);
-    expect(impl2.resumed).toBe(calls("plan_reviewer")[0]!.session);
-    expect(impl2.prompt).toContain("this message continues your session");
-    expect(impl2.prompt).toContain("## New notes from the human operator (highest priority)\n- (");
-    expect(impl2.prompt).toContain("try the edge case");
-    expect(calls("code_reviewer")[1]!.resumed).toBe(saved.code_reviewer!.id);
-    // The implementer moves to Codex: its Claude session cannot go on there.
-    h.cfg = testConfig(fake, { limits: { max_review_rounds: 1 }, agents: { ...h.cfg.agents, implementer: "codex" } });
-    expect(await resume(h, { decision: "resume" })).toBe(0);
     const impl3 = calls("implementer")[2]!;
-    expect([impl3.backend, impl3.resumed]).toEqual(["codex", undefined]);
-    expect(impl3.prompt).toContain("## Task\nMake app.txt fixed");
-    // On another CLI than the critic's, the implementer keeps a session of its own; the Claude one is not passed to Codex.
-    expect(stateOf(h).sessions!.implementer).toMatchObject({ backend: "codex", id: impl3.session });
-    expect(stateOf(h).sessions![SHARED_SESSION]).toMatchObject({ backend: "claude", id: saved[SHARED_SESSION]!.id });
-  });
-
-  /** The plan critic approves, the implementer runs once, and the reviewer's findings stop the run after each review. */
-  const stopsAfterReviews = (): Scenario => ({
-    ...happy(),
-    implementer: [{ write: { "app.txt": "fixed\n" }, output: impl() }, { write: { "app.txt": "fixed\nmore\n" }, output: impl("completed", ["F1"]) }, { output: impl("completed", ["F1"]) }],
-    code_reviewer: [{ output: review(false, [finding("F1")]) }, { output: review(false, [finding("F1")]) }, { output: review(true, [], ["F1"]) }],
+    expect(impl3.resumed).toBe(saved.builder!.id);
+    expect(impl3.resumed).toBe(calls("planner")[0]!.session);
+    expect(impl3.prompt).toContain("this message continues your session");
+    expect(impl3.prompt).toContain("## New notes from the human operator (highest priority)\n- (");
+    expect(impl3.prompt).toContain("try the edge case");
+    expect(calls("code_reviewer")[2]!.resumed).toBe(saved.verifier!.id);
+    // The builder moves to Codex: its Claude session cannot go on there, and no session id passes between CLIs.
+    h.cfg = testConfig(fake, { pipeline: rounds(2, 1), agents: { builder: "codex", verifier: "codex" } });
+    expect(await resume(h, { decision: "resume" })).toBe(0);
+    const impl4 = calls("implementer")[3]!;
+    expect([impl4.backend, impl4.resumed]).toEqual(["codex", undefined]);
+    expect(impl4.prompt).toContain("## Task\nMake app.txt fixed");
+    expect(stateOf(h).sessions!.builder).toMatchObject({ backend: "codex", id: impl4.session });
+    expect(stateOf(h).sessions!.verifier).toMatchObject({ backend: "codex", id: saved.verifier!.id });
   });
 
   it("keeps an implementer whose session was lost going in a fresh one with the whole prompt, and continues that one from there", async () => {
-    expect(await start(stopsAfterReviews(), { limits: { max_review_rounds: 1 } })).toBe(2);
-    const shared = stateOf(h).sessions![SHARED_SESSION]!.id;
-    fake.forget(shared);
+    expect(await start(stopsAfterReviews(), { pipeline: rounds(2, 1) })).toBe(2);
+    const builder = stateOf(h).sessions!.builder!.id;
+    fake.forget(builder);
     h.events.length = 0;
     expect(await resume(h, { decision: "resume", note: "NOTE-AFTER-LOSS" })).toBe(2);
     const [lost] = fake.calls("implementer").filter((c) => c.lost);
-    expect(lost).toMatchObject({ resumed: shared });
-    const fresh = calls("implementer")[1]!;
+    expect(lost).toMatchObject({ resumed: builder });
+    const fresh = calls("implementer")[2]!;
     expect(fresh.resumed).toBeUndefined();
-    for (const part of ["## Task\nMake app.txt fixed", "Roles: planner", "# Plan v1", "NOTE-AFTER-LOSS", "`F1`"]) expect(fresh.prompt, part).toContain(part);
+    for (const part of ["## Task\nMake app.txt fixed", "Agents: the builder plans", "# Plan v1", "NOTE-AFTER-LOSS", "`F1`"]) expect(fresh.prompt, part).toContain(part);
     expect(h.events.filter((e) => e.type === "agent.retry").map((e) => e.type === "agent.retry" && e.reason)).toEqual([
       expect.stringContaining("the earlier session could not be continued"),
     ]);
-    // The fresh session is the shared one now, as far as that turn went.
+    // The fresh session is the builder's now, as far as that turn went.
     const st = stateOf(h);
-    expect(st.sessions![SHARED_SESSION]).toMatchObject({ id: fresh.session, role: "implementer", notes: st.humanNotes.length, tree: st.lastSnapshot!.tree });
+    expect(st.sessions!.builder).toMatchObject({ id: fresh.session, role: "implementer", notes: st.humanNotes.length, tree: st.lastSnapshot!.tree });
     expect(await resume(h, { decision: "resume" })).toBe(0);
-    const next = calls("implementer")[2]!;
+    const next = calls("implementer")[3]!;
     expect(next.resumed).toBe(fresh.session);
     expect(next.prompt).not.toContain("NOTE-AFTER-LOSS");
     expect(next.prompt).toContain("this message continues your session");
   });
 
-  it("continues, in a run that kept a session per role, only the implementer's own, then keeps it as the shared one", async () => {
-    expect(await start(stopsAfterReviews(), { limits: { max_review_rounds: 1 } })).toBe(2);
-    // As an older agentduo left the run: a session per role, the critic's being one this CLI no longer has.
+  it("continues an older run's sessions: the implementer's shared with the critic, the reviewer's own, then keeps them as the builder's and the verifier's", async () => {
+    expect(await start(stopsAfterReviews(), { pipeline: rounds(2, 1) })).toBe(2);
+    // As an older agentduo left the run: the planner's own session, the one the critic and the implementer shared, the reviewer's own.
     const path = join(runDirOf(h), "state.json");
     const older = JSON.parse(readFileSync(path, "utf8"));
-    const { role: _role, answers: _answers, withheld: _withheld, ...own } = older.sessions[SHARED_SESSION];
-    older.sessions = { ...older.sessions, implementer: own, plan_reviewer: { ...own, id: "critic-legacy", tree: older.baseline?.tree ?? own.tree, notes: 0 } };
-    delete older.sessions[SHARED_SESSION];
+    const { builder, verifier } = older.sessions;
+    const { role: _role, answers: _answers, withheld: _withheld, ...reviewer } = verifier;
+    older.sessions = { planner: { ...builder, id: "planner-legacy" }, [SHARED_SESSION]: builder, code_reviewer: reviewer };
     writeFileSync(path, JSON.stringify(older));
     expect(await resume(h, { decision: "resume", note: "LEGACY-NOTE" })).toBe(2);
     expect(fake.calls().filter((c) => c.lost)).toEqual([]);
-    const impl2 = calls("implementer")[1]!;
-    expect(impl2.resumed).toBe(own.id);
+    const impl3 = calls("implementer")[2]!;
+    expect(impl3.resumed).toBe(builder.id);
     // Its own cursors: the note is new, and nothing it was told before is told again.
-    expect(impl2.prompt).toContain("this message continues your session");
-    expect(impl2.prompt).toContain("LEGACY-NOTE");
-    expect(impl2.prompt).not.toContain("# Plan v1");
+    expect(impl3.prompt).toContain("this message continues your session");
+    expect(impl3.prompt).toContain("LEGACY-NOTE");
+    expect(impl3.prompt).not.toContain("# Plan v1");
+    expect(calls("code_reviewer")[2]!.resumed).toBe(reviewer.id);
     const sessions = stateOf(h).sessions!;
-    expect(sessions[SHARED_SESSION]).toMatchObject({ id: own.id, role: "implementer" });
-    expect(sessions.implementer).toBeUndefined();
-    expect(sessions.plan_reviewer!.id).toBe("critic-legacy");
+    expect(sessions.builder).toMatchObject({ id: builder.id, role: "implementer" });
+    expect(sessions.verifier).toMatchObject({ id: reviewer.id, role: "code_reviewer" });
+    for (const legacy of [SHARED_SESSION, "code_reviewer", "implementer"] as const) expect(sessions[legacy], legacy).toBeUndefined();
   });
 
-  it("gives an implementer that goes on in the critic's session the plan revised after the critic's last turn there", async () => {
+  it("gives an implementer that goes on in the planner's session the plan a new session revised after it", async () => {
     const scenario = {
       ...happy(),
       planner: [{ output: plan("v1") }, { output: plan("v2", { feedback_resolution: [{ issue_id: "C1", decision: "accepted", rationale: "ok" }] }) }],
       plan_reviewer: [{ output: critique(false, [issue("C1")]) }, { output: critique(true) }],
     };
-    expect(await start(scenario, { limits: { max_planning_rounds: 1 } })).toBe(2);
-    const critic1 = calls("plan_reviewer")[0]!;
-    // Its second round runs on its own: the user turned the critic's sessions off.
-    h.cfg = testConfig(fake, { claude: { role_args: { plan_reviewer: ["--no-session-persistence"] } } });
+    expect(await start(scenario, { pipeline: rounds(1, 2) })).toBe(2);
+    const planner1 = calls("planner")[0]!;
+    // Its second version is written on its own: the user turned the planner's sessions off.
+    h.cfg = testConfig(fake, { claude: { role_args: { planner: ["--no-session-persistence"] } } });
     expect(await resume(h, { decision: "revise", note: "REVISE-NOTE" })).toBe(0);
-    const critic2 = calls("plan_reviewer")[1]!;
-    expect(critic2.resumed).toBeUndefined();
-    expect(critic2.args.filter((a) => a === "--no-session-persistence")).toHaveLength(1);
-    expect(critic2.prompt).toContain("## Task\nMake app.txt fixed");
+    const planner2 = calls("planner")[1]!;
+    expect(planner2.resumed).toBeUndefined();
+    expect(planner2.args.filter((a) => a === "--no-session-persistence")).toHaveLength(1);
+    expect(planner2.prompt).toContain("## Task\nMake app.txt fixed");
     const impl = calls("implementer")[0]!;
-    expect(impl.resumed).toBe(critic1.session);
-    // The session last saw v1, under review: the implementer gets v2, whole and marked new, and the note it was not given.
-    expect(impl.prompt).toContain("## Final approved plan (v2) (new since your last turn)\nIt changed after your last turn as plan critic");
+    expect(impl.resumed).toBe(planner1.session);
+    // The session last saw v1, which it wrote: the implementer gets v2, whole and marked new, and the note it was not given.
+    expect(impl.prompt).toContain("## Final plan (v2) (new since your last turn)\nIt changed after your last turn: work from this version, not the one you wrote.");
     expect(impl.prompt).toContain("# Plan v2: v2");
     expect(impl.prompt).toContain("REVISE-NOTE");
-    expect(impl.prompt).toContain("- The planner signed the plan off: final decision");
+    expect(impl.prompt).toContain("- The verifier checked the plan and approved it.");
   });
 
-  it("keeps the critic's and the implementer's sessions apart on two CLIs, and passes no session id between them", async () => {
-    expect(await start(twoRounds(), { agents: { planner: "codex", plan_reviewer: "codex", implementer: "claude", code_reviewer: "codex" } })).toBe(0);
-    const [critic1, critic2] = calls("plan_reviewer");
+  it("keeps the builder's and the verifier's sessions apart on one CLI, and passes no session id between them", async () => {
+    expect(await start(twoRounds(), { agents: { builder: "codex", verifier: "codex" } })).toBe(0);
+    const [planner1] = calls("planner");
+    const [critic1] = calls("plan_reviewer");
     const [impl1, impl2] = calls("implementer");
-    expect([critic1!.backend, impl1!.backend, critic2!.resumed, impl1!.resumed, impl2!.resumed]).toEqual(["codex", "claude", critic1!.session, undefined, impl1!.session]);
-    expect(impl1!.prompt).toContain("## Task\nMake app.txt fixed");
+    const [review1] = calls("code_reviewer");
+    expect([planner1!.backend, critic1!.backend, impl1!.resumed, impl2!.resumed, review1!.resumed]).toEqual(["codex", "codex", planner1!.session, planner1!.session, critic1!.session]);
+    expect(planner1!.session).not.toBe(critic1!.session);
     const sessions = stateOf(h).sessions!;
-    expect(sessions[SHARED_SESSION]).toBeUndefined();
-    expect([sessions.plan_reviewer!.backend, sessions.plan_reviewer!.id, sessions.implementer!.backend, sessions.implementer!.id])
-      .toEqual(["codex", critic1!.session, "claude", impl1!.session]);
+    expect([sessions.builder!.backend, sessions.builder!.id, sessions.verifier!.backend, sessions.verifier!.id]).toEqual(["codex", planner1!.session, "codex", critic1!.session]);
   });
 
-  it("shares the session of a critic and an implementer with models, efforts and flags of their own, each call with its role's", async () => {
+  it("shares the builder's session between planning and implementing with models, efforts and flags of their own, each call with its step's", async () => {
     expect(await start(twoRounds(), {
       claude: {
-        role_models: { plan_reviewer: "opus-critic", implementer: "sonnet-impl" }, role_efforts: { plan_reviewer: "high" },
-        role_args: { implementer: ["--permission-mode", "acceptEdits"], plan_reviewer: ["--permission-mode", "plan"] },
+        role_models: { planner: "opus-plan", implementer: "sonnet-impl" }, role_efforts: { planner: "max" },
+        role_args: { implementer: ["--permission-mode", "acceptEdits"], planner: ["--permission-mode", "plan"] },
       },
     })).toBe(0);
-    const critic = calls("plan_reviewer");
+    const planner = calls("planner");
     const impl = calls("implementer");
-    expect([impl[0]!.resumed, impl[1]!.resumed]).toEqual([critic[0]!.session, critic[0]!.session]);
+    expect([impl[0]!.resumed, impl[1]!.resumed]).toEqual([planner[0]!.session, planner[0]!.session]);
     const flag = (args: string[], name: string) => args.flatMap((a, i) => (a === name ? [args[i + 1]] : []));
-    for (const c of critic) {
-      expect([flag(c.args, "--model"), flag(c.args, "--effort"), flag(c.args, "--permission-mode")]).toEqual([["opus-critic"], ["high"], ["plan"]]);
-      expect(flag(c.args, "--json-schema")[0]).toContain("conflicts");
+    for (const c of planner) {
+      expect([flag(c.args, "--model"), flag(c.args, "--effort"), flag(c.args, "--permission-mode")]).toEqual([["opus-plan"], ["max"], ["plan"]]);
+      expect(flag(c.args, "--json-schema")[0]).toContain("acceptance_criteria");
     }
+    // The implementer's effort is the mode's, since the user set none.
     for (const c of impl) {
-      expect([flag(c.args, "--model"), flag(c.args, "--effort"), flag(c.args, "--permission-mode")]).toEqual([["sonnet-impl"], [], ["acceptEdits"]]);
+      expect([flag(c.args, "--model"), flag(c.args, "--effort"), flag(c.args, "--permission-mode")]).toEqual([["sonnet-impl"], ["medium"], ["acceptEdits"]]);
       expect(flag(c.args, "--json-schema")[0]).toContain("files_changed");
     }
   });
 
-  it("runs an implementer whose sessions are off on its own, leaving the critic's session as the critic left it", async () => {
+  it("runs an implementer whose sessions are off on its own, leaving the planner's session as the planner left it", async () => {
     expect(await start(twoRounds(), { claude: { role_args: { implementer: ["--no-session-persistence"] } } })).toBe(0);
-    const [critic1, critic2] = calls("plan_reviewer");
-    expect(critic2!.resumed).toBe(critic1!.session);
+    const [planner1, planner2] = calls("planner");
+    expect(planner2!.resumed).toBe(planner1!.session);
     for (const c of calls("implementer")) {
       expect(c.resumed).toBeUndefined();
       expect(c.args.filter((a) => a === "--no-session-persistence")).toHaveLength(1);
       expect(c.prompt).toContain("## Task\nMake app.txt fixed");
     }
     const sessions = stateOf(h).sessions!;
-    expect(sessions[SHARED_SESSION]).toMatchObject({ id: critic1!.session, role: "plan_reviewer" });
+    expect(sessions.builder).toMatchObject({ id: planner1!.session, role: "planner" });
     expect(sessions.implementer).toBeUndefined();
   });
 
-  it("passes on what agents recorded about the repository while it holds, never to the role that judges its author", async () => {
+  it("passes on what agents recorded about the repository while it holds, never to the agent that judges its author", async () => {
     const notes = (...list: Array<[string, string]>) => ({ repo_notes: list.map(([path, note]) => ({ path, note })) });
     expect(await start({
       planner: [{ output: plan("v1", notes(["check.mjs", "CHECK-NOTE"], ["README.md", "README-NOTE"], ["nope.txt", "MISSING-NOTE"])) }],
       plan_reviewer: [{ output: { ...critique(true), ...notes(["README.md", "CRITIC-NOTE"]) } }],
-      plan_finalizer: [{ output: approval(true) }],
       implementer: [
         { write: { "app.txt": "fixed\n", "README.md": "demo, fixed\n" }, output: { ...impl(), ...notes(["app.txt", "IMPL-NOTE"]) } },
         { write: { "app.txt": "fixed\nedge case handled\n" }, output: impl("completed", ["F1"]) },
@@ -1109,23 +1113,18 @@ describe("Workflow: context shared between the agents", () => {
       code_reviewer: [{ output: { ...review(false, [finding("F1")]), ...notes(["check.mjs", "REVIEW-NOTE"]) } }, { output: review(true, [], ["F1"]) }],
     })).toBe(0);
     const prompt = (role: string, i = 0) => calls(role)[i]!.prompt;
-    // The critic checks the planner's assumptions itself.
+    // The verifier checks the builder's assumptions itself, in the plan check and in the review.
     expect(prompt("plan_reviewer")).not.toContain("CHECK-NOTE");
-    // Plan sign-off continues the planner's session: only the critic's note is new to it.
-    expect(prompt("plan_finalizer")).toContain("## New repository notes");
-    expect(prompt("plan_finalizer")).toContain("- `README.md`: CRITIC-NOTE (Claude Code, plan critic)");
-    expect(prompt("plan_finalizer")).not.toContain("CHECK-NOTE");
-    // The implementer goes on in the critic's session: it gets the planner's notes the critic was never given, not the critic's own.
-    expect(calls("implementer")[0]!.resumed).toBe(calls("plan_reviewer")[0]!.session);
+    for (const note of ["CHECK-NOTE", "README-NOTE", "IMPL-NOTE"]) expect(prompt("code_reviewer"), note).not.toContain(note);
+    // The implementer goes on in the planner's session: it gets the verifier's note, not its own planning's again.
+    expect(calls("implementer")[0]!.resumed).toBe(calls("planner")[0]!.session);
     expect(prompt("implementer")).toContain("## New repository notes");
-    for (const note of ["- `check.mjs`: CHECK-NOTE (Codex, planner)", "- `README.md`: README-NOTE (Codex, planner)"]) expect(prompt("implementer"), note).toContain(note);
-    expect(prompt("implementer")).not.toContain("CRITIC-NOTE");
-    expect(prompt("implementer")).not.toContain("MISSING-NOTE");
-    // README.md changed in the implementation: its notes no longer hold. The implementer's own never reach its reviewer.
-    expect(prompt("code_reviewer")).toContain("CHECK-NOTE");
-    for (const note of ["README-NOTE", "CRITIC-NOTE", "IMPL-NOTE"]) expect(prompt("code_reviewer"), note).not.toContain(note);
+    expect(prompt("implementer")).toContain("- `README.md`: CRITIC-NOTE (Codex, verifier (plan check))");
+    for (const note of ["CHECK-NOTE", "README-NOTE", "MISSING-NOTE"]) expect(prompt("implementer"), note).not.toContain(note);
+    // The reviewer's session had its own critic note; README.md changed in the implementation, so that note no longer holds anyway.
+    expect(prompt("code_reviewer")).not.toContain("CRITIC-NOTE");
     // The implementer's next turn is given the reviewer's note, and none of the ones its session has.
-    expect(prompt("implementer", 1)).toContain("- `check.mjs`: REVIEW-NOTE (Codex, code reviewer)");
+    expect(prompt("implementer", 1)).toContain("- `check.mjs`: REVIEW-NOTE (Codex, verifier (code review))");
     expect(prompt("implementer", 1)).not.toContain("CHECK-NOTE");
     expect(stateOf(h).repoNotes!.map((n) => `${n.role}:${n.note}`)).toEqual([
       "planner:CHECK-NOTE", "planner:README-NOTE", "plan_reviewer:CRITIC-NOTE", "implementer:IMPL-NOTE", "code_reviewer:REVIEW-NOTE",
@@ -1443,7 +1442,7 @@ describe("Workflow: DONE rests on the final code", () => {
 
   it("does not let a review certify code the reviewer changed during its own turn", async () => {
     expect(await start({ ...happy(), code_reviewer: [{ write: { "app.txt": "fixed\nreviewer's tweak\n" }, output: review(true) }, { output: review(true) }] })).toBe(0);
-    expect(stateOf(h).warnings).toContain("Codex (code reviewer) changed files: M app.txt");
+    expect(stateOf(h).warnings).toContain("Codex (verifier, code review) changed files: M app.txt");
     expect(notVerified()[0]).toMatch(/^the code changed after the review of round 1 approved it: M app\.txt;/);
     expect(fake.calls("code_reviewer")).toHaveLength(2);
     expect(fake.calls("code_reviewer")[1]!.prompt).toContain("reviewer's tweak");
@@ -1542,7 +1541,6 @@ process.exit(ok ? 0 : 1);
     expect(st.humanReview!.details).toEqual(["the required gate 'layout' fails before any change and the plan leaves fixing it out of scope " +
       "(the task says not to touch the layout), but DONE needs every required gate to pass (quality_gates.require_tests_pass)"]);
     expect(fake.calls("implementer")).toHaveLength(0);
-    expect(fake.calls("plan_finalizer")).toHaveLength(0);
 
     // "Implement as planned": the layout still fails after the change, as before it. It goes to the reviewer, not back
     // to the implementer, and the reviewer shows it is not the change's doing: the run asks instead of looping.
@@ -1698,8 +1696,8 @@ describe("Workflow: the task's scope", () => {
     };
     expect(await start(scenario)).toBe(0);
     expect(fake.calls("code_reviewer")[0]!.prompt).toContain("- `out_of_scope`: an improvement or concern beyond what the task and its criteria ask");
-    expect(fake.calls("code_reviewer")[1]!.prompt).toContain("'approved' is false, but no finding the task must fix or that only the user can settle remains " +
-      "(F1, F2 are outside the task's scope, and those never hold back approval)");
+    expect(fake.calls("code_reviewer")[1]!.prompt).toContain("'approved' is false, but no critical or high finding the task must fix, or that only the " +
+      "user can settle, remains (F1 [high, out_of_scope], F2 [medium, out_of_scope] hold nothing back)");
     const st = stateOf(h);
     expect([st.phase, st.implRound, fake.calls("implementer").length]).toEqual(["DONE", 1, 1]);
     expect(messages().find((m) => m.kind === "review")!.items).toContain("[high] F1 ui.css:1 bad (outside the task's scope)");
@@ -1770,7 +1768,6 @@ describe("Workflow: the task's scope", () => {
       ...happy(),
       planner: [{ output: plan() }, { output: widened }],
       plan_reviewer: [{ output: critique(true) }, { output: critique(true) }],
-      plan_finalizer: [{ output: approval(true) }, { output: approval(true) }],
       implementer: [{ write: { "app.txt": "fixed\n" }, output: impl() }, { write: { "app.txt": "fixed\nencrypted\n" }, output: impl() }],
       code_reviewer: [{ output: review(true, [leak]) }, { output: review(true) }],
     };
@@ -1836,30 +1833,45 @@ describe("Workflow: review loops that do not converge", () => {
   /** The finding each review raises about app.txt, in its own words. */
   const nullCheck = (id: string, issue = "parse() accepts a null input and then crashes") => ({ ...finding(id, "high", "app.txt"), issue });
 
-  it("stops a fix loop in which the implementer reports completed but nothing moves, and resumes only on something new", async () => {
+  it("switches builder and verifier at the first stall, stops at a stall after that, and resumes only on something new", async () => {
     const scenario = {
       ...happy(),
       implementer: [
         { write: { "app.txt": "fixed\n" }, output: impl() },
-        // Claims the fix, changes nothing.
+        // Claims the fix, changes nothing: Claude, then Codex once they switched (answering the finding by its new id).
         { output: impl("completed", ["F1"]) },
+        { output: impl("completed", ["F4"]) },
         { write: { "app.txt": "fixed\nnull checked\n" }, output: impl("completed", ["F1"]) },
       ],
       code_reviewer: [
         { output: review(false, [nullCheck("F1")]) },
         // The same finding, renumbered and reworded.
         { output: review(false, [nullCheck("F4", "a null input still crashes parse()")]) },
+        { output: review(false, [nullCheck("F4", "a null input still crashes parse()")]) },
         { output: review(true, [], ["F1"]) },
       ],
     };
     expect(await start(scenario)).toBe(2);
     let st = stateOf(h);
+    // Round 2 changed no file: the agents switched, one effort level up, and the new builder went on in its review session.
+    expect(st.swap).toMatchObject({ round: 2 });
+    expect(st.history.filter((e) => e.status === "builder and verifier switched").map((e) => e.summary)).toEqual([
+      "round 2's review blocks on the same finding(s) as the review before it: Codex builds and Claude reviews from now on, one effort level up",
+    ]);
+    expect(fake.calls("implementer").map((c) => c.backend)).toEqual(["claude", "claude", "codex"]);
+    expect(fake.calls("code_reviewer").map((c) => c.backend)).toEqual(["codex", "codex", "claude"]);
+    expect(fake.calls("implementer")[2]!.resumed).toBe(fake.calls("code_reviewer")[1]!.session);
+    expect(fake.calls("code_reviewer")[2]!.resumed).toBeUndefined();
+    const flag = (args: string[], name: string) => args.flatMap((a, i) => (a === name ? [args[i + 1]] : []));
+    expect(flag(fake.calls("code_reviewer")[2]!.args, "--effort")).toEqual(["high"]);
+    expect(fake.calls("implementer")[2]!.prompt).toContain("- The run switched its builder and verifier: the fix rounds did not move");
+    // Round 3 changed no file either: after the switch, a stall is yours to decide.
     expect(st.humanReview).toMatchObject({ reason: "review_stalled", fromPhase: "CODE_REVIEW", resumePhase: "IMPLEMENT" });
     const [stuck, attempt, count] = st.humanReview!.details;
-    expect(stuck).toContain("F1 (F4 in this review) [high] app.txt: a null input still crashes parse() — open since round 1, raised in rounds 1, 2 on `");
-    expect(stuck).toContain("; the implementer answered: fixed (round 2)");
-    expect([attempt, count]).toEqual(["round 2: the implementer reported completed and changed no file", "1 review round(s) in a row without progress (since round 2)"]);
-    expect([fake.calls("implementer").length, fake.calls("code_reviewer").length]).toEqual([2, 2]);
+    expect(stuck).toContain("F1 (F4 in this review) [high] app.txt: a null input still crashes parse() — open since round 1, raised in rounds 1, 2, 3 on `");
+    expect(stuck).toContain("; the implementer answered: fixed (round 3)");
+    expect([attempt, count]).toEqual(["round 3: the implementer reported completed and changed no file", "1 review round(s) in a row without progress (since round 3)"]);
+    expect([fake.calls("implementer").length, fake.calls("code_reviewer").length]).toEqual([3, 3]);
     expect(st.trackedFindings!.map((e) => [e.key, e.ids, e.status])).toEqual([["F1", ["F1", "F4"], "open"]]);
 
     // Resume with nothing new: no round, and the run says why.
@@ -1867,20 +1879,21 @@ describe("Workflow: review loops that do not converge", () => {
     st = stateOf(h);
     expect(st.humanReview).toMatchObject({ reason: "review_stalled" });
     expect(st.humanReview!.message).toContain("nothing changed since the review loop stalled, so no fix round was started");
-    expect(fake.calls("implementer")).toHaveLength(2);
+    expect(fake.calls("implementer")).toHaveLength(3);
 
     // A note is new: another round, and only the next review resolves the finding.
     expect(await resume(h, { decision: "resume", note: "parse() must return null for a null input" })).toBe(0);
-    expect(fake.calls("implementer")[2]!.prompt).toContain("parse() must return null for a null input");
+    expect(fake.calls("implementer")[3]!.prompt).toContain("parse() must return null for a null input");
     st = stateOf(h);
     expect([st.phase, st.stall ?? null]).toEqual(["DONE", null]);
-    expect(st.trackedFindings!.find((e) => e.key === "F1")).toMatchObject({ status: "resolved", resolvedRound: 3 });
+    expect(st.trackedFindings!.find((e) => e.key === "F1")).toMatchObject({ status: "resolved", resolvedRound: 4 });
     const report = readRun("report.md");
     expect(report).toContain("## Findings across reviews\n- `F1` (also F4) [high] app.txt — parse() accepts a null input and then crashes → " +
-      "a null input still crashes parse(): raised in rounds 1, 2; resolved by the review of round 3");
+      "a null input still crashes parse(): raised in rounds 1, 2, 3; resolved by the review of round 4");
     expect(report).toContain("## Review rounds\n- round 1: 1 new, 0 still open, 0 reopened, 0 resolved\n" +
       "- round 2: 0 new, 1 still open, 0 reopened, 0 resolved — no progress\n" +
-      "- round 3: 0 new, 0 still open, 0 reopened, 1 resolved — progress: the review resolved F1; app.txt changed (the file of F1)");
+      "- round 3: 0 new, 1 still open, 0 reopened, 0 resolved — no progress\n" +
+      "- round 4: 0 new, 0 still open, 0 reopened, 1 resolved — progress: the review resolved F1; app.txt changed (the file of F1)");
   });
 
   it("does not take a productive fix round for a stalled one", async () => {
@@ -1905,24 +1918,24 @@ describe("Workflow: review loops that do not converge", () => {
       ["the review resolved F1", "app.txt changed (the file of F1)"]]);
   });
 
-  it("allows one cycle without progress when files changed, stops at the second, and keeps everything when you abort", async () => {
+  it("allows one cycle without progress when files changed, switches the agents at the second, stops at the second after that, and keeps everything when you abort", async () => {
     const scenario = {
       ...happy(),
       implementer: [
         { write: { "app.txt": "fixed\n" }, output: impl() },
-        { write: { "notes.md": "tried once\n" }, output: impl("completed", ["F1"]) },
-        { write: { "notes.md": "tried twice\n" }, output: impl("completed", ["F1"]) },
+        ...[1, 2, 3, 4].map((n) => ({ write: { "notes.md": `tried ${n} times\n` }, output: impl("completed", ["F1"]) })),
       ],
       code_reviewer: [{ output: review(false, [nullCheck("F1")]) }],
     };
-    expect(await start(scenario)).toBe(2);
+    expect(await start(scenario, { pipeline: rounds(2, 5) })).toBe(2);
     let st = stateOf(h);
-    expect([st.humanReview?.reason, fake.calls("implementer").length, fake.calls("code_reviewer").length]).toEqual(["review_stalled", 3, 3]);
-    expect(st.humanReview!.details.slice(1)).toEqual(["round 3: the implementer reported completed and changed only notes.md (none of these findings' files)",
-      "2 review round(s) in a row without progress (since round 2)"]);
+    expect(st.swap).toMatchObject({ round: 3 });
+    expect([st.humanReview?.reason, fake.calls("implementer").length, fake.calls("code_reviewer").length]).toEqual(["review_stalled", 5, 5]);
+    expect(st.humanReview!.details.slice(1)).toEqual(["round 5: the implementer reported completed and changed only notes.md (none of these findings' files)",
+      "2 review round(s) in a row without progress (since round 4)"]);
     expect(await resume(h, { decision: "abort" })).toBe(3);
     st = stateOf(h);
-    expect([st.phase, st.trackedFindings!.length, st.cycles!.length, st.stall!.count]).toEqual(["ABORTED", 1, 3, 2]);
+    expect([st.phase, st.trackedFindings!.length, st.cycles!.length, st.stall!.count]).toEqual(["ABORTED", 1, 5, 2]);
     expect(st.openFindings.map((f) => f.id)).toEqual(["F1"]);
   });
 
@@ -1951,14 +1964,13 @@ describe("Workflow: review loops that do not converge", () => {
     let st = stateOf(h);
     expect(st.humanReview).toMatchObject({ reason: "agent_error", fromPhase: "CODE_REVIEW", details: [lateError] });
     expect(st.humanReview!.message).toContain("the same invalid answer came back after it was told what to correct");
-    // Round 2's first answer continued the reviewer's session; the retry was a fresh one, told exactly what to correct.
-    const [, continued, fresh] = fake.calls("code_reviewer");
-    expect([!!continued!.resumed, fresh!.resumed]).toEqual([true, undefined]);
-    expect(fresh!.prompt).toContain("## Your previous answer was rejected\nagentduo checked your previous answer to this request, given in a session you " +
-      `cannot see, and rejected it:\n- ${lateError}\n`);
+    // Round 2's first answer continued the reviewer's session, and so did the correction, told exactly what to correct.
+    const [, continued, correction] = fake.calls("code_reviewer");
+    expect([!!continued!.resumed, correction!.resumed]).toEqual([true, continued!.resumed]);
+    expect(correction!.prompt).toContain(`## Your previous answer was rejected\nagentduo checked your previous answer to this request and rejected it:\n- ${lateError}\n`);
     // The same answer again: no third attempt, and no fix round for the unsupported finding.
     expect([fake.calls("code_reviewer").length, fake.calls("implementer").length]).toEqual([3, 2]);
-    expect(readRun("report.md")).toContain("## Rejected answers\n- code reviewer, round 2: 2 answer(s) rejected (" + lateError + "); the call failed");
+    expect(readRun("report.md")).toContain("## Rejected answers\n- verifier (code review), round 2: 2 answer(s) rejected (" + lateError + "); the call failed");
 
     expect(await resume(h, { decision: "resume" })).toBe(0);
     st = stateOf(h);
@@ -1967,262 +1979,297 @@ describe("Workflow: review loops that do not converge", () => {
     expect(fake.calls("code_reviewer")[3]!.prompt).toContain("`late_reason`");
   });
 
-  it("re-plans from a stalled loop with your note, keeping the implementation in the files", async () => {
+  it("re-plans from a stalled loop with your note, keeping the implementation in the files and the agents as they switched", async () => {
     const scenario = {
       ...happy(),
       planner: [{ output: plan() }, { output: plan("v2") }],
       plan_reviewer: [{ output: critique(true) }, { output: critique(true) }],
-      plan_finalizer: [{ output: approval(true) }, { output: approval(true) }],
-      implementer: [{ write: { "app.txt": "fixed\n" }, output: impl() }, { output: impl("completed", ["F1"]) }, { write: { "README.md": "null input: unsupported\n" }, output: impl() }],
-      code_reviewer: [{ output: review(false, [nullCheck("F1")]) }, { output: review(false, [nullCheck("F1")]) }, { output: review(true) }],
+      implementer: [
+        { write: { "app.txt": "fixed\n" }, output: impl() }, { output: impl("completed", ["F1"]) }, { output: impl("completed", ["F1"]) },
+        { write: { "README.md": "null input: unsupported\n" }, output: impl() },
+      ],
+      code_reviewer: [...[1, 2, 3].map(() => ({ output: review(false, [nullCheck("F1")]) })), { output: review(true) }],
     };
     expect(await start(scenario)).toBe(2);
     expect(stateOf(h).humanReview?.reason).toBe("review_stalled");
     expect(await resume(h, { decision: "revise", note: "a null input is out of the task: document it instead" })).toBe(0);
     const st = stateOf(h);
-    expect([st.phase, st.finalPlanVersion, st.stall ?? null]).toEqual(["DONE", 2, null]);
+    expect([st.phase, st.finalPlanVersion, st.stall ?? null, st.swap?.round]).toEqual(["DONE", 2, null, 2]);
+    // Codex builds now: it writes the new plan, and Claude checks it.
+    expect([fake.calls("planner")[1]!.backend, fake.calls("plan_reviewer")[1]!.backend]).toEqual(["codex", "claude"]);
     expect(readFileSync(join(h.repo, "app.txt"), "utf8")).toBe("fixed\n");
-    expect(st.trackedFindings!.find((e) => e.key === "F1")).toMatchObject({ status: "resolved", resolvedRound: 3 });
+    expect(st.trackedFindings!.find((e) => e.key === "F1")).toMatchObject({ status: "resolved", resolvedRound: 4 });
   });
 });
 
-describe("Workflow: pipeline profiles", () => {
-  const withProfile = (profile: "lightweight" | "standard" | "thorough", overrides: ConfigOverrides = {}) => {
-    h.cfg = testConfig(fake, { ...overrides, pipeline: { profile } });
+describe("Workflow: pipeline modes", () => {
+  const withMode = (mode: "auto" | "fast" | "balanced" | "deep", overrides: ConfigOverrides = {}) => {
+    h.cfg = testConfig(fake, { ...overrides, pipeline: { ...(overrides.pipeline as object | undefined), mode } });
   };
   const timeline = () => stateOf(h).history.map((e) => `${e.phase} ${e.agent} ${e.status}`).filter((x) => !x.startsWith("PLAN gates"));
-  const escalations = () => stateOf(h).profile!.changes.map((c) => `${c.from}>${c.to} ${c.signal}`);
-  /** One run of `scenario` under `profile`, from the same files each time: its metrics. */
-  const measure = async (profile: "lightweight" | "standard", scenario: Scenario): Promise<RunMetrics> => {
+  const raises = () => stateOf(h).mode!.changes.map((c) => `${c.from}>${c.to} ${c.signal}`);
+  /** A small plan that names no risk area: auto picks fast when the gates verify it. */
+  const small = (title = "Demo plan", extra: Parameters<typeof plan>[1] = {}) => plan(title, { risk_areas: [], ...extra });
+  const flag = (args: string[], name: string) => args.flatMap((a, i) => (a === name ? [args[i + 1]] : []));
+  /** One run of `scenario` under `mode`, from the same files each time: its metrics. */
+  const measure = async (mode: "fast" | "balanced" | "deep", scenario: Scenario): Promise<RunMetrics> => {
     rmSync(join(h.repo, "app.txt"), { force: true });
-    withProfile(profile);
+    withMode(mode, { pipeline: { plan_approval: "never" } });
+    fake.restart();
     fake.setScenario(scenario);
     expect(await newWorkflow(h, "Make app.txt fixed").wf.run()).toBe(0);
     return runMetrics(stateOf(h));
   };
 
-  it("benchmark: does the same small task with fewer handoffs in lightweight, and every required check still", async () => {
-    const standard = await measure("standard", happy());
-    const light = await measure("lightweight", happy());
-    // Same task, same files, same answers: the sign-off is the one handoff lightweight leaves out.
-    expect([standard.agentCalls, light.agentCalls]).toEqual([5, 4]);
-    expect([standard.steps.signOffs, light.steps.signOffs]).toEqual([1, 0]);
-    for (const m of [standard, light]) {
-      // A plan, an independent critique, the implementation, an independent review, the baseline and the gates, the final check.
-      expect(m).toMatchObject({ outcome: "DONE", verification: "verified", requiredGates: "passed", review: "approved", planningRounds: 1, implementationRounds: 1,
-        steps: { plans: 1, critiques: 1, implementations: 1, reviews: 1, gateRuns: 2 }, decisions: 0 });
+  it("picks fast for a small task the gates verify: the builder plans and implements in one session, and DONE rests on the gates' pass", async () => {
+    withMode("auto");
+    expect(await start({ ...happy(), planner: [{ output: small() }] })).toBe(0);
+    expect(timeline()).toEqual(["PLAN Claude plan created", "PLAN orchestrator mode chosen", "PLAN orchestrator no plan check",
+      "IMPLEMENT Claude completed", "VERIFY gates passed", "VERIFY orchestrator no review needed"]);
+    const st = stateOf(h);
+    expect(st.mode).toMatchObject({ choice: "auto", name: "fast", initial: "fast", decided: true,
+      reason: "the plan is small (1 step(s), 1 file(s)), names no risk area, and required quality gates verify it", changes: [] });
+    expect([st.limits.planningRounds, st.limits.reviewRounds]).toEqual([1, 1]);
+    expect([fake.calls("plan_reviewer").length, fake.calls("code_reviewer").length]).toEqual([0, 0]);
+    expect(fake.calls("implementer")[0]!.resumed).toBe(fake.calls("planner")[0]!.session);
+    // The mode's efforts, where the user set none. The first plan of an auto run comes before its mode: balanced's effort.
+    expect([flag(fake.calls("planner")[0]!.args, "--effort"), flag(fake.calls("implementer")[0]!.args, "--effort")]).toEqual([["medium"], ["medium"]]);
+    expect(fake.calls("planner")[0]!.prompt).not.toContain("## Pipeline mode");
+    expect(st.verification).toMatchObject({ status: "verified", review: { by: "gates" } });
+    expect(h.events.at(-1)).toMatchObject({ type: "run.finished", phase: "DONE" });
+    expect(h.events.filter((e) => e.type === "phase.started" && e.phase === "IMPLEMENT")).toEqual([expect.objectContaining({ mode: "fast" })]);
+    expect(readRun("report.md")).toContain("- mode: fast (auto) — the plan is small");
+  });
+
+  it("reviews a fast task all the same after a fix round, when no gate verifies it, and when its plan names security or data", async () => {
+    // Gates failed once: the fix round's code is reviewed.
+    withMode("auto");
+    const twice = [{ write: { "app.txt": "broken\n" }, output: impl() }, { write: { "app.txt": "fixed\n" }, output: impl() }];
+    expect(await start({ ...happy(), planner: [{ output: small() }], implementer: twice })).toBe(0);
+    expect(stateOf(h).mode!.name).toBe("fast");
+    expect(timeline().slice(-4)).toEqual(["VERIFY gates failed", "IMPLEMENT Claude completed", "VERIFY gates passed", "CODE_REVIEW Codex approved"]);
+    // A fast run you chose with no gate to verify it, or naming a risk area every mode reviews.
+    for (const [overrides, risk_areas] of [[{ gates: [] }, []], [{}, ["security"]], [{}, ["data"]]] as const) {
+      rmSync(join(h.repo, "app.txt"), { force: true });
+      withMode("fast", overrides as ConfigOverrides);
+      const before = fake.calls("code_reviewer").length;
+      expect(await start({ ...happy(), planner: [{ output: small("Demo plan", { risk_areas: [...risk_areas] }) }] })).toBe(0);
+      expect(fake.calls("code_reviewer").length, JSON.stringify(risk_areas)).toBe(before + 1);
+      expect(fake.calls("plan_reviewer")).toHaveLength(0);
+      // A mode you chose is known from the first plan: its text and its effort.
+      const planner = fake.calls("planner").at(-1)!;
+      expect(planner.prompt).toContain("## Pipeline mode: fast\nThe task is small, and the quality gates verify it.");
+      expect(flag(planner.args, "--effort")).toEqual(["low"]);
     }
-    expect(light.byRole).toEqual({ planner: expect.objectContaining({ calls: 1 }), plan_reviewer: expect.objectContaining({ calls: 1 }),
-      implementer: expect.objectContaining({ calls: 1 }), code_reviewer: expect.objectContaining({ calls: 1 }) });
-    expect(standard.byRole.plan_finalizer).toMatchObject({ calls: 1, tokens: 1234, unpricedCalls: 1 });
-    // The counts add up to the run's totals: no separate accounting.
-    for (const m of [standard, light]) {
-      expect(Object.values(m.byRole).reduce((n, u) => n + u.calls, 0)).toBe(m.agentCalls);
-      expect(Object.values(m.byRole).reduce((n, u) => n + u.tokens, 0)).toBe(m.tokens);
-      expect(Math.round(Object.values(m.byRole).reduce((n, u) => n + u.costUsd, 0) * 100) / 100).toBe(m.costUsd);
-    }
-    expect(light.profile).toEqual({ initial: "lightweight", final: "lightweight", escalations: [] });
-    expect(JSON.parse(readRun("metrics.json"))).toEqual(runMetrics(stateOf(h)));
-    expect(readRun("report.md")).toContain("## Profile and metrics\n- profile: lightweight\n- agent calls: 4 (planner 1 · 1,234 tokens (1 unpriced); plan critic 1 · 0 tokens · $0.01;");
-
-    // A planner that second-guesses a plan the critic approved costs standard a whole planning round more; lightweight none.
-    // The fake counts each role's calls across this test's runs: the first standard run took the sign-off's first answer.
-    const churn = { ...happy(), plan_finalizer: [{ output: approval(true) }, { output: approval(false, [issue("S1", "high", "name the helper after the module")]) },
-      { output: approval(true) }] };
-    const standardChurn = await measure("standard", churn);
-    const lightChurn = await measure("lightweight", churn);
-    expect([standardChurn.agentCalls, lightChurn.agentCalls, standardChurn.planningRounds, lightChurn.planningRounds]).toEqual([8, 4, 2, 1]);
-    expect(lightChurn).toMatchObject({ verification: "verified", review: "approved", steps: { critiques: 1, reviews: 1 } });
   });
 
-  it("tells the planner and critic what lightweight asks, and goes straight from the critic's approval to implementation", async () => {
-    withProfile("lightweight");
-    expect(await start(happy())).toBe(0);
-    expect(fake.calls("planner")[0]!.prompt).toContain("## Pipeline profile: lightweight\nThe task is expected to be small and clearly specified. Keep the plan short");
-    expect(fake.calls("plan_reviewer")[0]!.prompt).toContain("A plan you approve goes straight to implementation: there is no sign-off round after you.");
-    // No profile text where it asks nothing: the implementer and reviewer get the same prompts as in standard.
-    expect(fake.calls("implementer")[0]!.prompt).not.toContain("Pipeline profile");
-    expect(fake.calls("code_reviewer")[0]!.prompt).not.toContain("Pipeline profile");
-    expect(timeline()).toEqual(["PLAN Codex plan created", "PLAN_REVIEW Claude approved", "IMPLEMENT Claude completed", "VERIFY gates passed", "CODE_REVIEW Codex approved"]);
-    expect(readRun("plan.final.md")).toContain("final plan v1");
-    expect(h.events.find((e) => e.type === "run.started")).toMatchObject({ profile: "lightweight" });
-    expect(h.events.filter((e) => e.type === "phase.started").every((e) => e.type === "phase.started" && e.profile === "lightweight")).toBe(true);
-  });
-
-  it("moves to standard on a blocking plan issue, keeping the plan, the critique and the sessions, and signs the revision off", async () => {
-    withProfile("lightweight");
-    const scenario = {
-      ...happy(),
-      planner: [{ output: plan("v1") }, { output: plan("v2", { feedback_resolution: [{ issue_id: "C1", decision: "accepted", rationale: "handled" }] }) }],
-      plan_reviewer: [{ output: critique(false, [issue("C1", "high", "the plan never handles an empty app.txt")]) }, { output: critique(true) }],
-    };
-    expect(await start(scenario)).toBe(0);
-    expect(timeline()).toEqual(["PLAN Codex plan created", "PLAN_REVIEW Claude changes requested",
-      "PLAN_REVIEW orchestrator profile escalated", "PLAN Codex plan revised", "PLAN_REVIEW Claude approved", "PLAN_FINALIZE Codex plan finalized",
-      "IMPLEMENT Claude completed", "VERIFY gates passed", "CODE_REVIEW Codex approved"]);
-    expect(escalations()).toEqual(["lightweight>standard plan_blocking"]);
-    expect(stateOf(h).profile!.changes[0]).toMatchObject({ phase: "PLAN_REVIEW", round: 1, reason: "the plan critic raised 1 blocking issue(s) (C1)" });
-    // The planner goes on in its own session with the critique, told the run is now standard; nothing ran twice.
-    const second = fake.calls("planner")[1]!;
-    expect(second.resumed).toBe(fake.calls("planner")[0]!.session);
-    expect(second.prompt).toContain("## Pipeline profile: standard (escalated from lightweight)");
-    expect(second.prompt).toContain("the plan never handles an empty app.txt");
-    expect([fake.calls("implementer").length, fake.calls("code_reviewer").length]).toEqual([1, 1]);
-    expect(readRun("report.md")).toContain("- profile: standard (from lightweight)\n- escalated: lightweight → standard at PLAN_REVIEW round 1 (plan_blocking): " +
-      "the plan critic raised 1 blocking issue(s) (C1)");
-    expect(stateOf(h).verification!.status).toBe("verified");
-  });
-
-  it("never lets lightweight skip a fix round for a blocking review finding, and moves to standard when one round is not enough", async () => {
-    withProfile("lightweight");
-    const scenario = {
-      ...happy(),
-      implementer: [{ write: { "app.txt": "fixed\n" }, output: impl() }, { write: { "app.txt": "fixed\nv2\n" }, output: impl("completed", ["F1"]) },
-        { write: { "app.txt": "fixed\nv3\n" }, output: impl("completed", ["F1"]) }],
-      code_reviewer: [{ output: review(false, [finding("F1")]) }, { output: review(false, [finding("F1")]) }, { output: review(true, [], ["F1"]) }],
-    };
-    expect(await start(scenario)).toBe(0);
-    const reviews = timeline().filter((x) => x.startsWith("CODE_REVIEW"));
-    expect(reviews).toEqual(["CODE_REVIEW Codex changes requested", "CODE_REVIEW Codex changes requested", "CODE_REVIEW orchestrator profile escalated",
+  it("checks the plan in balanced only when it names a risk area, and reviews once the gates pass", async () => {
+    withMode("balanced");
+    expect(await start({ ...happy(), planner: [{ output: small() }] })).toBe(0);
+    expect(timeline()).toEqual(["PLAN Claude plan created", "PLAN orchestrator no plan check", "IMPLEMENT Claude completed", "VERIFY gates passed",
       "CODE_REVIEW Codex approved"]);
-    expect(escalations()).toEqual(["lightweight>standard review_rounds"]);
-    expect([fake.calls("implementer").length, fake.calls("code_reviewer").length, stateOf(h).verification!.status]).toEqual([3, 3, "verified"]);
-  });
-
-  it("escalates on a plan larger than a lightweight task, and on files the plan never named", async () => {
-    withProfile("lightweight");
-    const steps = Array.from({ length: 7 }, (_, i) => ({ id: `S${i + 1}`, description: `step ${i + 1}`, files: ["app.txt"] }));
-    expect(await start({ ...happy(), planner: [{ output: plan("big", { steps }) }] })).toBe(0);
-    expect(escalations()).toEqual(["lightweight>standard plan_size"]);
-    expect(timeline()).toContain("PLAN_FINALIZE Codex plan finalized");
-    expect(stateOf(h).profile!.changes[0]!.reason).toBe("the plan has 7 steps (a lightweight task has at most 6)");
-
     rmSync(join(h.repo, "app.txt"));
-    const sprawl = { "app.txt": "fixed\n", "src/a.ts": "a\n", "src/b.ts": "b\n", "docs/c.md": "c\n" };
-    expect(await start({ ...happy(), implementer: [{ write: sprawl, output: impl() }] })).toBe(0);
-    expect(escalations()).toEqual(["lightweight>standard unplanned_files"]);
-    expect(stateOf(h).profile!.changes[0]!.reason).toBe("round 1 changed 3 file(s) no step of the plan names (docs/c.md, src/a.ts, src/b.ts)");
+    expect(await start(happy())).toBe(0);
+    expect(timeline()).toEqual(["PLAN Claude plan created", "PLAN_REVIEW Codex approved", "IMPLEMENT Claude completed", "VERIFY gates passed",
+      "CODE_REVIEW Codex approved"]);
+    expect(flag(fake.calls("plan_reviewer")[0]!.args, "-c")).toContain("model_reasoning_effort=high");
   });
 
-  it("pauses for your decision on a requirements conflict and on a scope expansion in every profile", async () => {
-    const conflict = { id: "K1", description: "AC1 needs the old format, the task drops it", between: ["AC1", "task"] };
-    const landscape = issue("C2", "medium", "also verify the layout in landscape", "out_of_scope");
-    const widened = plan("v2", { feedback_resolution: [{ issue_id: "C1", decision: "accepted", rationale: "done" }, { issue_id: "C2", decision: "accepted", rationale: "cheap" }] });
-    for (const profile of ["lightweight", "standard", "thorough"] as const) {
-      withProfile(profile);
-      expect(await start({ ...happy(), plan_reviewer: [{ output: { ...critique(true), conflicts: [conflict] } }] })).toBe(2);
-      expect(stateOf(h).humanReview?.reason, profile).toBe("requirements_conflict");
-      expect(await start({ ...happy(), planner: [{ output: plan() }, { output: widened }],
-        plan_reviewer: [{ output: critique(false, [issue("C1"), landscape]) }] })).toBe(2);
-      expect(stateOf(h).humanReview?.reason, profile).toBe("scope_expansion");
-      fake.setScenario({});
-    }
-    expect(fake.calls("implementer")).toHaveLength(0);
-  });
-
-  it("goes deeper in thorough: a sign-off even when not required, a review even when gates fail, and prompts that ask for depth", async () => {
-    withProfile("thorough", { quality_gates: { require_plan_approval: false } });
+  it("goes deep: the verifier plans on its own, the builder merges, the verifier checks, you approve the plan, and failing gates are reviewed", async () => {
+    withMode("auto");
+    const merged = plan("merged", { risk_areas: ["security"], feedback_resolution: [] });
     const scenario = {
       ...happy(),
+      planner: [{ output: plan("v1", { risk_areas: ["security"] }) }, { output: merged }],
+      plan_proposer: [{ output: plan("the verifier's", { steps: [{ id: "S1", description: "check the input first", files: ["app.txt"] }] }) }],
       implementer: [{ write: { "app.txt": "broken\n" }, output: impl() }, { write: { "app.txt": "fixed\n" }, output: impl("completed", ["F1"]) }],
       code_reviewer: [{ output: review(false, [finding("F1")]) }, { output: review(true, [], ["F1"]) }],
     };
-    expect(await start(scenario)).toBe(0);
-    expect(timeline()).toEqual(["PLAN Codex plan created", "PLAN_REVIEW Claude approved", "PLAN_FINALIZE Codex plan finalized", "IMPLEMENT Claude completed",
-      "VERIFY gates failed", "CODE_REVIEW Codex changes requested", "IMPLEMENT Claude completed", "VERIFY gates passed", "CODE_REVIEW Codex approved"]);
-    expect(fake.calls("code_reviewer")[0]!.prompt).toContain("## Pipeline profile: thorough\nThe task is expected to be complex or risky: review in depth");
-    expect(fake.calls("planner")[0]!.prompt).toContain("Cover the architecture and the alternatives you rejected");
-    expect(escalations()).toEqual([]);
-    expect(stateOf(h).verification!.status).toBe("verified");
-  });
-
-  it("detects a planning loop that does not converge, even with renumbered issues, and stops before spending every round", async () => {
-    const stuck = (id: string) => critique(false, [issue(id, "high", "the plan never handles an empty app.txt")]);
-    const answer = (v: string) => plan(v, { feedback_resolution: [{ issue_id: "C1", decision: "disputed", rationale: "empty input cannot happen" }] });
-    const scenario = {
-      ...happy(),
-      planner: [{ output: plan("v1") }, { output: answer("v2") }, { output: answer("v3") }, { output: answer("v4") }],
-      // The same issue each time, renumbered once: one issue, never resolved.
-      plan_reviewer: [{ output: stuck("C1") }, { output: stuck("C4") }, { output: stuck("C1") }, { output: critique(true) }],
-    };
     expect(await start(scenario)).toBe(2);
     let st = stateOf(h);
-    expect(st.humanReview).toMatchObject({ reason: "planning_stalled", fromPhase: "PLAN_REVIEW", resumePhase: "IMPLEMENT" });
-    expect([st.planningRound, st.limits.planningRounds, fake.calls("plan_reviewer").length]).toEqual([3, 4, 3]);
-    expect(st.humanReview!.details).toEqual([
-      "C1 [high] the plan never handles an empty app.txt — raised in rounds 1, 2, 3; the plan answered: disputed (empty input cannot happen)",
-      "2 critique(s) in a row without progress (since round 2)",
-    ]);
-    expect(st.planCycles!.map((c) => c.progress)).toEqual([null, [], []]);
-    expect(readRun("report.md")).toContain("## Planning rounds\n- round 1: blocking C1\n- round 2: blocking C1 — no progress\n- round 3: blocking C1 — no progress");
-    // Your decision: implement the latest plan as it is, recorded as accepted by you.
+    expect(st.mode).toMatchObject({ name: "deep", reason: "the plan names the risk area(s) security" });
+    expect([st.limits.planningRounds, st.limits.reviewRounds]).toEqual([3, 3]);
+    expect(st.humanReview).toMatchObject({ reason: "plan_ready", resumePhase: "IMPLEMENT" });
+    expect(timeline()).toEqual(["PLAN Claude plan created", "PLAN orchestrator mode chosen", "PLAN_PROPOSAL Codex plan proposed", "PLAN Claude plans merged",
+      "PLAN_REVIEW Codex approved", "HUMAN_REVIEW orchestrator plan_ready"]);
+    // The verifier plans without the builder's plan, in a session of its own; the builder merges in its planning session.
+    const [proposal] = fake.calls("plan_proposer");
+    expect(proposal!.prompt).not.toContain("# Plan v1");
+    expect(proposal!.prompt).toContain("## Why a plan of your own");
+    const mergeTurn = fake.calls("planner")[1]!;
+    expect(mergeTurn.resumed).toBe(fake.calls("planner")[0]!.session);
+    expect(mergeTurn.prompt).toContain("## The verifier's own plan\nThe verifier wrote a plan of its own for this task, without seeing yours:");
+    expect(mergeTurn.prompt).toContain("check the input first");
+    expect(fake.calls("plan_reviewer")[0]!.resumed).toBe(proposal!.session);
+    expect(readRun("proposal.md")).toContain("# The verifier's plan:");
+    expect(fake.calls("implementer")).toHaveLength(0);
     expect(await resume(h, { decision: "resume" })).toBe(0);
     st = stateOf(h);
-    expect([st.phase, st.finalPlanVersion, st.planStall]).toEqual(["DONE", 3, null]);
-    expect(readRun("plan.final.md")).toContain("accepted by the human operator");
+    expect(timeline().slice(-5)).toEqual(["IMPLEMENT Claude completed", "VERIFY gates failed", "CODE_REVIEW Codex changes requested",
+      "IMPLEMENT Claude completed", "VERIFY gates passed", "CODE_REVIEW Codex approved"].slice(-5));
+    expect(timeline()).toContain("CODE_REVIEW Codex changes requested");
+    expect(fake.calls("code_reviewer")[0]!.prompt).toContain("## Pipeline mode: deep\nThe task is large or risky: review in depth");
+    // Every step at deep's effort, but the first plan, written before the mode was known.
+    for (const c of fake.calls().slice(1)) expect(flag(c.args, "--effort").concat(flag(c.args, "-c").filter((x) => x.startsWith("model_reasoning_effort"))), c.role)
+      .toEqual(c.backend === "claude" ? ["high"] : ["model_reasoning_effort=high"]);
+    expect(st.verification!.status).toBe("verified");
   });
 
-  it("keeps a resumed run's profile whatever the config says now, and runs an older run with none as standard", async () => {
-    withProfile("lightweight");
+  it("raises an auto run on a later plan, on files the plan never named, and on a critical finding, and never lowers it", async () => {
+    withMode("auto");
+    // A plan check that sent back a plan of the balanced kind, whose revision names security: deep from then on.
+    expect(await start({
+      ...happy(),
+      planner: [{ output: plan("v1") }, { output: plan("v2", { risk_areas: ["security"], feedback_resolution: [{ issue_id: "C1", decision: "accepted", rationale: "ok" }] }) }],
+      plan_reviewer: [{ output: critique(false, [issue("C1")]) }, { output: critique(true) }],
+    }, { pipeline: { mode: "auto", plan_approval: "never" } })).toBe(0);
+    expect(raises()).toEqual(["balanced>deep plan"]);
+    expect(stateOf(h).mode!.changes[0]).toMatchObject({ phase: "PLAN", round: 2, reason: "plan v2: the plan names the risk area(s) security" });
+    expect(stateOf(h).limits.planningRounds).toBe(3);
+
+    // A fast task whose code reaches beyond its plan.
+    rmSync(join(h.repo, "app.txt"));
+    fake.restart();
+    const sprawl = { "app.txt": "fixed\n", "src/a.ts": "a\n", "src/b.ts": "b\n", "docs/c.md": "c\n" };
+    expect(await start({ ...happy(), planner: [{ output: small() }], implementer: [{ write: sprawl, output: impl() }] }, { pipeline: { mode: "auto" } })).toBe(0);
+    expect(raises()).toEqual(["fast>balanced unplanned_files"]);
+    expect(stateOf(h).mode!.changes[0]!.reason).toBe("round 1 changed 3 file(s) no step of the plan names (docs/c.md, src/a.ts, src/b.ts)");
+    // Balanced now: the code is reviewed.
+    expect(timeline().at(-1)).toBe("CODE_REVIEW Codex approved");
+
+    // A critical finding raises any mode, yours too.
+    rmSync(join(h.repo, "app.txt"));
+    fake.restart();
+    withMode("balanced");
+    const scenario = {
+      ...happy(),
+      implementer: [{ write: { "app.txt": "fixed\n" }, output: impl() }, { write: { "app.txt": "fixed safely\n" }, output: impl("completed", ["F1"]) }],
+      code_reviewer: [{ output: review(false, [finding("F1", "critical")]) }, { output: review(true, [], ["F1"]) }],
+    };
+    expect(await start(scenario)).toBe(2);
+    expect(raises()).toEqual(["balanced>deep critical_finding"]);
+    expect(await resume(h, { decision: "resume" })).toBe(0);
+    expect(stateOf(h).mode).toMatchObject({ choice: "balanced", initial: "balanced", name: "deep" });
+  });
+
+  it("keeps a resumed run's mode whatever the config says now, and runs an older run's profile as its mode", async () => {
+    withMode("fast");
     fake.setScenario(happy());
     const { wf, bus } = newWorkflow(h, "Make app.txt fixed");
     bus.on((e) => {
-      if (e.type === "step.completed" && e.entry.phase === "PLAN" && e.entry.agent === "Codex") wf.requestStop();
+      if (e.type === "step.completed" && e.entry.phase === "PLAN") wf.requestStop();
     });
     expect(await wf.run()).toBe(130);
-    withProfile("thorough");
+    withMode("deep");
     h.events.length = 0;
     expect(await resume(h)).toBe(0);
-    expect(h.events).toContainEqual({ type: "warning", text: "this run keeps its pipeline profile, lightweight; pipeline.profile 'thorough' applies to new runs" });
-    expect(stateOf(h).profile).toEqual({ initial: "lightweight", name: "lightweight", changes: [] });
-    expect(timeline()).not.toContain("PLAN_FINALIZE Codex plan finalized");
+    expect(h.events).toContainEqual({ type: "warning", text: "this run keeps its pipeline mode, fast; pipeline.mode 'deep' applies to new runs" });
+    expect(stateOf(h).mode).toMatchObject({ choice: "fast", name: "fast", changes: [] });
+    expect(fake.calls("plan_proposer")).toHaveLength(0);
 
-    // An older run, stopped before profiles existed: it goes on as standard (with its sign-off), whatever the config says.
-    withProfile("lightweight");
+    // An older run, stopped at its plan's sign-off with the standard profile: it goes on as balanced, from the implementation.
+    rmSync(join(h.repo, "app.txt"));
+    fake.restart();
+    withMode("balanced");
     fake.setScenario(happy());
     const older = newWorkflow(h, "Make app.txt fixed");
     older.bus.on((e) => {
-      if (e.type === "step.completed" && e.entry.phase === "PLAN" && e.entry.agent === "Codex") older.wf.requestStop();
+      if (e.type === "step.completed" && e.entry.phase === "PLAN_REVIEW") older.wf.requestStop();
     });
     expect(await older.wf.run()).toBe(130);
     const path = join(runDirOf(h), "state.json");
     const st = JSON.parse(readFileSync(path, "utf8"));
-    delete st.profile;
+    delete st.mode;
+    st.profile = { initial: "standard", name: "standard", changes: [] };
+    st.phase = "PLAN_FINALIZE";
+    st.finalPlanVersion = null;
+    st.finalPlanHash = null;
     writeFileSync(path, JSON.stringify(st));
+    withMode("fast");
     expect(await resume(h)).toBe(0);
-    expect(stateOf(h).profile).toEqual({ initial: "standard", name: "standard", changes: [] });
-    expect(timeline()).toContain("PLAN_FINALIZE Codex plan finalized");
+    expect(stateOf(h).mode).toMatchObject({ name: "balanced", initial: "balanced", changes: [] });
+    expect(stateOf(h).phase).toBe("DONE");
+    expect(readRun("plan.final.md")).toContain("final plan v1");
   });
 
-  it("keeps the budget and the circuit breakers in lightweight", async () => {
-    withProfile("lightweight", { limits: { max_run_agent_calls: 2 } });
+  it("stops for your decision on a requirements conflict, also with no plan check, and on a scope expansion", async () => {
+    const conflict = { id: "K1", description: "AC1 needs the old format, the task drops it", between: ["AC1", "task"] };
+    const landscape = issue("C2", "medium", "also verify the layout in landscape", "out_of_scope");
+    const widened = plan("v2", { feedback_resolution: [{ issue_id: "C1", decision: "accepted", rationale: "done" }, { issue_id: "C2", decision: "accepted", rationale: "cheap" }] });
+    withMode("balanced");
+    expect(await start({ ...happy(), plan_reviewer: [{ output: { ...critique(true), conflicts: [conflict] } }] })).toBe(2);
+    expect(stateOf(h).humanReview?.reason).toBe("requirements_conflict");
+    fake.restart();
+    expect(await start({ ...happy(), planner: [{ output: plan() }, { output: widened }], plan_reviewer: [{ output: critique(false, [issue("C1"), landscape]) }] })).toBe(2);
+    expect(stateOf(h).humanReview?.reason).toBe("scope_expansion");
+    // Fast checks no plan, yet a required gate the plan leaves failing is still yours to settle before any code.
+    fake.restart();
+    withMode("fast");
+    const leaves = small("Demo plan", { baseline_failures: [{ gate: "check", in_scope: false, rationale: "not this task's" }] });
+    expect(await start({ ...happy(), planner: [{ output: leaves }] })).toBe(2);
+    expect(stateOf(h).humanReview).toMatchObject({ reason: "requirements_conflict", details: [expect.stringContaining("the required gate 'check' fails before any change")] });
+    expect(fake.calls("implementer")).toHaveLength(0);
+  });
+
+  it("keeps the budget and the circuit breakers in fast", async () => {
+    withMode("fast", { limits: { max_run_agent_calls: 1 } });
     expect(await start(happy())).toBe(2);
     expect(stateOf(h).humanReview).toMatchObject({ reason: "budget_exhausted", resumePhase: "IMPLEMENT" });
     expect(fake.calls("implementer")).toHaveLength(0);
 
-    withProfile("lightweight");
+    fake.restart();
+    withMode("fast");
     expect(await start({ ...happy(), implementer: [{ output: impl("blocked", [], "API key needed") }] })).toBe(2);
     expect(stateOf(h).humanReview!.reason).toBe("implementer_blocked");
-    expect(escalations()).toEqual(["lightweight>standard implementer_blocked"]);
-    // Nothing new: the implementer does not run again, whichever profile the run is in.
+    // Nothing new: the implementer does not run again, whichever mode the run is in.
     expect(await resume(h, { decision: "resume" })).toBe(2);
     expect(stateOf(h).humanReview!.reason).toBe("no_progress");
     expect(fake.calls("implementer")).toHaveLength(1);
+  });
+
+  it("stops not done once the mode's fix rounds are spent, and goes on with as many again when you resume", async () => {
+    withMode("fast");
+    expect(await start(stuck(), { pipeline: { mode: "fast", ...rounds(1, 1) } })).toBe(2);
+    let st = stateOf(h);
+    expect(st.humanReview).toMatchObject({ reason: "fix_rounds", resumePhase: "IMPLEMENT" });
+    expect(st.humanReview!.message).toContain("not done: the review still blocks after 1 fix round(s), the most the fast mode allows. Nothing was waived.");
+    expect([st.fixRounds, st.implRound, fake.calls("code_reviewer").length]).toEqual([1, 2, 2]);
+    expect(await resume(h, { decision: "resume" })).toBe(2);
+    st = stateOf(h);
+    expect([st.humanReview?.reason, st.fixRounds, st.limits.reviewRounds, st.implRound]).toEqual(["fix_rounds", 2, 2, 3]);
+  });
+
+  it("benchmark: the same small task costs fast the fewest calls, and every required check still holds", async () => {
+    const tiny = { ...happy(), planner: [{ output: small() }] };
+    const fast = await measure("fast", tiny);
+    const balanced = await measure("balanced", happy());
+    const deep = await measure("deep", happy());
+    expect([fast.agentCalls, balanced.agentCalls, deep.agentCalls]).toEqual([2, 4, 6]);
+    expect(fast.steps).toMatchObject({ plans: 1, proposals: 0, critiques: 0, implementations: 1, reviews: 0 });
+    expect(deep.steps).toMatchObject({ plans: 2, proposals: 1, critiques: 1, implementations: 1, reviews: 1 });
+    for (const m of [fast, balanced, deep]) {
+      expect(m).toMatchObject({ outcome: "DONE", verification: "verified", requiredGates: "passed", decisions: 0, swapped: false, fixRounds: 0 });
+      expect(Object.values(m.byRole).reduce((n, u) => n + u.calls, 0)).toBe(m.agentCalls);
+      expect(Object.values(m.byRole).reduce((n, u) => n + u.tokens, 0)).toBe(m.tokens);
+    }
+    expect([fast.review, balanced.review, fast.firstPassReview, balanced.firstPassReview]).toEqual(["none", "approved", null, true]);
+    expect(fast.mode).toEqual({ choice: "fast", initial: "fast", final: "fast", changes: [] });
+    expect(JSON.parse(readRun("metrics.json"))).toEqual(runMetrics(stateOf(h)));
   });
 });
 
 describe("Workflow: usage by CLI", () => {
   it("counts each CLI's calls apart, names the CLI of every step, and says nothing more by default", async () => {
     expect(await start(happy())).toBe(0);
-    // Three Codex calls (1,234 tokens each, no cost reported) and two Claude calls ($0.01 each, no tokens).
+    // Two Codex calls, the verifier's (1,234 tokens each, no cost reported), and two Claude calls, the builder's ($0.01 each, no tokens).
     expect(stateOf(h).usageByAgent).toEqual({
-      codex: { calls: 3, tokens: 3702, costUsd: 0, unpricedCalls: 3 },
+      codex: { calls: 2, tokens: 2468, costUsd: 0, unpricedCalls: 2 },
       claude: { calls: 2, tokens: 0, costUsd: 0.02, unpricedCalls: 0 },
     });
     const backends = h.events.flatMap((e) => (e.type === "step.completed" && e.backend ? [`${e.entry.phase} ${e.backend}`] : []));
-    expect(backends).toEqual(expect.arrayContaining(["PLAN codex", "IMPLEMENT claude", "CODE_REVIEW codex"]));
+    expect(backends).toEqual(expect.arrayContaining(["PLAN claude", "PLAN_REVIEW codex", "IMPLEMENT claude", "CODE_REVIEW codex"]));
     expect(h.events.some((e) => e.type === "usage.summary")).toBe(false);
-    expect(readRun("report.md")).toContain("by CLI: Claude $0.02, 2 calls · Codex 4k tok, 3 calls");
+    expect(readRun("report.md")).toContain("by CLI: Claude $0.02, 2 calls · Codex 2k tok, 2 calls");
   });
 
   it("with display.usage_summary on, ends a run (done or stopped) with what it used by CLI", async () => {
@@ -2243,48 +2290,44 @@ describe("Workflow: the run's budget", () => {
   const decisionItems = () => messages().filter((m) => m.kind === "decision").map((m) => m.items);
 
   it("runs as before within its budget, shows it at every step, warns near a limit, and reports what it used", async () => {
-    expect(await start(happy(), { limits: { max_run_tokens: 100_000, max_run_cost_usd: 1, max_run_agent_calls: 6, max_run_minutes: 60 } })).toBe(0);
+    expect(await start(happy(), { limits: { max_run_tokens: 100_000, max_run_cost_usd: 1, max_run_agent_calls: 5, max_run_minutes: 60 } })).toBe(0);
     const st = stateOf(h);
-    // Three Codex calls (1,234 tokens each, no cost reported) and two Claude calls ($0.01 each).
-    expect([st.agentCalls, st.unpricedCalls, st.tokens, st.costUsd]).toEqual([5, 3, 3702, 0.02]);
-    expect(st.budget).toEqual({ limits: { tokens: 100_000, cost: 1, calls: 6, minutes: 60 }, warned: ["calls"] });
-    expect(budgetWarnings()).toEqual(["budget: 5 of 6 agent calls used (83%, limits.max_run_agent_calls); the run stops for your decision when it is reached"]);
+    // Two Codex calls (1,234 tokens each, no cost reported) and two Claude calls ($0.01 each).
+    expect([st.agentCalls, st.unpricedCalls, st.tokens, st.costUsd]).toEqual([4, 2, 2468, 0.02]);
+    expect(st.budget).toEqual({ limits: { tokens: 100_000, cost: 1, calls: 5, minutes: 60 }, warned: ["calls"] });
+    expect(budgetWarnings()).toEqual(["budget: 4 of 5 agent calls used (80%, limits.max_run_agent_calls); the run stops for your decision when it is reached"]);
     const phases = h.events.flatMap((e) => (e.type === "phase.started" ? [e] : []));
-    expect(phases[0]!.budget!.lines.map((l) => [l.key, l.used, l.limit])).toEqual([["tokens", 0, 100_000], ["cost", 0, 1], ["calls", 0, 6], ["minutes", 0, 60]]);
-    expect(phases.at(-1)!.budget).toMatchObject({ unpricedCalls: 2, lines: expect.arrayContaining([{ key: "calls", used: 4, limit: 6 }]) });
+    expect(phases[0]!.budget!.lines.map((l) => [l.key, l.used, l.limit])).toEqual([["tokens", 0, 100_000], ["cost", 0, 1], ["calls", 0, 5], ["minutes", 0, 60]]);
+    expect(phases.at(-1)!.budget).toMatchObject({ unpricedCalls: 1, lines: expect.arrayContaining([{ key: "calls", used: 3, limit: 5 }]) });
     // Codex's missing cost is said, never counted as zero; the notice is not one of the run's warnings.
     expect(h.events).toContainEqual({ type: "warning", text: expect.stringContaining("Codex reports none, so the cost of its calls is not in it") });
     expect(st.warnings.some((w) => w.includes("Codex reports none"))).toBe(false);
     const report = readRun("report.md");
-    expect(report).toContain("- **Usage:** 3,702 tokens · reported cost $0.02 (3 call(s) reported no cost, as Codex never does: the real cost is higher) · 5 agent call(s)");
-    expect(report).toContain("## Budget\n- 3,702 of 100,000 tokens (3%, limits.max_run_tokens)\n- $0.02 of $1.00 reported cost (2%, limits.max_run_cost_usd)\n- 5 of 6 agent calls (83%, limits.max_run_agent_calls)");
-    // Claude is capped at what the run has left: all of it first, then less the critic's cost.
+    expect(report).toContain("- **Usage:** 2,468 tokens · reported cost $0.02 (2 call(s) reported no cost, as Codex never does: the real cost is higher) · 4 agent call(s)");
+    expect(report).toContain("## Budget\n- 2,468 of 100,000 tokens (2%, limits.max_run_tokens)\n- $0.02 of $1.00 reported cost (2%, limits.max_run_cost_usd)\n- 4 of 5 agent calls (80%, limits.max_run_agent_calls)");
+    // Claude is capped at what the run has left: all of it first, then less the plan's cost.
     const cap = (role: string) => { const a = fake.calls(role)[0]!.args; return a[a.indexOf("--max-budget-usd") + 1]; };
-    expect([cap("plan_reviewer"), cap("implementer")]).toEqual(["1", "0.99"]);
+    expect([cap("planner"), cap("implementer")]).toEqual(["1", "0.99"]);
   });
 
   it("stops before the next step once a limit is reached, keeps everything, and goes on only when you allow it", async () => {
     expect(await start(happy(), { limits: { max_run_tokens: 1000 } })).toBe(2);
     let st = stateOf(h);
     expect(st.phase).toBe("HUMAN_REVIEW");
-    expect(st.humanReview).toMatchObject({ reason: "budget_exhausted", fromPhase: "PLAN_REVIEW", resumePhase: "PLAN_REVIEW" });
+    expect(st.humanReview).toMatchObject({ reason: "budget_exhausted", fromPhase: "IMPLEMENT", resumePhase: "IMPLEMENT" });
     expect(st.humanReview!.message).toContain("the run reached its budget: 1,234 of 1,000 tokens (limits.max_run_tokens)");
     expect(st.humanReview!.details[0]).toContain("reached (tokens are known when a call ends");
-    expect(fake.calls().map((c) => c.role)).toEqual(["planner"]);
-    expect(existsSync(join(runDirOf(h), "plan.v1.md"))).toBe(true);
+    expect(fake.calls().map((c) => c.role)).toEqual(["planner", "plan_reviewer"]);
+    expect(existsSync(join(runDirOf(h), "plan.final.md"))).toBe(true);
     expect(readRun("report.md")).toContain("1,234 of 1,000 tokens (123%, limits.max_run_tokens): reached");
-    // `duo resume --decision resume`: one more allowance (1,000 tokens from what it used), then it stops again.
-    expect(await resume(h, { decision: "resume" })).toBe(2);
-    st = stateOf(h);
-    expect(st.humanReview).toMatchObject({ reason: "budget_exhausted", resumePhase: "IMPLEMENT" });
-    expect(fake.calls().map((c) => c.role)).toEqual(["planner", "plan_reviewer", "plan_finalizer"]);
+    // `duo resume --decision resume`: one more allowance (1,000 tokens from what it used), enough for the rest.
     expect(await resume(h, { decision: "resume" })).toBe(0);
     st = stateOf(h);
     expect(st.phase).toBe("DONE");
     // Every step ran once: a stop never re-ran work that was done.
-    expect(fake.calls().map((c) => c.role)).toEqual(["planner", "plan_reviewer", "plan_finalizer", "implementer", "code_reviewer"]);
-    expect(decisionItems()).toEqual([["tokens limit raised to 2234"], ["tokens limit raised to 3468"]]);
-    expect(st.budget!.limits.tokens).toBe(3468);
+    expect(fake.calls().map((c) => c.role)).toEqual(["planner", "plan_reviewer", "implementer", "code_reviewer"]);
+    expect(decisionItems()).toEqual([["tokens limit raised to 2234"]]);
+    expect(st.budget!.limits.tokens).toBe(2234);
   });
 
   it("never starts an agent call past the call limit, a retry included, and stops for a decision rather than an error", async () => {
@@ -2328,13 +2371,14 @@ describe("Workflow: the run's budget", () => {
   it("counts the cost the CLIs report, caps Claude at what is left, and says how much Codex left out", async () => {
     expect(await start(happy(), { limits: { max_run_cost_usd: 0.015 } })).toBe(2);
     const st = stateOf(h);
-    expect([st.costUsd, st.unpricedCalls]).toEqual([0.02, 2]);
+    expect([st.costUsd, st.unpricedCalls]).toEqual([0.02, 1]);
     expect(st.humanReview).toMatchObject({ reason: "budget_exhausted", resumePhase: "VERIFY" });
-    expect(st.humanReview!.details).toContain("2 agent call(s) reported no cost (Codex never does): the run's real cost is higher than the reported one");
+    expect(st.humanReview!.details).toContain("1 agent call(s) reported no cost (Codex never does): the run's real cost is higher than the reported one");
     const capOf = (role: string) => { const a = fake.calls(role)[0]!.args; return a[a.indexOf("--max-budget-usd") + 1]; };
     // Never less than a cent: Claude stops a call that would spend more than is left.
-    expect([capOf("plan_reviewer"), capOf("implementer")]).toEqual(["0.01", "0.01"]);
-    expect(fake.calls("plan_finalizer")[0]!.args).not.toContain("--max-budget-usd");
+    expect([capOf("planner"), capOf("implementer")]).toEqual(["0.01", "0.01"]);
+    expect(fake.calls("plan_reviewer")[0]!.args).not.toContain("--max-budget-usd");
+    expect(fake.calls("code_reviewer")).toHaveLength(0);
   });
 });
 
@@ -2354,7 +2398,7 @@ describe("Workflow: questions for the user", () => {
     expect(await start({ ...happy(), planner: [{ output: plannerAsk() }, { output: plan() }] })).toBe(0);
     const st = stateOf(h);
     // Nothing else ran between the question and the answer; then the pipeline goes on as for any plan.
-    expect(fake.calls().map((c) => c.role)).toEqual(["planner", "planner", "plan_reviewer", "plan_finalizer", "implementer", "code_reviewer"]);
+    expect(fake.calls().map((c) => c.role)).toEqual(["planner", "planner", "plan_reviewer", "implementer", "code_reviewer"]);
     expect([st.planningRound, st.planVersion, st.finalPlanVersion]).toEqual([1, 1, 1]);
     expect(st.planStall ?? null).toBeNull();
     expect(clarifier.seen).toHaveLength(1);
@@ -2366,13 +2410,13 @@ describe("Workflow: questions for the user", () => {
     expect(plannerCalls()[1]!.prompt).toContain("## New answers from the user to questions the agents asked");
     expect(plannerCalls()[1]!.prompt).toContain("Which database?\n  → SQLite");
     expect(fake.calls("plan_reviewer")[0]!.prompt).toContain("Which database?\n  → SQLite");
-    // The implementer goes on in the critic's session, which was given the answer: it is not repeated, and the session says it holds it.
-    expect(fake.calls("implementer")[0]!.prompt).not.toContain("Which database?");
-    expect(st.sessions?.[SHARED_SESSION]?.clarifications).toEqual([st.clarifications![0]!.id]);
-    expect(fake.calls("code_reviewer")[0]!.prompt).toContain("Which database?\n  → SQLite");
+    // The implementer goes on in the builder's session and the reviewer in the verifier's, each given the answer: it is not
+    // repeated, and each session says it holds it.
+    for (const role of ["implementer", "code_reviewer"]) expect(fake.calls(role)[0]!.prompt, role).not.toContain("Which database?");
+    expect([st.sessions?.builder?.clarifications, st.sessions?.verifier?.clarifications]).toEqual([[st.clarifications![0]!.id], [st.clarifications![0]!.id]]);
     // Usage is recorded for both planner calls, and the question is a step of the log, not a plan version.
     expect(st.usageByRole?.planner?.calls).toBe(2);
-    expect(st.agentCalls).toBe(6);
+    expect(st.agentCalls).toBe(5);
     expect(st.history.map((x) => `${x.phase}:${x.status}`)).toContain("PLAN:questions asked");
     expect(st.history.map((x) => `${x.phase}:${x.status}`)).toContain("HUMAN_REVIEW:questions answered");
     expect(existsSync(join(runDirOf(h), "plan.v1.json"))).toBe(true);
@@ -2386,7 +2430,7 @@ describe("Workflow: questions for the user", () => {
     h.clarifier = clarifier;
     expect(await start(happy())).toBe(0);
     expect(clarifier.seen).toEqual([]);
-    expect(fake.calls().map((c) => c.role)).toEqual(["planner", "plan_reviewer", "plan_finalizer", "implementer", "code_reviewer"]);
+    expect(fake.calls().map((c) => c.role)).toEqual(["planner", "plan_reviewer", "implementer", "code_reviewer"]);
     expect(stateOf(h).clarifications).toBeUndefined();
     // The planner is told to look in the repository first and ask only what only the user can say.
     expect(plannerCalls()[0]!.prompt).toContain("Look in the repository first: do not ask what its code, tests, docs or configuration can tell you");
@@ -2533,8 +2577,10 @@ describe("Workflow: questions for the user", () => {
     // One implementer call: the answer came back to the same turn, not to a new one.
     expect(fake.calls("implementer")).toHaveLength(1);
     expect(fake.calls("implementer")[0]!.args[fake.calls("implementer")[0]!.args.indexOf("--permission-prompts") + 1]).toBe("host");
-    // The critic was offered the tool; the implementer continues its session with its own rule for an answer that changes the scope.
-    expect(fake.calls("plan_reviewer")[0]!.prompt).toContain("You may use the AskUserQuestion tool");
+    // The builder plans without the tool (its questions are its plan's result), then continues its session as the implementer,
+    // offered the tool with its own rule for an answer that changes the scope.
+    expect(fake.calls("planner")[0]!.prompt).toContain("Do not use the AskUserQuestion tool in this call");
+    expect(fake.calls("implementer")[0]!.prompt).toContain("You may use the AskUserQuestion tool");
     expect(fake.calls("implementer")[0]!.prompt).toContain("report `blocked` with that as the blocking reason");
     // The answer is information for the roles that follow: the code reviewer sees it too.
     expect(fake.calls("code_reviewer")[0]!.prompt).toContain("Which flag should the build use?\n  → --fast");

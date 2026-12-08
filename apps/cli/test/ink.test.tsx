@@ -155,7 +155,7 @@ describe("Ink components", () => {
       { type: "step.completed", entry: entry("PLAN_REVIEW", "approved", "2 issue(s), 0 blocking"), durationSec: 48, costUsd: 0.17 },
     ]);
     const frame = render(<StepBlock step={lastStep(s)} />).lastFrame()!;
-    for (const text of ["PLAN_REVIEW r1", "Claude (plan critic)", "48s · $0.17", "Read  calc.py ✓", "Claude → Codex  approved · 2 suggestion(s)", "[low] C1 add a negative test"]) {
+    for (const text of ["PLAN_REVIEW r1", "Claude (verifier · plan check)", "48s · $0.17", "Read  calc.py ✓", "Claude → Codex  approved · 2 suggestion(s)", "[low] C1 add a negative test"]) {
       expect(frame).toContain(text);
     }
   });
@@ -230,7 +230,7 @@ describe("Ink components", () => {
     await wait();
     const frame = app.lastFrame()!;
     // Each CLI's part named, Claude first, the running call's included.
-    for (const text of ["PLAN ✓", "IMPLEMENT ● r2", "plan 1/4 · impl 2/5", "Claude (implementer)", "Bash  npm test", "Claude $0.41 · Codex 1k tok"]) expect(frame).toContain(text);
+    for (const text of ["PLAN ✓", "IMPLEMENT ● r2", "plan 1/4 · fix 2/5", "Claude (builder · implement)", "Bash  npm test", "Claude $0.41 · Codex 1k tok"]) expect(frame).toContain(text);
     app.unmount();
   });
 
@@ -248,7 +248,7 @@ describe("Ink components", () => {
     const answers: unknown[] = [];
     const ui = render(<PermissionPrompt ask={{ role: "implementer", agent: "claude", request: { ...ask("p1"), blockedPath: "build/out.js" } }} onAnswer={(a) => answers.push(a)} />);
     const frame = ui.lastFrame()!;
-    for (const text of ["Claude (implementer) asks to use Bash", "Bash  npm test", "Run the test suite", "build/out.js", "❯ Allow once",
+    for (const text of ["Claude (builder · implement) asks to use Bash", "Bash  npm test", "Run the test suite", "build/out.js", "❯ Allow once",
       "Always allow Bash(npm test:*)", ".claude/settings.local.json", "Deny", "Deny with a message"]) expect(frame).toContain(text);
     await wait();
     ui.stdin.write("\u001B[B");
@@ -308,7 +308,7 @@ describe("Ink components", () => {
     bus.emit(phase("PLAN", "planner", "codex"));
     await wait();
     const running = app.lastFrame()!;
-    for (const text of ["› Add JWT auth", "── run r1 ──", "Codex (planner)", "next step", "Esc stops"]) expect(running).toContain(text);
+    for (const text of ["› Add JWT auth", "── run r1 ──", "Codex (builder · plan)", "next step", "Esc stops"]) expect(running).toContain(text);
     app.stdin.write("\u001B");
     await wait();
     expect(escapes).toBe(1);
@@ -684,7 +684,7 @@ describe("questions from the agents", () => {
   it("shows the whole question: header, each option with its description, multiple choice and the way to write your own — and no 'always allow'", () => {
     const ui = render(<QuestionPrompt request={asking()} onSubmit={noop} onLater={noop} onDismiss={noop} />);
     const frame = ui.lastFrame()!;
-    for (const text of ["Claude (implementer) asks you 2 questions", "1 of 2", "[Database] Which database?", "Choose one; add details, or write your own answer.", "( ) SQLite",
+    for (const text of ["Claude (builder · implement) asks you 2 questions", "1 of 2", "[Database] Which database?", "Choose one; add details, or write your own answer.", "( ) SQLite",
       "one file, no server", "( ) Postgres", "a server for concurrent writers", "Details, or another answer…", "Submit answers", "Answer later", "Don't answer"]) expect(frame).toContain(text);
     expect(frame).not.toMatch(/always allow/i);
     expect(frame).not.toContain("(•)");

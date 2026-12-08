@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import YAML from "yaml";
 import { CLAUDE_EFFORTS, CODEX_EFFORTS, type CodexPermission, type PermissionMode, type SettingCommand } from "../chat/commands.js";
-import { AGENT_ROLES, ConfigError, configFromFiles, EFFORTS, isModelName, PROFILES, type AgentRole, type Backend, type ConfigData } from "./config.js";
+import { AGENT_ROLES, ConfigError, configFromFiles, EFFORTS, isModelName, MODE_CHOICES, MODES, PLAN_APPROVALS, REPLACED_KEYS, SIDES, stepBackend, type AgentRole, type Backend, type ConfigData } from "./config.js";
 import { ENV_NAME, RESEARCH_DEFAULTS, RESOLVERS, UNTIL_AGREED } from "../research/config.js";
 import { atomicWrite } from "../workflow/state.js";
 
@@ -226,7 +226,7 @@ export function withChange(changes: SettingChange[], change: SettingChange): Set
 
 // ------------------------------------------------------------------ the keys the desktop's Settings change
 export type SettingKind =
-  | "bin" | "model" | "effort" | "args" | "budget" | "prompts" | "toggle" | "backend" | "profile" | "positive" | "count" | "limit"
+  | "bin" | "model" | "effort" | "args" | "budget" | "prompts" | "toggle" | "backend" | "mode" | "approval" | "positive" | "count" | "limit"
   // A research loop a critic ends: a number of versions, or until_agreed.
   | "rounds"
   // research.limits.max_fix_rounds: a number of fix rounds (0: none), or until_agreed.
@@ -247,7 +247,7 @@ export interface SettingKey {
 }
 
 const LIMIT_KEYS: Array<[keyof ConfigData["limits"], "positive" | "count" | "limit" | "budget"]> = [
-  ["max_planning_rounds", "positive"], ["max_review_rounds", "positive"], ["max_discussion_rounds", "positive"], ["max_retries", "count"],
+  ["max_planning_rounds", "positive"], ["max_discussion_rounds", "positive"], ["max_retries", "count"],
   ["max_consecutive_gate_failures", "positive"], ["agent_timeout_sec", "positive"], ["agent_idle_timeout_sec", "count"], ["gate_timeout_sec", "positive"],
   ["max_diff_chars", "positive"], ["max_gate_output_chars", "positive"],
   ["max_run_tokens", "limit"], ["max_run_cost_usd", "budget"], ["max_run_agent_calls", "limit"], ["max_run_minutes", "limit"],
@@ -282,9 +282,13 @@ export const SETTING_KEYS: SettingKey[] = [
   // Structured questions from the agents; independent of permission prompts (it never allows a tool).
   { key: "clarification.enabled", path: ["clarification", "enabled"], kind: "toggle", live: "next-call", removable: false },
   { key: "display.usage_summary", path: ["display", "usage_summary"], kind: "toggle", live: "next-call", removable: false },
-  // A run keeps the profile it started with: a change applies to the runs started after it.
-  { key: "pipeline.profile", path: ["pipeline", "profile"], kind: "profile", live: "next-run", removable: false },
-  ...AGENT_ROLES.map((role): SettingKey => ({ key: `agents.${role}`, path: ["agents", role], kind: "backend", live: "next-run", removable: false })),
+  // A run keeps the mode it started with, its builder and verifier, and its limits: a change applies to the runs started after it.
+  { key: "pipeline.mode", path: ["pipeline", "mode"], kind: "mode", live: "next-run", removable: false },
+  { key: "pipeline.plan_approval", path: ["pipeline", "plan_approval"], kind: "approval", live: "next-run", removable: false },
+  ...MODES.flatMap((mode): SettingKey[] => (["plan_versions", "fix_rounds"] as const).map((name) => ({
+    key: `pipeline.modes.${mode}.${name}`, path: ["pipeline", "modes", mode, name], kind: "positive", live: "next-run", removable: false,
+  }))),
+  ...SIDES.map((side): SettingKey => ({ key: `agents.${side}`, path: ["agents", side], kind: "backend", live: "next-run", removable: false })),
   ...LIMIT_KEYS.map(([name, kind]): SettingKey => ({ key: `limits.${name}`, path: ["limits", name], kind, live: "next-run", removable: false })),
   // Research mode: a run keeps the configuration it started with (its config.json, also on resume), so these reach the
   // runs started after them. Who plays which role (research.members) is edited in the files only; a member's model,
@@ -326,8 +330,10 @@ export function checkSettingValue(k: SettingKey, value: unknown): string | null 
       return typeof value === "boolean" ? null : `${k.key} must be true or false`;
     case "backend":
       return value === "codex" || value === "claude" ? null : `${k.key} must be one of codex, claude`;
-    case "profile":
-      return (PROFILES as readonly unknown[]).includes(value) ? null : `${k.key} must be one of ${PROFILES.join(", ")}`;
+    case "mode":
+      return (MODE_CHOICES as readonly unknown[]).includes(value) ? null : `${k.key} must be one of ${MODE_CHOICES.join(", ")}`;
+    case "approval":
+      return (PLAN_APPROVALS as readonly unknown[]).includes(value) ? null : `${k.key} must be one of ${PLAN_APPROVALS.join(", ")}`;
     case "positive":
       if (k.max) return Number.isInteger(value) && (value as number) >= 1 && (value as number) <= k.max ? null : `${k.key} must be an integer between 1 and ${k.max}`;
       return Number.isInteger(value) && (value as number) >= 1 && (value as number) <= 1e9 ? null : `${k.key} must be a positive integer`;
@@ -402,17 +408,17 @@ export function describeSettings(cfg: ConfigData): string {
     `Claude  model: ${v.claude.model ?? "default"} · effort: ${v.claude.effort ?? "default"} · ` +
       `mode: ${v.claude.mode} · allow: ${list(v.claude.allow)} · deny: ${list(v.claude.deny)} · add-dir: ${list(v.claude.addDirs)}`,
     `Codex   model: ${v.codex.model ?? "default"} · effort: ${v.codex.effort ?? "default"} · permissions: ${v.codex.permissions}`,
-    `Roles   planner: ${a.planner} · plan critic: ${a.plan_reviewer} · implementer: ${a.implementer} · code reviewer: ${a.code_reviewer}`,
+    `Agents  builder: ${a.builder} · verifier: ${a.verifier} · pipeline mode: ${cfg.pipeline.mode} · plan approval: ${cfg.pipeline.plan_approval}`,
     ...stepsLine(cfg),
   ].join("\n");
 }
 
-const STEP_NAMES: Record<AgentRole, string> = { planner: "planner", plan_reviewer: "plan critic", implementer: "implementer", code_reviewer: "code reviewer" };
+const STEP_NAMES: Record<AgentRole, string> = { planner: "planning", plan_reviewer: "plan check", implementer: "implementation", code_reviewer: "code review" };
 
 /** The steps whose CLI gives them a model or effort of their own, as one line; none when no step has one. */
 function stepsLine(cfg: ConfigData): string[] {
   const steps = AGENT_ROLES.flatMap((role) => {
-    const cli = cfg[cfg.agents[role]];
+    const cli = cfg[stepBackend(cfg, role)];
     const own = [cli.role_models[role], cli.role_efforts[role] ? `effort ${cli.role_efforts[role]}` : null].filter(Boolean);
     return own.length ? [`${STEP_NAMES[role]}: ${own.join(", ")}`] : [];
   });
@@ -478,6 +484,8 @@ export function saveSettings(file: string, cfg: ConfigData, paths: string[][]): 
     const value = valueAt(cfg, path);
     if (value === undefined) deleteKey(doc, path);
     else doc.setIn(path, structuredClone(value));
+    // The key's older spelling (agentduo 0.19) would say otherwise in the same file: it goes.
+    for (const old of REPLACED_KEYS[path.join(".")] ?? []) if (doc.hasIn(old)) deleteKey(doc, [...old]);
   }
   atomicWrite(file, configText(doc));
 }
@@ -491,7 +499,7 @@ export function clearSettings(file: string, paths: string[][]): boolean {
   if (!existsSync(file)) return false;
   const doc = configDocument(file);
   let changed = false;
-  for (const path of paths) {
+  for (const path of paths.flatMap((p) => [p, ...(REPLACED_KEYS[p.join(".")] ?? []).map((old) => [...old])])) {
     if (!doc.hasIn(path)) continue;
     deleteKey(doc, path);
     changed = true;

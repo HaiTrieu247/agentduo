@@ -3,7 +3,7 @@ import { isAbsolute, join, posix, relative } from "node:path";
 import { runProcess } from "../agents/process.js";
 import { resolveBinary } from "../agents/resolve.js";
 import { loadSchema, SCHEMA_NAMES, strictProblems } from "../agents/schema.js";
-import type { ConfigData } from "../config/config.js";
+import { stepBackend, type Backend, type ConfigData } from "../config/config.js";
 import { Git } from "../git/git.js";
 import { preflightSnapshots } from "../git/run-git.js";
 
@@ -105,21 +105,29 @@ export async function runDoctor(o: { dir: string; cfg: ConfigData; sources: stri
     if (!Object.values(o.cfg.agents).includes(backend)) continue;
     checks.push(...await cliChecks({ backend, bin: o.cfg[backend].bin, hostFlags, dir: o.dir, env }));
   }
-  if (o.cfg.agents.implementer === "claude") {
-    const args = [...o.cfg.claude.args, ...(o.cfg.claude.role_args.implementer ?? [])];
-    if (!args.some((a) => EDIT_PERMISSION_FLAGS.includes(flagName(a)))) {
-      add(false, o.cfg.claude.permission_prompts === "ask"
-        ? "Claude asks you in the terminal before a tool call its settings do not allow; without a terminal (CI, background, piped output) " +
-          'such calls are denied, so allow them in your Claude Code settings (e.g. permissions.defaultMode "acceptEdits") for unattended runs'
-        : 'implementer edits rely on your Claude Code permission settings (e.g. permissions.defaultMode "acceptEdits"); ' +
-          "without them every edit is denied in non-interactive mode", false);
+  // Where the implementation's edits come from: the builder's CLI, and the verifier's too, which implements once a stalled
+  // fix loop switches them (agentduo passes no permission flag of its own).
+  const builder = stepBackend(o.cfg, "implementer");
+  const swapped = stepBackend(o.cfg, "implementer", true);
+  const writes = (backend: Backend): boolean => {
+    if (backend === "claude") {
+      return [...o.cfg.claude.args, ...(o.cfg.claude.role_args.implementer ?? [])].some((a) => EDIT_PERMISSION_FLAGS.includes(flagName(a)));
     }
-  } else {
     const args = [...o.cfg.codex.args, ...(o.cfg.codex.role_args.implementer ?? [])];
-    if (!args.some((a, i) => CODEX_WRITE_FLAGS.includes(flagName(a)) || (a === "-c" && /^sandbox_mode\s*=/.test(args[i + 1] ?? "")))) {
-      add(false, "implementer edits rely on your Codex sandbox settings (sandbox_mode in ~/.codex/config.toml, or " +
-        "codex.role_args.implementer: [--sandbox, workspace-write]); codex exec is read-only unless configured otherwise", false);
-    }
+    return args.some((a, i) => CODEX_WRITE_FLAGS.includes(flagName(a)) || (a === "-c" && /^sandbox_mode\s*=/.test(args[i + 1] ?? "")));
+  };
+  const how = (backend: Backend): string => backend === "claude"
+    ? 'your Claude Code permission settings (e.g. permissions.defaultMode "acceptEdits"); without them every edit is denied in non-interactive mode'
+    : "your Codex sandbox settings (sandbox_mode in ~/.codex/config.toml, or codex.role_args.implementer: [--sandbox, workspace-write]); " +
+      "codex exec is read-only unless configured otherwise";
+  if (!writes(builder)) {
+    add(false, builder === "claude" && o.cfg.claude.permission_prompts === "ask"
+      ? "Claude asks you in the terminal before a tool call its settings do not allow; without a terminal (CI, background, piped output) " +
+        'such calls are denied, so allow them in your Claude Code settings (e.g. permissions.defaultMode "acceptEdits") for unattended runs'
+      : `implementer edits rely on ${how(builder)}`, false);
+  }
+  if (swapped !== builder && !writes(swapped)) {
+    add(false, `after a stalled fix loop the verifier (${swapped === "claude" ? "Claude" : "Codex"}) implements: its edits rely on ${how(swapped)}`, false);
   }
   for (const gate of o.cfg.gates) {
     const exe = firstToken(gate.command);

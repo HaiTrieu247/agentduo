@@ -4,8 +4,8 @@
 // and copied outside the repository, as in the VSIX), the real CLI, and the fake agents as subprocesses.
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { userConfigEnv } from "@agentduo/engine/testing/config";
-import { approval, critique, finding, impl, plan, review } from "@agentduo/engine/testing/builders";
+import { userConfigEnv, fixRounds } from "@agentduo/engine/testing/config";
+import { critique, finding, impl, plan, review } from "@agentduo/engine/testing/builders";
 import { FakeClis } from "@agentduo/engine/testing/fake-clis";
 import { makeRepo } from "@agentduo/engine/testing/repo";
 import { tempDir } from "@agentduo/engine/testing/tmp";
@@ -46,7 +46,6 @@ const env = () => ({ ...process.env, ...userConfigEnv(join(t.path, "xdg")) });
 const happy = () => ({
   planner: [{ output: plan() }],
   plan_reviewer: [{ output: critique(true) }],
-  plan_finalizer: [{ output: approval(true) }],
   implementer: [{ write: { "app.txt": "fixed\n" }, output: impl() }],
   code_reviewer: [{ output: review(true) }],
 });
@@ -229,7 +228,7 @@ describe("windows taking turns in a workspace", () => {
   });
 
   it("a run waiting for a decision keeps the workspace; decided later, it gives it back and `duo resume` continues the run", async () => {
-    const h = await open({ overrides: { limits: { max_review_rounds: 1 } } });
+    const h = await open({ overrides: { pipeline: fixRounds(1) } });
     fake.setScenario({ ...happy(), code_reviewer: [{ output: review(false, [finding("F1")]) }] });
     await say(h, "Make app.txt fixed", C, "pipeline");
     const asked = await h.waitFor((m) => m.kind === "decision");

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { answeredEntries, type ClarificationEntry } from "../clarification/clarification.js";
-import type { ConfigData } from "../config/config.js";
+import { stepBackend, type ConfigData } from "../config/config.js";
 import { touched, workspacePath } from "../workflow/context.js";
 import type { Change } from "../git/git.js";
 import { claudeSettingsSignature, codexLocalSignature } from "../config/models.js";
@@ -52,7 +52,7 @@ export function answersDigest(entries: readonly ClarificationEntry[] | undefined
  * saved to .claude/settings.local.json, ~/.claude/settings.json, ~/.codex/config.toml…).
  */
 export function implementerSettings(cfg: ConfigData, workspace: string, env: NodeJS.ProcessEnv): string {
-  const backend = cfg.agents.implementer;
+  const backend = stepBackend(cfg, "implementer");
   const step = ownStep(cfg[backend]);
   if (backend === "claude") {
     const { bin, model, permission_prompts, args, role_args } = cfg.claude;

@@ -40,6 +40,7 @@ describe("the autopilot's form", () => {
   it("reads the hours in all, per run and at once, in English or Vietnamese", () => {
     expect(parseCompute("30 h in all, 3 h per run, 2 at once")).toEqual({ hours: 30, runMinutes: 180, parallel: 2 });
     expect(parseCompute("48 giờ, 90 phút mỗi run, 3 song song")).toEqual({ hours: 48, runMinutes: 90, parallel: 3 });
+    expect(parseCompute("30 giờ, 3 giờ mỗi lượt chạy, 2 cùng lúc")).toEqual({ hours: 30, runMinutes: 180, parallel: 2 });
     expect(parseCompute("12")).toEqual({ hours: 12, runMinutes: null, parallel: null });
     expect(parseCompute("as long as needed")).toEqual({ hours: null, runMinutes: null, parallel: null });
   });

@@ -5,9 +5,9 @@ import type { Approval, Critique, Finding, Issue, Plan, Review } from "./outputs
 import { criteria } from "../quality/scope.js";
 import type { Phase, Role } from "../events.js";
 import { cliUsageText, hasUsage } from "../cli-usage.js";
-import type { ProfileName } from "../config/config.js";
-import { profileChangeLines, profileText } from "./profiles.js";
-import type { PlanCycle, ProfileChange, RejectedAnswers, ReviewCycle, RoleUsage, RunState, TrackedFinding, Verification } from "./state.js";
+import type { ModeName } from "../config/config.js";
+import { modeChangeLines, modeRecord, modeText, riskAreas } from "./modes.js";
+import type { ModeChange, PlanCycle, RejectedAnswers, ReviewCycle, RoleUsage, RunState, TrackedFinding, Verification } from "./state.js";
 import { verificationLines } from "../quality/verification.js";
 
 const bullets = (items: string[], empty = "_(none)_") => (items.length ? items.map((x) => `- ${x}`).join("\n") : empty);
@@ -26,6 +26,8 @@ export function planMarkdown(plan: Plan, version: number): string {
     // The task's acceptance contract: reviewers cite each criterion by its id.
     "## Acceptance criteria\n" + bullets(criteria(plan).map((c) => `**${c.id}** ${c.criterion}`)),
     "## Risks\n" + risks,
+    // Older plans have no such field.
+    ...(plan.risk_areas ? ["## Risk areas\n" + (riskAreas(plan).join(", ") || "_(none)_")] : []),
     "## Test strategy\n" + (plan.test_strategy || "_(none)_"),
     "## Open questions\n" + bullets(plan.open_questions),
   ];
@@ -71,7 +73,8 @@ export function findingsMarkdown(findings: Finding[]): string {
 }
 
 const ROLE_NAMES: Record<RejectedAnswers["role"], string> = {
-  planner: "planner", plan_reviewer: "plan critic", plan_finalizer: "plan sign-off", implementer: "implementer", code_reviewer: "code reviewer",
+  planner: "builder (planning)", plan_proposer: "verifier (own plan)", plan_reviewer: "verifier (plan check)", plan_finalizer: "plan sign-off",
+  implementer: "builder (implementation)", code_reviewer: "verifier (code review)",
 };
 
 /** Each finding the reviews raised, by identity: its ids, words, the rounds that raised it, and where it stands. */
@@ -115,14 +118,24 @@ export function budgetLines(st: RunState): string[] {
   });
 }
 
-const ROLE_ORDER: Role[] = ["planner", "plan_reviewer", "plan_finalizer", "implementer", "code_reviewer"];
+const ROLE_ORDER: Role[] = ["planner", "plan_proposer", "plan_reviewer", "plan_finalizer", "implementer", "code_reviewer"];
 
 /**
- * What a run spent and how it went, for comparing profiles on the same task (metrics.json, the report, `duo status`).
- * Built from what the run already keeps: its usage and budget counters, its timeline and its verification record.
+ * What a run spent and how it went, for comparing modes on the same task (metrics.json, the report, `duo status`,
+ * `duo stats`). Built from what the run already keeps: its usage and budget counters, its timeline and its verification
+ * record.
  */
 export interface RunMetrics {
-  profile: { initial: ProfileName; final: ProfileName; escalations: ProfileChange[] };
+  /** The mode it started with (auto, or yours), the one the first plan called for, the one it ended in, and every rise. */
+  mode: { choice: string; initial: ModeName; final: ModeName; changes: ModeChange[] };
+  /** The run switched its builder and verifier once a fix loop stalled. */
+  swapped: boolean;
+  /** Agent calls that went on in their session after a timeout or silence, instead of starting over. */
+  continuations: number;
+  /** The first review approved the code as it was first built; null: no review (yet, or none was needed). */
+  firstPassReview: boolean | null;
+  /** Fix rounds reviews started. */
+  fixRounds: number;
   outcome: Phase;
   /** The final verification's status; null before DONE (or for a run that ended before it existed). */
   verification: Verification["status"] | null;
@@ -138,7 +151,7 @@ export interface RunMetrics {
   planningRounds: number;
   implementationRounds: number;
   /** The steps the timeline recorded: agent turns by kind, and gate runs (the baseline included). */
-  steps: { plans: number; critiques: number; signOffs: number; implementations: number; reviews: number; gateRuns: number };
+  steps: { plans: number; proposals: number; critiques: number; signOffs: number; implementations: number; reviews: number; gateRuns: number };
   /** Times the run stopped for your decision. */
   decisions: number;
   workMinutes: number;
@@ -164,13 +177,17 @@ export function runMetrics(st: RunState): RunMetrics {
   }
   const wall = (Date.parse(st.updatedAt) - Date.parse(st.createdAt)) / 60_000;
   return {
-    profile: { initial: st.profile?.initial ?? "standard", final: st.profile?.name ?? "standard", escalations: st.profile?.changes ?? [] },
+    mode: (() => {
+      const m = modeRecord(st);
+      return { choice: m.choice, initial: m.initial, final: m.name, changes: m.changes };
+    })(),
+    swapped: !!st.swap, continuations: st.continuations ?? 0, firstPassReview: st.firstReview ? st.firstReview.approved : null, fixRounds: st.fixRounds ?? 0,
     outcome: st.phase, verification: v?.status ?? null, requiredGates: gates,
     review: !lastReview ? "none" : lastReview.status === "approved" ? "approved" : "changes requested",
     agentCalls: used.calls, byRole: st.usageByRole ?? {}, tokens: used.tokens, costUsd: used.cost, unpricedCalls: st.unpricedCalls ?? 0,
     planningRounds: st.planningRound, implementationRounds: st.implRound,
     steps: {
-      plans: turns("PLAN"), critiques: turns("PLAN_REVIEW"), signOffs: turns("PLAN_FINALIZE"), implementations: turns("IMPLEMENT"),
+      plans: turns("PLAN"), proposals: turns("PLAN_PROPOSAL"), critiques: turns("PLAN_REVIEW"), signOffs: turns("PLAN_FINALIZE"), implementations: turns("IMPLEMENT"),
       reviews: turns("CODE_REVIEW"), gateRuns: st.history.filter((h) => h.agent === "gates").length,
     },
     decisions: st.history.filter((h) => h.phase === "HUMAN_REVIEW" && h.agent === "orchestrator").length,
@@ -179,10 +196,11 @@ export function runMetrics(st: RunState): RunMetrics {
 }
 
 const ROLE_WORDS: Record<Role, string> = {
-  planner: "planner", plan_reviewer: "plan critic", plan_finalizer: "plan sign-off", implementer: "implementer", code_reviewer: "code reviewer",
+  planner: "builder (planning)", plan_proposer: "verifier (own plan)", plan_reviewer: "verifier (plan check)", plan_finalizer: "plan sign-off",
+  implementer: "builder (implementation)", code_reviewer: "verifier (code review)",
 };
 
-/** The run's profile and metrics, one line each (the report and `duo status`). */
+/** The run's mode and metrics, one line each (the report and `duo status`). */
 export function metricsLines(st: RunState): string[] {
   const m = runMetrics(st);
   const roles = ROLE_ORDER.filter((r) => m.byRole[r]?.calls).map((r) => {
@@ -192,12 +210,15 @@ export function metricsLines(st: RunState): string[] {
   });
   const s = m.steps;
   return [
-    `profile: ${profileText(st.profile)}`,
-    ...profileChangeLines(st.profile).map((l) => `escalated: ${l}`),
+    `mode: ${modeText(modeRecord(st))}${modeRecord(st).reason ? ` — ${modeRecord(st).reason}` : ""}`,
+    ...modeChangeLines(modeRecord(st)).map((l) => `raised: ${l}`),
+    ...(st.swap ? [`builder and verifier switched in round ${st.swap.round}: ${st.swap.reason}`] : []),
     `agent calls: ${m.agentCalls}${roles.length ? ` (${roles.join("; ")})` : ""}`,
     ...(hasUsage(st.usageByAgent) ? [`by CLI: ${cliUsageText(st.usageByAgent, { calls: true })}`] : []),
-    `steps: ${s.plans} plan(s), ${s.critiques} critique(s), ${s.signOffs} sign-off(s), ${s.implementations} implementation(s), ${s.reviews} review(s), ` +
-      `${s.gateRuns} gate run(s); planning rounds ${m.planningRounds}, implementation rounds ${m.implementationRounds}; ${m.decisions} decision(s) asked of you`,
+    `steps: ${s.plans} plan(s)${s.proposals ? `, ${s.proposals} verifier plan(s)` : ""}, ${s.critiques} plan check(s)${s.signOffs ? `, ${s.signOffs} sign-off(s)` : ""}, ` +
+      `${s.implementations} implementation(s), ${s.reviews} review(s), ${s.gateRuns} gate run(s); planning rounds ${m.planningRounds}, ` +
+      `implementation rounds ${m.implementationRounds}, fix rounds ${m.fixRounds}; ${m.decisions} decision(s) asked of you`,
+    `first review: ${m.firstPassReview === null ? "none" : m.firstPassReview ? "approved" : "changes requested"}; calls continued after a stop: ${m.continuations}`,
     `outcome: ${m.outcome}${m.verification ? ` (${m.verification})` : ""}; required gates: ${m.requiredGates.split("_").join(" ")}; review: ${m.review}; ` +
       `${m.workMinutes} min of work, ${m.wallMinutes} min wall clock`,
   ];
@@ -235,7 +256,7 @@ export function reportMarkdown(st: RunState, diffStat: string, lastReview: Revie
   }
   const budget = budgetLines(st);
   if (budget.length) lines.push("\n## Budget\n" + bullets(budget));
-  lines.push("\n## Profile and metrics\n" + bullets(metricsLines(st)));
+  lines.push("\n## Mode and metrics\n" + bullets(metricsLines(st)));
   const planning = planCycleLines(st.planCycles ?? []);
   if (planning.length) lines.push("\n## Planning rounds\n" + bullets(planning));
   lines.push("\n## Timeline");

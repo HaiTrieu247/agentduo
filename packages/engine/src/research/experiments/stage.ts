@@ -574,7 +574,8 @@ export class Experiments {
 
   private startQueued(): boolean {
     const s = this.s;
-    const max = this.h.cfg.research.limits.max_parallel_runs;
+    // The autopilot's "N at once" holds here as on a server; else the configured limit.
+    const max = s.autopilot?.parallel ?? this.h.cfg.research.limits.max_parallel_runs;
     const minutes = approvedSetup(s)?.max_run_minutes ?? null;
     let started = false;
     for (const r of s.runs) {

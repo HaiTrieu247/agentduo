@@ -13,8 +13,8 @@ import { NOT_REPO_NOTE } from "@agentduo/engine/chat/chat";
 import { deleteConversation } from "@agentduo/engine/chat/conversation";
 import { acquireLockFile, acquireWorkspaceLock, RunStore } from "@agentduo/engine/workflow/state";
 import { conversationBusy, conversationLockPath } from "@agentduo/engine/workflow/lease";
-import { approval, critique, finding, impl, plan, plannerAsk, review } from "@agentduo/engine/testing/builders";
-import { type ConfigOverrides, userConfigEnv } from "@agentduo/engine/testing/config";
+import { critique, finding, impl, plan, plannerAsk, review } from "@agentduo/engine/testing/builders";
+import { type ConfigOverrides, userConfigEnv, fixRounds } from "@agentduo/engine/testing/config";
 import { FakeClis } from "@agentduo/engine/testing/fake-clis";
 import { png } from "@agentduo/engine/testing/images";
 import { makeRepo } from "@agentduo/engine/testing/repo";
@@ -50,7 +50,6 @@ const C = "conv-test";
 const happy = () => ({
   planner: [{ output: plan() }],
   plan_reviewer: [{ output: critique(true) }],
-  plan_finalizer: [{ output: approval(true) }],
   implementer: [{ write: { "app.txt": "fixed\n" }, output: impl() }],
   code_reviewer: [{ output: review(true) }],
 });
@@ -182,10 +181,12 @@ describe("WorkspaceSession", () => {
     expect(st.session).toBe("dormant");
     expect(st.timeline.map((i) => i.kind)).toEqual(expect.arrayContaining(["user", "run", "step", "finish"]));
     const steps = st.timeline.flatMap((i) => (i.kind === "step" ? [i.step] : []));
-    // The first step runs the gates before any change (the baseline), then the planner's turn is a step of its own.
-    expect(steps.map((x) => x.phase)).toEqual(["PLAN", "PLAN", "PLAN_REVIEW", "PLAN_FINALIZE", "IMPLEMENT", "VERIFY", "CODE_REVIEW"]);
+    // The first step runs the gates before any change (the baseline), then the planner's turn is a step of its own, and
+    // so is the mode the first plan chose.
+    expect(steps.map((x) => x.phase)).toEqual(["PLAN", "PLAN", "PLAN", "PLAN_REVIEW", "IMPLEMENT", "VERIFY", "CODE_REVIEW"]);
     expect(steps[0]!.activities).toEqual([expect.objectContaining({ id: "gate-check", status: "error" })]);
     expect(steps[1]!.entry?.status).toBe("plan created");
+    expect(steps[2]!.entry?.status).toBe("mode chosen");
     expect(steps.find((x) => x.phase === "VERIFY")!.activities).toEqual([expect.objectContaining({ id: "gate-check", status: "ok" })]);
     expect(st.totals.tokens).toBeGreaterThan(0);
     expect(st.totals.costUsd).toBeGreaterThan(0);
@@ -195,7 +196,7 @@ describe("WorkspaceSession", () => {
   });
 
   it("keeps a decision across hiding and reopening the view, and refuses a stale answer", async () => {
-    const s = session({ overrides: { limits: { max_review_rounds: 1 } } });
+    const s = session({ overrides: { pipeline: fixRounds(1) } });
     fake.setScenario({ ...happy(), code_reviewer: [{ output: review(false, [finding("F1")]) }] });
     s.conversation(C).attach(new FakeView().post);
     await s.conversation(C).submit("Make app.txt fixed", "pipeline");
@@ -203,7 +204,7 @@ describe("WorkspaceSession", () => {
     s.conversation(C).detach();
     const reopened = new FakeView();
     s.conversation(C).attach(reopened.post);
-    expect(reopened.state?.decision?.review.reason).toBe("max_review_rounds");
+    expect(reopened.state?.decision?.review.reason).toBe("fix_rounds");
     const { id } = s.conversation(C).state.decision!;
     await s.conversation(C).answerDecision(s.conversation(C).state.generation - 1, id, "abort", null);
     expect(s.conversation(C).state.decision?.id).toBe(id);

@@ -106,7 +106,7 @@ describe("AgentRunner", () => {
 
   it("returns validated output and streams activities (codex)", async () => {
     fake.setScenario({ planner: [{ activities: [{ command: "cat README.md" }], output: plan() }] });
-    const r = await runner().call({ role: "planner", agentRole: "planner", prompt: prompt("planner"), schemaName: "plan", logPrefix: "001-plan-r1" });
+    const r = await runner().call({ role: "planner", agentRole: "planner", backend: "codex", prompt: prompt("planner"), schemaName: "plan", logPrefix: "001-plan-r1" });
     expect(r).toMatchObject({ ok: true, attempts: 1, backend: "codex", tokens: 1234, interrupted: false });
     expect(r.data.title).toBe("Demo plan");
     const labels = events.flatMap((e) => (e.type === "agent.activity" ? [e.activity.label] : []));
@@ -120,7 +120,7 @@ describe("AgentRunner", () => {
 
   it("retries invalid output with the reason and accumulates cost (claude)", async () => {
     fake.setScenario({ plan_reviewer: [{ raw: "looks fine!" }, { output: critique(true) }] });
-    const r = await runner().call({ role: "plan_reviewer", agentRole: "plan_reviewer", prompt: prompt("plan_reviewer"), schemaName: "plan_critique", logPrefix: "002" });
+    const r = await runner().call({ role: "plan_reviewer", agentRole: "plan_reviewer", backend: "claude", prompt: prompt("plan_reviewer"), schemaName: "plan_critique", logPrefix: "002" });
     expect(r).toMatchObject({ ok: true, attempts: 2, costUsd: 0.02 });
     expect(events.find((e) => e.type === "agent.retry")).toMatchObject({ attempt: 2, max: 2, role: "plan_reviewer" });
     expect(fake.calls("plan_reviewer")[1]!.prompt).toContain("## Your previous answer was rejected\n");
@@ -128,7 +128,7 @@ describe("AgentRunner", () => {
 
   it("applies the semantic check and gives up after max_retries", async () => {
     fake.setScenario({ plan_reviewer: [{ output: critique(true) }] });
-    const r = await runner().call({ role: "plan_reviewer", agentRole: "plan_reviewer", prompt: prompt("plan_reviewer"),
+    const r = await runner().call({ role: "plan_reviewer", agentRole: "plan_reviewer", backend: "claude", prompt: prompt("plan_reviewer"),
       schemaName: "plan_critique", logPrefix: "003", check: () => ["nope"] });
     expect(r).toMatchObject({ ok: false, attempts: 2 });
     expect(r.error).toContain("nope");
@@ -137,7 +137,7 @@ describe("AgentRunner", () => {
   it("tells each retry exactly what to correct, with the answer it rejected, and keeps every rejection", async () => {
     fake.setScenario({ plan_reviewer: [{ output: critique(false) }, { output: critique(true) }, { output: critique(true) }] });
     let k = 0;
-    const r = await runner({ limits: { max_retries: 2 } }).call({ role: "plan_reviewer", agentRole: "plan_reviewer", prompt: prompt("plan_reviewer"),
+    const r = await runner({ limits: { max_retries: 2 } }).call({ role: "plan_reviewer", agentRole: "plan_reviewer", backend: "claude", prompt: prompt("plan_reviewer"),
       schemaName: "plan_critique", logPrefix: "004", check: () => (++k < 3 ? [`issue 'C${k}' needs a scope`] : []) });
     expect(r).toMatchObject({ ok: true, attempts: 3, calls: 3 });
     expect(r.rejections).toEqual([{ attempt: 1, errors: ["issue 'C1' needs a scope"] }, { attempt: 2, errors: ["issue 'C2' needs a scope"] }]);
@@ -152,7 +152,7 @@ describe("AgentRunner", () => {
 
   it("stops retrying when the same invalid answer comes back, and says why", async () => {
     fake.setScenario({ plan_reviewer: [{ output: critique(true) }] });
-    const r = await runner({ limits: { max_retries: 3 } }).call({ role: "plan_reviewer", agentRole: "plan_reviewer", prompt: prompt("plan_reviewer"),
+    const r = await runner({ limits: { max_retries: 3 } }).call({ role: "plan_reviewer", agentRole: "plan_reviewer", backend: "claude", prompt: prompt("plan_reviewer"),
       schemaName: "plan_critique", logPrefix: "005", check: () => ["finding 'F1' cites 'AC9', which is not an acceptance criterion of the final plan (AC1)"] });
     expect(r).toMatchObject({ ok: false, attempts: 2, calls: 2 });
     expect(r.error).toBe("the same invalid answer came back after it was told what to correct, so no further attempt was made:\n" +
@@ -162,14 +162,14 @@ describe("AgentRunner", () => {
   });
 
   it("reports a missing binary without retrying", async () => {
-    const r = await runner({ codex: { bin: join(t.path, "missing") } }).call({ role: "planner", agentRole: "planner", prompt: prompt("planner"), schemaName: "plan", logPrefix: "004" });
+    const r = await runner({ codex: { bin: join(t.path, "missing") } }).call({ role: "planner", agentRole: "planner", backend: "codex", prompt: prompt("planner"), schemaName: "plan", logPrefix: "004" });
     expect(r).toMatchObject({ ok: false, attempts: 1 });
     expect(r.error).toContain("codex CLI not found");
   });
 
   it("fails on a non-zero exit code", async () => {
     fake.setScenario({ planner: [{ output: plan(), exit: 2 }] });
-    const r = await runner({ limits: { max_retries: 0 } }).call({ role: "planner", agentRole: "planner", prompt: prompt("planner"), schemaName: "plan", logPrefix: "005" });
+    const r = await runner({ limits: { max_retries: 0 } }).call({ role: "planner", agentRole: "planner", backend: "codex", prompt: prompt("planner"), schemaName: "plan", logPrefix: "005" });
     expect(r.ok).toBe(false);
     expect(r.error).toContain("exited with code 2");
   });
@@ -184,14 +184,14 @@ describe("AgentRunner", () => {
   it("says the error Codex reports in its stream, not the raw stream, when it exits with code 1", async () => {
     const limit = "You’ve hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at 9:56 PM.";
     fake.setScenario({ planner: [{ apiError: limit }] });
-    const r = await runner({ limits: { max_retries: 0 } }).call({ role: "planner", agentRole: "planner", prompt: prompt("planner"), schemaName: "plan", logPrefix: "005c" });
+    const r = await runner({ limits: { max_retries: 0 } }).call({ role: "planner", agentRole: "planner", backend: "codex", prompt: prompt("planner"), schemaName: "plan", logPrefix: "005c" });
     expect(r.ok).toBe(false);
     expect(r.error).toBe(`codex exited with code 1: codex failed: ${limit}`);
   });
 
   it("times out", async () => {
     fake.setScenario({ planner: [{ output: plan(), sleep: 5000 }] });
-    const r = await runner({ limits: { max_retries: 0, agent_timeout_sec: 1 } }).call({ role: "planner", agentRole: "planner", prompt: prompt("planner"), schemaName: "plan", logPrefix: "006" });
+    const r = await runner({ limits: { max_retries: 0, agent_timeout_sec: 1 } }).call({ role: "planner", agentRole: "planner", backend: "codex", prompt: prompt("planner"), schemaName: "plan", logPrefix: "006" });
     expect(r.ok).toBe(false);
     expect(r.error).toContain("timed out after 1s");
   });
@@ -199,8 +199,8 @@ describe("AgentRunner", () => {
   it("gives every call its own log files and ignores a stale last message", async () => {
     fake.setScenario({ planner: [{ output: plan() }, { noLastMessage: true, raw: "not json" }] });
     const r = runner({ limits: { max_retries: 0 } });
-    expect((await r.call({ role: "planner", agentRole: "planner", prompt: prompt("planner"), schemaName: "plan", logPrefix: "010-plan-r1" })).ok).toBe(true);
-    const second = await r.call({ role: "planner", agentRole: "planner", prompt: prompt("planner"), schemaName: "plan", logPrefix: "010-plan-r1" });
+    expect((await r.call({ role: "planner", agentRole: "planner", backend: "codex", prompt: prompt("planner"), schemaName: "plan", logPrefix: "010-plan-r1" })).ok).toBe(true);
+    const second = await r.call({ role: "planner", agentRole: "planner", backend: "codex", prompt: prompt("planner"), schemaName: "plan", logPrefix: "010-plan-r1" });
     expect(second.ok).toBe(false);
     expect(existsSync(join(t.path, "logs", "010-plan-r1.a1.prompt.md"))).toBe(true);
     expect(existsSync(join(t.path, "logs", "010-plan-r1-2.a1.prompt.md"))).toBe(true);
@@ -208,9 +208,88 @@ describe("AgentRunner", () => {
 
   it("treats a silent agent as hung", async () => {
     fake.setScenario({ planner: [{ output: plan(), sleep: 5000 }] });
-    const r = await runner({ limits: { max_retries: 0, agent_idle_timeout_sec: 1 } }).call({ role: "planner", agentRole: "planner", prompt: prompt("planner"), schemaName: "plan", logPrefix: "011" });
+    const r = await runner({ limits: { max_retries: 0, agent_idle_timeout_sec: 1 } }).call({ role: "planner", agentRole: "planner", backend: "codex", prompt: prompt("planner"), schemaName: "plan", logPrefix: "011" });
     expect(r.ok).toBe(false);
     expect(r.error).toContain("codex produced no output for 1s");
+  });
+
+  describe("a pipeline call that is stopped or rejected", () => {
+    const kept = (r: AgentRunner, o: { check?: (d: any) => string[]; logPrefix?: string } = {}) =>
+      r.call({ role: "implementer", agentRole: "implementer", prompt: `${prompt("implementer")}\nWHOLE`, schemaName: "implementation",
+        logPrefix: o.logPrefix ?? "030-implement-r1", session: { keep: true }, ...(o.check ? { check: o.check } : {}) });
+
+    it("goes on in the same session after a timeout, told to finish, without costing a retry", async () => {
+      fake.setScenario({ implementer: [{ write: { "half.txt": "begun\n" }, sleep: 5000, output: impl() }, { output: impl() }] });
+      const res = await kept(runner({ limits: { max_retries: 0, agent_timeout_sec: 1 } }));
+      expect(res).toMatchObject({ ok: true, resumed: true, attempts: 2, calls: 2 });
+      const [stopped, goesOn] = fake.calls("implementer");
+      expect(goesOn!.resumed).toBe(stopped!.session);
+      // Only what it needs: it was stopped, its changes are there, and it finishes; never the whole prompt again.
+      expect(goesOn!.prompt).not.toContain("WHOLE");
+      expect(goesOn!.prompt).toContain("## You were stopped");
+      expect(goesOn!.prompt).toContain("ran past the time limit of a call (1s)");
+      expect(goesOn!.prompt).toContain("Everything you changed in the workspace is still there");
+      expect(res.sessionId).toBe(stopped!.session);
+      expect(events.find((e) => e.type === "agent.retry")).toMatchObject({ attempt: 2, reason: expect.stringContaining("timed out after 1s; going on in the same session") });
+    });
+
+    it("goes on after silence the same way, and at most three times, each a call of the run", async () => {
+      fake.setScenario({ implementer: [{ sleep: 5000, output: impl() }] });
+      const res = await kept(runner({ limits: { max_retries: 0, agent_idle_timeout_sec: 1 } }));
+      expect(res).toMatchObject({ ok: false, attempts: 4, calls: 4 });
+      expect(res.error).toContain("produced no output for 1s");
+      const calls = fake.calls("implementer");
+      expect(calls.slice(1).map((c) => c.resumed)).toEqual([calls[0]!.session, calls[0]!.session, calls[0]!.session]);
+      expect(calls[1]!.prompt).toContain("produced no output for 1s");
+    });
+
+    it("tells a fresh session that an earlier attempt was stopped, not that it was rejected, when there is no session to go on in", async () => {
+      fake.setScenario({ sessions: { lost: true }, implementer: [{ write: { "half.txt": "begun\n" }, sleep: 5000, output: impl() }, { output: impl() }] });
+      const res = await kept(runner({ limits: { max_retries: 1, agent_timeout_sec: 1 } }));
+      expect(res).toMatchObject({ ok: true, resumed: false });
+      const fresh = fake.calls("implementer").at(-1)!;
+      expect(fresh.resumed).toBeUndefined();
+      expect(fresh.prompt).toContain("WHOLE");
+      expect(fresh.prompt).toContain("## An earlier attempt was stopped");
+      expect(fresh.prompt).toContain("What it changed in the workspace is still there");
+      expect(fresh.prompt).not.toContain("rejected by the orchestrator");
+    });
+
+    it("has the same session correct an answer it gave in the wrong form, with only the reasons, at low effort", async () => {
+      fake.setScenario({ implementer: [{ raw: "not json" }, { output: impl() }] });
+      const res = await kept(runner({ limits: { max_retries: 1 } }));
+      expect(res).toMatchObject({ ok: true, resumed: true, attempts: 2 });
+      const [wrong, fixed] = fake.calls("implementer");
+      expect(fixed!.resumed).toBe(wrong!.session);
+      expect(fixed!.prompt).not.toContain("WHOLE");
+      expect(fixed!.prompt).toContain("## Your previous answer was rejected");
+      expect(fixed!.args.join(" ")).toContain("--effort low");
+      expect(wrong!.args).not.toContain("--effort");
+    });
+
+    it("keeps the call's effort for an answer that fails the role's check, which needs thought", async () => {
+      fake.setScenario({ implementer: [{ output: impl() }, { output: impl() }] });
+      let n = 0;
+      const res = await kept(runner({ limits: { max_retries: 1 } }), { check: () => (n++ === 0 ? ["answer every finding"] : []) });
+      expect(res).toMatchObject({ ok: true, resumed: true, attempts: 2 });
+      const fixed = fake.calls("implementer")[1]!;
+      expect(fixed.prompt).toContain("- answer every finding");
+      expect(fixed.args).not.toContain("--effort");
+    });
+
+    it("stops at a usage limit without trying again, and says when it resets", async () => {
+      fake.setScenario({ implementer: [{ apiError: "You've hit your 5-hour limit · resets 4am (Asia/Saigon)" }, { output: impl() }] });
+      const res = await kept(runner({ limits: { max_retries: 2 } }));
+      expect(res).toMatchObject({ ok: false, attempts: 1, usageLimit: "You've hit your 5-hour limit · resets 4am (Asia/Saigon)" });
+      expect(fake.calls("implementer")).toHaveLength(1);
+    });
+
+    it("recognizes Codex's usage limit too", async () => {
+      const limit = "You’ve hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at 9:56 PM.";
+      fake.setScenario({ code_reviewer: [{ apiError: limit }] });
+      const res = await runner({ limits: { max_retries: 2 } }).call({ role: "code_reviewer", agentRole: "code_reviewer", prompt: prompt("code_reviewer"), schemaName: "review", logPrefix: "031-review" });
+      expect(res).toMatchObject({ ok: false, attempts: 1, usageLimit: limit });
+    });
   });
 
   it("counts Claude tokens, also for an interrupted attempt", async () => {
@@ -320,7 +399,7 @@ describe("AgentRunner", () => {
     fake.setScenario({ planner: [{ output: plan(), sleep: 5000 }] });
     const controller = new AbortController();
     setTimeout(() => controller.abort(), 300);
-    const r = await runner().call({ role: "planner", agentRole: "planner", prompt: prompt("planner"), schemaName: "plan", logPrefix: "007", signal: controller.signal });
+    const r = await runner().call({ role: "planner", agentRole: "planner", backend: "codex", prompt: prompt("planner"), schemaName: "plan", logPrefix: "007", signal: controller.signal });
     expect(r).toMatchObject({ ok: false, interrupted: true });
   });
 });
@@ -328,7 +407,9 @@ describe("AgentRunner", () => {
 describe("AgentRunner sessions", () => {
   const call = (r: AgentRunner, role: "planner" | "plan_reviewer", logPrefix: string, o: { attachments?: Attachment[]; session?: CallSession }) =>
     r.call({
-      role, agentRole: role, prompt: `${prompt(role)}\nWHOLE`, schemaName: role === "planner" ? "plan" : "plan_critique", logPrefix, ...o,
+      // Codex plans and Claude critiques here, so each CLI's sessions are tested.
+      role, agentRole: role, backend: role === "planner" ? "codex" : "claude", prompt: `${prompt(role)}\nWHOLE`,
+      schemaName: role === "planner" ? "plan" : "plan_critique", logPrefix, ...o,
     });
 
   it("continues a kept session with only what is new, and the files it was not given", async () => {
@@ -379,24 +460,41 @@ describe("AgentRunner sessions", () => {
     expect(retries[1]).toMatchObject({ reason: expect.stringContaining("No conversation found with session ID: gone-plan_reviewer") });
   });
 
-  it("tells the fresh session after a rejected continued answer why it was rejected, with that answer", async () => {
+  it("has a continued session whose answer was rejected correct it there, told only why", async () => {
     fake.setScenario({ planner: [{ output: plan("v1") }, { output: plan("v2") }, { output: plan("v3") }] });
     const r = runner();
     const first = await call(r, "planner", "001-plan-r1", { session: { keep: true } });
     const res = await r.call({
-      role: "planner", agentRole: "planner", prompt: `${prompt("planner")}\nWHOLE`, schemaName: "plan", logPrefix: "002-plan-r2",
+      role: "planner", agentRole: "planner", backend: "codex", prompt: `${prompt("planner")}\nWHOLE`, schemaName: "plan", logPrefix: "002-plan-r2",
       check: (p: { title: string }) => (p.title === "v2" ? ["acceptance criterion 'AC1' is listed twice: give each criterion its own id"] : []),
       session: { keep: true, resume: { id: first.sessionId!, prompt: `${prompt("planner")}\nNEW ONLY` } },
     });
-    expect(res).toMatchObject({ ok: true, resumed: false, attempts: 2, rejections: [{ attempt: 1, errors: ["acceptance criterion 'AC1' is listed twice: give each criterion its own id"] }] });
-    const fresh = fake.calls("planner")[2]!;
+    expect(res).toMatchObject({ ok: true, resumed: true, attempts: 2, rejections: [{ attempt: 1, errors: ["acceptance criterion 'AC1' is listed twice: give each criterion its own id"] }] });
+    const corrected = fake.calls("planner")[2]!;
+    expect(corrected.resumed).toBe(first.sessionId);
+    // The session has its answer: only the reasons, never the whole prompt or the answer again.
+    expect(corrected.prompt).toBe("[orchestrator-role: planner]\n## Your previous answer was rejected\nagentduo checked your previous answer to this request and rejected it:\n" +
+      "- acceptance criterion 'AC1' is listed twice: give each criterion its own id\nCorrect exactly these points. Keep the rest of the answer as it was, unless a " +
+      "correction needs a change elsewhere: there is no need to redo the work. Return the whole corrected answer as a single JSON object that matches the required schema.\n");
+    const retry = events.find((e) => e.type === "agent.retry");
+    expect(retry).toMatchObject({ attempt: 2, reason: expect.stringContaining("acceptance criterion 'AC1' is listed twice: give each criterion its own id; corrected in the same session") });
+  });
+
+  it("tells the fresh session after a rejected answer whose session is gone why it was rejected, with that answer, at no retry's cost", async () => {
+    fake.setScenario({ sessions: { lost: true }, planner: [{ output: plan("v2") }, { output: plan("v3") }] });
+    const res = await runner({ limits: { max_retries: 1 } }).call({
+      role: "planner", agentRole: "planner", backend: "codex", prompt: `${prompt("planner")}\nWHOLE`, schemaName: "plan", logPrefix: "002-plan-r2",
+      check: (p: { title: string }) => (p.title === "v2" ? ["acceptance criterion 'AC1' is listed twice: give each criterion its own id"] : []),
+      session: { keep: true, resume: { id: "gone", prompt: `${prompt("planner")}\nNEW ONLY` } },
+    });
+    // The lost resume and the lost correction each cost nothing: the fresh session after them answers.
+    expect(res).toMatchObject({ ok: true, resumed: false, attempts: 4 });
+    const fresh = fake.calls("planner").at(-1)!;
     expect(fresh.resumed).toBeUndefined();
     // The whole prompt, the reasons, and the answer it rejected: the new session corrects it rather than starting over.
     expect(fresh.prompt).toContain(`${prompt("planner")}\nWHOLE\n\n## Your previous answer was rejected\nagentduo checked your previous answer to this request, given in ` +
       "a session you cannot see, and rejected it:\n- acceptance criterion 'AC1' is listed twice");
     expect(fresh.prompt).toContain('"title": "v2"');
-    const retry = events.find((e) => e.type === "agent.retry");
-    expect(retry).toMatchObject({ attempt: 2, reason: expect.stringContaining("the continued session's answer was rejected (output failed validation:\n- acceptance criterion 'AC1'") });
   });
 
   const turn = (r: AgentRunner, backend: "codex" | "claude", logPrefix: string, o: { attachments?: Attachment[]; session?: CallSession } = {}) =>
@@ -481,7 +579,7 @@ describe("AgentRunner sessions", () => {
 
 describe("AgentRunner and the run's budget", () => {
   const plannerCall = (r: AgentRunner, budget: CallBudget, logPrefix = "001-plan-r1") =>
-    r.call({ role: "planner", agentRole: "planner", prompt: prompt("planner"), schemaName: "plan", logPrefix, budget });
+    r.call({ role: "planner", agentRole: "planner", backend: "codex", prompt: prompt("planner"), schemaName: "plan", logPrefix, budget });
 
   it("starts no attempt once the budget stops it, retries included, and says why", async () => {
     fake.setScenario({ planner: [{ raw: "not json" }, { output: plan() }] });
@@ -502,7 +600,7 @@ describe("AgentRunner and the run's budget", () => {
     const caps: number[] = [];
     const budget: CallBudget = { stop: () => null, costCap: (spent) => (caps.push(spent), 0.42) };
     expect(await plannerCall(r, budget)).toMatchObject({ ok: true, calls: 2, unpricedCalls: 2, costUsd: null });
-    const critic = await r.call({ role: "plan_reviewer", agentRole: "plan_reviewer", prompt: prompt("plan_reviewer"), schemaName: "plan_critique", logPrefix: "003-review", budget });
+    const critic = await r.call({ role: "plan_reviewer", agentRole: "plan_reviewer", backend: "claude", prompt: prompt("plan_reviewer"), schemaName: "plan_critique", logPrefix: "003-review", budget });
     expect(critic).toMatchObject({ ok: true, calls: 1, unpricedCalls: 0, costUsd: 0.01 });
     const args = fake.calls("plan_reviewer")[0]!.args;
     expect(args[args.indexOf("--max-budget-usd") + 1]).toBe("0.42");
@@ -599,7 +697,7 @@ describe("AgentRunner and the questions Claude asks", () => {
   it("does not offer the tool to Codex, nor to a Claude call nobody can answer", async () => {
     fake.setScenario({ planner: [{ output: plan() }], implementer: [{ output: impl() }] });
     const { decider } = user(choose({}));
-    await runner({ agents: { planner: "codex" } }).call({ role: "planner", agentRole: "planner", prompt: prompt("planner"), schemaName: "plan", logPrefix: "001-plan-r1" });
+    await runner().call({ role: "planner", agentRole: "planner", backend: "codex", prompt: prompt("planner"), schemaName: "plan", logPrefix: "001-plan-r1" });
     await implement(runner());
     for (const call of fake.calls()) expect(call.args).not.toContain("--input-format");
     expect(decider).toBeDefined();

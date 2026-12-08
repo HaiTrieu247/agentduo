@@ -69,20 +69,25 @@ interface Tab {
 
 type Run = { store: RunStore; state: RunState };
 
-/** The flow the config sets up, with who plays each phase (VERIFY only with gates, sign-off only when required). */
+/**
+ * The flow the config sets up, with who plays each phase: the builder plans and implements, the verifier checks. The
+ * verifier's plan of its own only in deep mode; the plan check in every mode but fast (balanced checks a plan that names
+ * a risk area; auto picks the mode from the first plan, so a step it skips stays pending); VERIFY only with gates.
+ */
 export function pipelineOf(cfg: ConfigData): PipelineStep[] {
   const steps: PipelineStep[] = [];
   const label = (phase: PipelineStep["phase"]) => PIPELINE.find((p) => p.phase === phase)?.label ?? phase;
   const add = (phase: PipelineStep["phase"], role: PipelineStep["role"], agent: PipelineStep["agent"]) => steps.push({ phase, label: label(phase), role, agent });
-  const agents = cfg.agents ?? {};
-  add("PLAN", "planner", agents.planner ?? null);
-  add("PLAN_REVIEW", "plan_reviewer", agents.plan_reviewer ?? null);
-  // The profile decides whether a sign-off follows the critic's approval (lightweight: no; thorough: always).
-  const profile = cfg.pipeline?.profile ?? "standard";
-  if (profile === "thorough" || (profile === "standard" && cfg.quality_gates?.require_plan_approval !== false)) add("PLAN_FINALIZE", "plan_finalizer", agents.planner ?? null);
-  add("IMPLEMENT", "implementer", agents.implementer ?? null);
+  const agents: Partial<ConfigData["agents"]> = cfg.agents ?? {};
+  const builder = agents.builder ?? null;
+  const verifier = agents.verifier ?? null;
+  const mode = cfg.pipeline?.mode ?? "auto";
+  add("PLAN", "planner", builder);
+  if (mode === "deep") add("PLAN_PROPOSAL", "plan_proposer", verifier);
+  if (mode !== "fast") add("PLAN_REVIEW", "plan_reviewer", verifier);
+  add("IMPLEMENT", "implementer", builder);
   if (Array.isArray(cfg.gates) && cfg.gates.length) add("VERIFY", null, "gates");
-  add("CODE_REVIEW", "code_reviewer", agents.code_reviewer ?? null);
+  add("CODE_REVIEW", "code_reviewer", verifier);
   return steps;
 }
 

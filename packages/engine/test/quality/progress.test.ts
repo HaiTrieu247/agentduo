@@ -139,10 +139,10 @@ describe("progress: the implementer's settings", () => {
     expect(changed((c) => { c.claude.model = "opus"; })).toBe(true);
     expect(changed((c) => { c.claude.role_models.implementer = "opus"; })).toBe(true);
     expect(changed((c) => { c.claude.role_efforts.implementer = "high"; })).toBe(true);
-    expect(changed((c) => { c.agents.implementer = "codex"; })).toBe(true);
+    expect(changed((c) => { c.agents.builder = "codex"; })).toBe(true);
     const codex = (edit: (c: ReturnType<typeof defaultConfig>) => void = () => undefined) => {
       const c = defaultConfig();
-      c.agents.implementer = "codex";
+      c.agents.builder = "codex";
       edit(c);
       return implementerSettings(c, workspace, env);
     };
@@ -167,7 +167,7 @@ describe("progress: the implementer's settings", () => {
     writeFileSync(join(env.CLAUDE_CONFIG_DIR!, "settings.json"), JSON.stringify({ permissions: { defaultMode: "acceptEdits" } }));
     expect(implementerSettings(cfg, workspace, env)).not.toBe(local);
     // Codex reads its own config.toml; Claude's files are not its.
-    cfg.agents.implementer = "codex";
+    cfg.agents.builder = "codex";
     const codex = implementerSettings(cfg, workspace, env);
     writeFileSync(join(workspace, ".claude", "settings.local.json"), "{}");
     expect(implementerSettings(cfg, workspace, env)).toBe(codex);

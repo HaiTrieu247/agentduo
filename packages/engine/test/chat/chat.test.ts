@@ -15,9 +15,9 @@ import { ConfigFiles } from "../../src/config/configuration.js";
 import type { UsageReport } from "../../src/system/usage.js";
 import { ClarificationBroker } from "../../src/clarification/broker.js";
 import { EventBus, type ClarificationDecider, type Decider, type Decision, type DuoEvent, type ModelMap } from "../../src/events.js";
-import { approval, critique, finding, impl, plan, review } from "../helpers/builders.js";
+import { critique, finding, impl, plan, review } from "../helpers/builders.js";
 import { GIT_MISSING } from "../../src/git/run-git.js";
-import { testConfig, userConfigEnv, userDataEnv } from "../helpers/config.js";
+import { fixRounds, testConfig, userConfigEnv, userDataEnv } from "../helpers/config.js";
 import { FakeClis } from "../helpers/fake-clis.js";
 import { pickFirst, ScriptedClarifier, ScriptedDecider } from "../helpers/harness.js";
 import { png } from "../helpers/images.js";
@@ -101,9 +101,14 @@ afterEach(async () => {
 const happy = () => ({
   planner: [{ output: plan() }],
   plan_reviewer: [{ output: critique(true) }],
-  plan_finalizer: [{ output: approval(true) }],
   implementer: [{ write: { "app.txt": "fixed\n" }, output: impl() }],
   code_reviewer: [{ output: review(true) }],
+});
+/** A review that blocks on F1 twice while each round changes app.txt, then approves: a fix round, then your decision (with fixRounds(1)). */
+const blocksTwice = () => ({
+  ...happy(),
+  code_reviewer: [{ output: review(false, [finding("F1")]) }, { output: review(false, [finding("F1")]) }, { output: review(true) }],
+  implementer: [1, 2, 3].map((n) => ({ write: { "app.txt": `fixed\nround ${n}\n` }, output: impl("completed", n > 1 ? ["F1"] : []) })),
 });
 const userConfig = () => join(t.path, "xdg", "agentduo", "config.yaml");
 const newChat = (o: { cfg?: ConfigData; decider?: Decider; env?: NodeJS.ProcessEnv; conversationId?: string; busyElsewhere?: () => string | null;
@@ -834,7 +839,7 @@ describe("Chat: a conversation with both agents", () => {
   });
 
   it("asks the agent named by /claude or /codex whatever cfg.agents says, and each sees what the other said", async () => {
-    const chat = newChat({ cfg: testConfig(fake, { agents: { planner: "codex", plan_reviewer: "codex", implementer: "codex", code_reviewer: "codex" } }) });
+    const chat = newChat({ cfg: testConfig(fake, { agents: { builder: "codex", verifier: "codex" } }) });
     fake.setScenario({ chat_claude: [{ answer: "Claude thinks A." }, { answer: "Claude again." }], chat_codex: [{ answer: "Codex thinks B." }] });
     await chat.submit("/claude What about A?");
     await chat.idle();
@@ -956,8 +961,9 @@ describe("Chat: a conversation with both agents", () => {
     expect([first!.phase, first!.git?.mode]).toEqual(["DONE", "internal"]);
     expect(first!.git).toMatchObject({ gitDir: expect.stringContaining(join(data, "agentduo", "repositories")) });
     expect(existsSync(join(plain, ".git"))).toBe(false);
-    for (const role of ["planner", "plan_finalizer", "code_reviewer"]) expect(argsOf(role)).toContain("--skip-git-repo-check");
-    expect(argsOf("implementer")).not.toContain("--skip-git-repo-check");
+    // Codex verifies here; Claude, the builder, needs no such flag.
+    expect(argsOf("code_reviewer")).toContain("--skip-git-repo-check");
+    for (const role of ["planner", "implementer"]) expect(argsOf(role)).not.toContain("--skip-git-repo-check");
     expect(events.some((e) => e.type === "warning" && e.text.includes("agentduo's own Git repository"))).toBe(true);
     await chat.submit("/diff");
     expect(ui.lines.at(-1)).toMatch(/── diff stat ──\n app\.txt \| 1 \+/);
@@ -983,6 +989,10 @@ describe("Chat: a conversation with both agents", () => {
     await chat.submit("/pipeline Make app.txt fixed");
     expect(ui.errors).toEqual([`A pipeline run cannot start here: ${home} is your home folder: run the pipeline from a project folder (it needs no git repository)`]);
     expect(RunStore.list(join(home, ".agentduo", "runs"))).toEqual([]);
+    // A team snapshots the workspace too, and says it is the team that cannot start.
+    ui.errors.length = 0;
+    await chat.submit("/team Make app.txt fixed");
+    expect(ui.errors).toEqual([expect.stringMatching(/^A team run cannot start here: .* is your home folder/)]);
   });
 
   it("without Git, answers questions and says a pipeline needs it", async () => {
@@ -1102,22 +1112,24 @@ describe("Chat: the pipeline", () => {
     await chat.idle();
     await chat.submit("/pipeline Now make it say fixed twice");
     await chat.idle();
-    for (const role of ["planner", "plan_reviewer", "code_reviewer"]) {
+    for (const role of ["planner", "plan_reviewer"]) {
       const prompt = fake.calls(role).at(-1)!.prompt;
       expect(prompt, role).toContain("## Conversation before this task");
       expect(prompt, role).toContain("How should the second task be done?");
       expect(prompt, role).toContain("Use a constant for the word fixed.");
       expect(prompt.match(/Make app\.txt fixed — done/g), role).toHaveLength(1);
     }
-    // The second run's implementer goes on in that run's critic session (never the first run's), which has all of it already.
+    // The second run's builder implements in that run's planning session (never the first run's), and its verifier reviews
+    // in that run's plan check session: each has all of it already.
     const implementer = fake.calls("implementer").at(-1)!;
-    expect(implementer.resumed).toBe(fake.calls("plan_reviewer").at(-1)!.session);
-    expect(implementer.resumed).not.toBe(fake.calls("plan_reviewer")[0]!.session);
-    expect(implementer.prompt).not.toContain("## Conversation before this task");
-    expect(implementer.prompt).not.toContain("Make app.txt fixed — done");
-    // Plan sign-off continues the second run's planner session (never the first run's), which has all of it already.
-    expect(fake.calls("plan_finalizer").at(-1)!.resumed).toBe(fake.calls("planner").at(-1)!.session);
-    expect(fake.calls("plan_finalizer").at(-1)!.prompt).not.toContain("## Conversation before this task");
+    expect(implementer.resumed).toBe(fake.calls("planner").at(-1)!.session);
+    expect(implementer.resumed).not.toBe(fake.calls("planner")[0]!.session);
+    const reviewer = fake.calls("code_reviewer").at(-1)!;
+    expect(reviewer.resumed).toBe(fake.calls("plan_reviewer").at(-1)!.session);
+    for (const p of [implementer.prompt, reviewer.prompt]) {
+      expect(p).not.toContain("## Conversation before this task");
+      expect(p).not.toContain("Make app.txt fixed — done");
+    }
     expect(fake.calls("planner").at(-1)!.resumed).toBeUndefined();
     expect(latest().conversationContext?.exchanges).toHaveLength(1);
     // The question after the first run knows how it ended, once.
@@ -1225,7 +1237,7 @@ describe("Chat: the pipeline", () => {
     await chat.submit("/plan");
     expect(ui.lines.at(-1)).toContain("no plan yet");
     await chat.submit("/pipeline");
-    expect(ui.lines.at(-1)).toContain("usage: /pipeline [--profile lightweight|standard|thorough] <task>");
+    expect(ui.lines.at(-1)).toContain("usage: /pipeline [--mode auto|fast|balanced|deep] <task>");
     fake.setScenario(happy());
     await chat.submit("/pipeline Make app.txt fixed");
     await chat.idle();
@@ -1277,7 +1289,9 @@ describe("Chat: the pipeline", () => {
     });
     await chat.submit("/pipeline Make app.txt fixed");
     await chat.idle();
-    expect(after(argsOf("plan_reviewer"), "--model")).toBe("opus");
+    // Claude plans and builds: the change reaches the implementation, which goes on in the planning session.
+    expect(argsOf("planner")).not.toContain("--model");
+    expect(after(argsOf("implementer"), "--model")).toBe("opus");
     expect(ui.lines.some((l) => l.includes("from the next agent call"))).toBe(true);
     expect(JSON.parse(readFileSync(RunStore.open(runsDir).path("config.json"), "utf8")).claude.model).toBe("opus");
   });
@@ -1301,7 +1315,7 @@ describe("Chat: the pipeline", () => {
     const claude = argsOf("implementer");
     expect([after(claude, "--effort"), after(claude, "--allowedTools"), after(claude, "--disallowedTools"), after(claude, "--add-dir")])
       .toEqual(["high", "Bash(npm test:*)", "Bash(git push:*)", "../shared dir"]);
-    const codex = argsOf("planner");
+    const codex = argsOf("code_reviewer");
     expect([after(codex, "--model"), after(codex, "--sandbox")]).toEqual(["gpt-5.5", "workspace-write"]);
     expect(codex).toContain("model_reasoning_effort=high");
     await chat.submit("/codex permissions full-access --yes");
@@ -1365,7 +1379,7 @@ describe("Chat: the pipeline", () => {
   });
 
   it("offers to resume a run left waiting in an earlier session of its conversation, and asks for the decision again", async () => {
-    const cfg = testConfig(fake, { limits: { max_review_rounds: 1 } });
+    const cfg = testConfig(fake, { pipeline: fixRounds(1) });
     fake.setScenario({ ...happy(), code_reviewer: [{ output: review(false, [finding("F1")]) }] });
     const first = newChat({ cfg });
     await first.submit("/pipeline Make app.txt fixed");
@@ -1387,7 +1401,7 @@ describe("Chat: the pipeline", () => {
     expect(ui.lines.at(-1)).toContain("/resume");
     await second.submit("/resume");
     await second.idle();
-    expect(decider.seen).toEqual(["max_review_rounds"]);
+    expect(decider.seen).toEqual(["fix_rounds"]);
     expect(latest().phase).toBe("ABORTED");
   });
 });
@@ -1564,20 +1578,19 @@ describe("Chat: attached files", () => {
     await chat.idle();
     expect(latest().phase).toBe("DONE");
     const roles = fake.calls().map((c) => [c.role, c.images?.length ?? 0, c.images?.[0]?.sha256 === sha(shot)]);
-    // Plan sign-off continues the planner's session, which has the file already. The implementer goes on in the critic's,
-    // which has it too; the stopped attempt recorded nothing, so the resumed run goes on from the critic's turn again.
-    expect(roles).toEqual([
-      ["planner", 1, true], ["plan_reviewer", 1, true], ["plan_finalizer", 0, false], ["implementer", 0, false], ["implementer", 0, false], ["code_reviewer", 1, true],
-    ]);
-    for (const c of fake.calls()) expect(c.prompt.includes("### Files the user attached to the task"), c.role).toBe(!["plan_finalizer", "implementer"].includes(c.role));
-    const critic = fake.calls("plan_reviewer")[0]!.session;
-    expect(fake.calls("implementer").map((c) => c.resumed)).toEqual([critic, critic]);
-    expect(latest().sessions!["plan_reviewer+implementer"]).toMatchObject({ id: critic, role: "implementer" });
+    // The builder implements in the session it planned in, which has the file already, and the verifier reviews in the
+    // one it checked the plan in. The stopped attempt recorded nothing, so the resumed run goes on from the planning turn again.
+    expect(roles).toEqual([["planner", 1, true], ["plan_reviewer", 1, true], ["implementer", 0, false], ["implementer", 0, false], ["code_reviewer", 0, false]]);
+    for (const c of fake.calls()) expect(c.prompt.includes("### Files the user attached to the task"), c.role).toBe(["planner", "plan_reviewer"].includes(c.role));
+    const planner = fake.calls("planner")[0]!.session;
+    expect(fake.calls("implementer").map((c) => c.resumed)).toEqual([planner, planner]);
+    expect(fake.calls("code_reviewer")[0]!.resumed).toBe(fake.calls("plan_reviewer")[0]!.session);
+    expect(latest().sessions!.builder).toMatchObject({ id: planner, role: "implementer" });
   });
 
   it("gives a note's files to the steps after it, never to a decision, which leaves them waiting", async () => {
-    const cfg = testConfig(fake, { limits: { max_review_rounds: 1 } });
-    fake.setScenario({ ...happy(), code_reviewer: [{ output: review(false, [finding("F1")]) }, { output: review(true) }] });
+    const cfg = testConfig(fake, { pipeline: fixRounds(1) });
+    fake.setScenario(blocksTwice());
     let chat: Chat;
     // At the decision: a file attached, then a message (a note, with it), then another file, then the decision.
     const decider = deciding(async () => {
@@ -1592,16 +1605,15 @@ describe("Chat: attached files", () => {
     expect(latest().phase).toBe("DONE");
     const notes = latest().humanNotes;
     expect(notes.map((n) => [n.note, n.attachments?.map((a) => a.name)])).toEqual([["Make it look like this", ["fix.png"]], ["go on", undefined]]);
-    expect(fake.calls("implementer")[0]!.images).toBeUndefined();
-    expect(fake.calls("implementer")[1]!.images).toHaveLength(1);
-    expect(fake.calls("implementer")[1]!.prompt).toContain("Make it look like this\n  Files:");
+    expect(fake.calls("implementer").map((c) => c.images?.length ?? 0)).toEqual([0, 0, 1]);
+    expect(fake.calls("implementer")[2]!.prompt).toContain("Make it look like this\n  Files:");
     // The file attached after the note did not go with the decision.
     expect(chat.pending.map((a) => a.name)).toEqual(["later.txt"]);
   });
 
   it("gives /resume's note the waiting files, after a decision was put off", async () => {
-    const cfg = testConfig(fake, { limits: { max_review_rounds: 1 } });
-    fake.setScenario({ ...happy(), code_reviewer: [{ output: review(false, [finding("F1")]) }, { output: review(true) }] });
+    const cfg = testConfig(fake, { pipeline: fixRounds(1) });
+    fake.setScenario(blocksTwice());
     const chat = newChat({ cfg, decider: new ScriptedDecider(["defer", { decision: "resume" }]) });
     await chat.submit("/pipeline Make app.txt fixed");
     await chat.idle();
@@ -1612,7 +1624,7 @@ describe("Chat: attached files", () => {
     expect(latest().phase).toBe("DONE");
     const note = latest().humanNotes.at(-1)!;
     expect(note).toMatchObject({ note: "follow the spec", attachments: [expect.objectContaining({ name: "spec.pdf", path: expect.stringContaining(`${latest().taskId}/attachments/`) })] });
-    expect(fake.calls("implementer")[1]!.prompt).toContain("spec.pdf");
+    expect(fake.calls("implementer")[2]!.prompt).toContain("spec.pdf");
     expect(chat.pending).toEqual([]);
   });
 });

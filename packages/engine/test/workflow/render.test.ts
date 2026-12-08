@@ -30,7 +30,7 @@ describe("render", () => {
   });
 
   it("reports the findings across reviews, each review round's progress and the rejected answers, and nothing of it for an older run", () => {
-    const st = newState("run-1", "Fix it", { max_planning_rounds: 4, max_review_rounds: 5 });
+    const st = newState("run-1", "Fix it", { planVersions: 4, fixRounds: 5 });
     const older = reportMarkdown(st, "", null, null, "/runs/run-1");
     for (const s of ["## Findings across reviews", "## Review rounds", "## Rejected answers"]) expect(older).not.toContain(s);
     st.trackedFindings = [
@@ -47,7 +47,7 @@ describe("render", () => {
     expect(md).toContain("## Findings across reviews\n- `F1` (also F4) [high] app.ts — parse() accepts null → a null input crashes parse(): raised in rounds 1, 2; " +
       "still open; reopened 1×\n- `F2` [medium] no tests: raised in rounds 1; resolved by the review of round 2");
     expect(md).toContain("## Review rounds\n- round 1: 2 new, 0 still open, 0 reopened, 0 resolved\n- round 2: 0 new, 1 still open, 0 reopened, 1 resolved — no progress");
-    expect(md).toContain("## Rejected answers\n- plan critic, round 1: 1 answer(s) rejected (issue 'C1' needs a scope); a later answer was accepted");
+    expect(md).toContain("## Rejected answers\n- verifier (plan check), round 1: 1 answer(s) rejected (issue 'C1' needs a scope); a later answer was accepted");
   });
 
   it("renders finding locations", () => {
@@ -56,7 +56,7 @@ describe("render", () => {
   });
 
   it("renders a report with timeline, unresolved issues and the next step", () => {
-    const st = newState("run-1", "Fix it", { max_planning_rounds: 4, max_review_rounds: 5 });
+    const st = newState("run-1", "Fix it", { planVersions: 4, fixRounds: 5 });
     st.phase = "HUMAN_REVIEW";
     st.humanReview = { reason: "max_review_rounds", message: "not approved after 5 rounds", fromPhase: "CODE_REVIEW", resumePhase: "IMPLEMENT", details: [], at: "now" };
     st.history.push({ step: 1, phase: "PLAN", round: 1, agent: "Codex", status: "plan created", summary: "v1", kind: "info", at: "now", artifact: null });
@@ -79,9 +79,9 @@ describe("render", () => {
   });
 });
 
-describe("render: profile and metrics", () => {
-  it("measures an older run, which kept no profile or usage by role, from its totals and timeline", () => {
-    const st = { ...newState("run-1", "task", { max_planning_rounds: 4, max_review_rounds: 5 }), phase: "HUMAN_REVIEW" as const, agentCalls: 3, tokens: 900, costUsd: 0.5,
+describe("render: mode and metrics", () => {
+  it("measures an older run, which kept no mode or usage by role, from its totals and timeline", () => {
+    const st = { ...newState("run-1", "task", { planVersions: 4, fixRounds: 5 }), phase: "HUMAN_REVIEW" as const, agentCalls: 3, tokens: 900, costUsd: 0.5,
       createdAt: "2026-11-03T10:00:00+07:00", updatedAt: "2026-11-03T10:30:00+07:00" };
     st.history = [
       { step: 1, phase: "PLAN", round: 1, agent: "Codex", status: "plan created", summary: "", kind: "info", at: "", artifact: null },
@@ -89,13 +89,16 @@ describe("render: profile and metrics", () => {
       { step: 3, phase: "HUMAN_REVIEW", round: 1, agent: "orchestrator", status: "plan_ready", summary: "", kind: "warn", at: "", artifact: null },
     ];
     expect(runMetrics(st)).toMatchObject({
-      profile: { initial: "standard", final: "standard", escalations: [] }, outcome: "HUMAN_REVIEW", verification: null, requiredGates: "not_run", review: "none",
+      // A run from before modes kept none: its profile's mode (standard's is balanced).
+      mode: { choice: "balanced", initial: "balanced", final: "balanced", changes: [] }, swapped: false, continuations: 0, firstPassReview: null, fixRounds: 0,
+      outcome: "HUMAN_REVIEW", verification: null, requiredGates: "not_run", review: "none",
       agentCalls: 3, byRole: {}, tokens: 900, costUsd: 0.5, steps: { plans: 1, critiques: 1, signOffs: 0, reviews: 0, gateRuns: 0 }, decisions: 1, wallMinutes: 30,
     });
-    expect(metricsLines(st)[0]).toBe("profile: standard");
+    expect(metricsLines(st)[0]).toBe("mode: balanced — the run's profile, from an earlier agentduo");
     expect(metricsLines(st)[1]).toBe("agent calls: 3");
-    expect(reportMarkdown(st, "", null, null, "/runs/run-1")).toContain("## Profile and metrics\n- profile: standard\n- agent calls: 3\n- steps: 1 plan(s), 1 critique(s)");
-    expect(defaultConfig().pipeline.profile).toBe("standard");
+    expect(reportMarkdown(st, "", null, null, "/runs/run-1")).toContain("## Mode and metrics\n- mode: balanced — the run's profile, from an earlier agentduo\n" +
+      "- agent calls: 3\n- steps: 1 plan(s), 1 plan check(s), 0 implementation(s)");
+    expect(defaultConfig().pipeline.mode).toBe("auto");
     // No gate configured when it started (a null baseline): not configured, never "not run".
     expect(runMetrics({ ...st, baseline: null }).requiredGates).toBe("not_configured");
   });

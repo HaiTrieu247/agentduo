@@ -1,14 +1,16 @@
 import { EventEmitter } from "node:events";
 import type { ClarificationAnswer, ClarificationRequest, ClarificationResponse, ClarificationStatus } from "./clarification/clarification.js";
-import type { ProfileName } from "./config/config.js";
+import type { ModeName } from "./config/config.js";
 import type { CheckTable } from "./research/dossier.js";
 import type { ExpRun, ResearchJobRecord, ResearchPhase, ResearchRole } from "./research/model.js";
 import type { TeamMemberView, TeamPhase, TeamTaskView } from "./team/model.js";
 
+/** PLAN_PROPOSAL: the verifier's plan of its own (deep mode). PLAN_FINALIZE: an older run's plan sign-off, never entered now. */
 export type Phase =
-  | "PLAN" | "PLAN_REVIEW" | "PLAN_FINALIZE" | "IMPLEMENT" | "VERIFY" | "CODE_REVIEW"
+  | "PLAN" | "PLAN_PROPOSAL" | "PLAN_REVIEW" | "PLAN_FINALIZE" | "IMPLEMENT" | "VERIFY" | "CODE_REVIEW"
   | "HUMAN_REVIEW" | "DONE" | "ABORTED";
-export type Role = "planner" | "plan_reviewer" | "plan_finalizer" | "implementer" | "code_reviewer";
+/** The builder plans (planner) and implements; the verifier proposes a plan (deep), checks the plan and reviews. plan_finalizer: older runs'. */
+export type Role = "planner" | "plan_proposer" | "plan_reviewer" | "plan_finalizer" | "implementer" | "code_reviewer";
 export type Party = "codex" | "claude" | "gates" | "human" | "orchestrator";
 
 /** One thing an agent did, as seen in its output stream. Re-emitted with the same id when its status changes. */
@@ -169,11 +171,12 @@ export type CallContext =
   | { role?: undefined; turnId?: undefined; member: string };
 
 export type DuoEvent =
-  /** `profile`: the pipeline profile in effect (packages/engine/src/workflow/profiles.ts); absent from older emitters (standard). */
-  | { type: "run.started"; runId: string; task: string; repo: string; runDir: string; profile?: ProfileName }
+  /** `mode`: the pipeline mode in effect (packages/engine/src/workflow/modes.ts); absent while auto has not chosen one yet, and from older emitters. */
+  | { type: "run.started"; runId: string; task: string; repo: string; runDir: string; mode?: ModeName }
+  /** planning: the planning round and the plan versions the verifier may see; impl: the fix rounds reviews started, and their limit. */
   | {
     type: "phase.started"; step: number; phase: Phase; round: number; role?: Role; agent?: Party; planning: RoundInfo; impl: RoundInfo; budget?: BudgetView;
-    profile?: ProfileName;
+    mode?: ModeName;
   }
   | { type: "agent.activity"; role: Role; agent: Party; activity: Activity }
   | { type: "agent.retry"; role: Role; agent: Party; attempt: number; max: number; reason: string }

@@ -3,7 +3,7 @@ import type {
   UsageByCli, Verdict,
 } from "@agentduo/engine/events";
 import { answerSummary, type ClarificationAnswer, type ClarificationRequest, type ClarificationStatus } from "@agentduo/engine/clarification/clarification";
-import { modelName, type PipelineProfile } from "@agentduo/engine/chat/commands";
+import { modelName, type PipelineMode } from "@agentduo/engine/chat/commands";
 import { answerActivities, PROVIDERS, withObserved } from "@agentduo/engine/format";
 import { addCliAmount, cliTokensText, usageSummaryText, type CliAmounts } from "@agentduo/engine/cli-usage";
 import { duration, jobSeconds } from "@agentduo/engine/research/jobs";
@@ -105,8 +105,8 @@ export interface ViewState {
   impl: RoundInfo;
   /** The run's budget when its current step started; null: it has none. */
   budget: BudgetView | null;
-  /** The run's pipeline profile as its current step started; absent: none said (standard). */
-  profile?: PipelineProfile;
+  /** The run's pipeline mode as its current step started; absent: none said (auto before its first plan). */
+  runMode?: PipelineMode;
   reached: Phase[];
   totals: { costUsd: number; tokens: number };
   live: { costUsd: number; tokens: number };
@@ -235,7 +235,7 @@ function onEvent(s: ViewState, e: DuoEvent, now: number): ViewState {
     case "phase.started":
       return {
         ...s, current: newStep(s, e.phase, e.round, now, e.role, e.agent), planning: e.planning, impl: e.impl, budget: e.budget ?? null,
-        reached: s.reached.includes(e.phase) ? s.reached : [...s.reached, e.phase], live: { costUsd: 0, tokens: 0 }, liveBy: {}, profile: e.profile,
+        reached: s.reached.includes(e.phase) ? s.reached : [...s.reached, e.phase], live: { costUsd: 0, tokens: 0 }, liveBy: {}, runMode: e.mode,
       };
     case "agent.activity":
       return withActivity(s, e.activity);

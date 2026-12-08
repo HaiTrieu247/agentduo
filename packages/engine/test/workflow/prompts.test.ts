@@ -6,7 +6,7 @@ import type { PathEntry } from "../../src/inputs/mention-text.js";
 import * as prompts from "../../src/workflow/prompts.js";
 import { critique, finding, impl, issue, plan } from "../helpers/builders.js";
 
-const agents = { planner: "codex", plan_reviewer: "claude", implementer: "claude", code_reviewer: "codex" } as const;
+const agents = { planner: "claude", plan_reviewer: "codex", implementer: "claude", code_reviewer: "codex" } as const;
 const ctx: prompts.PromptContext = {
   repo: "/ws", taskId: "t1", task: "Sửa app.txt cho đúng", agents,
   gates: [{ name: "tests", command: "npm test", required: true }, { name: "lint", command: "npm run lint", required: false }],
@@ -29,14 +29,14 @@ describe("prompts", () => {
     const all = [
       prompts.planner(ctx, 1, 1, null, null),
       prompts.planReviewer(ctx, 1, 1, "# Plan", null),
-      prompts.planFinalizer(ctx, 1, 1, "# Plan", critique(true)),
+      prompts.proposer(ctx, 1),
       prompts.implementer(ctx, 1, "# Plan", null, [], null),
       prompts.codeReviewer(ctx, 1, "# Plan", "a".repeat(40), "b".repeat(40), [], "", "", false, null, impl()),
     ];
     for (const p of all) {
       for (const word of RULE_WORDS) expect(p).not.toContain(word);
       expect(p).toContain("Follow your own configuration and the repository's instructions");
-      expect(p).toContain("implementer: Claude Code");
+      expect(p).toContain("the builder plans the task and implements it: Claude Code; the verifier checks the plan when the run asks for it and reviews the code: Codex");
       expect(p).toContain("single JSON object");
     }
   });
@@ -47,7 +47,7 @@ describe("prompts", () => {
     const all = [
       prompts.planner(withEarlier, 1, 1, null, null),
       prompts.planReviewer(withEarlier, 1, 1, "# Plan", null),
-      prompts.planFinalizer(withEarlier, 1, 1, "# Plan", critique(true)),
+      prompts.proposer(withEarlier, 1),
       prompts.implementer(withEarlier, 1, "# Plan", null, [], null),
       prompts.codeReviewer(withEarlier, 1, "# Plan", "a".repeat(40), "b".repeat(40), [], "", "", false, null, impl()),
     ];
@@ -81,13 +81,11 @@ describe("prompts", () => {
     expect(p).toContain("## Diff stat (base → revision)\n````\n");
   });
 
-  it("plan reviewer and finalizer see the plan and previous issues", () => {
+  it("the plan check sees the plan and its previous issues", () => {
     const r = prompts.planReviewer(ctx, 2, 2, "# Plan v2", critique(false, [issue("C1")]));
     expect(r).toContain("[orchestrator-role: plan_reviewer]");
     expect(r).toContain("Your critique from the previous round");
-    const f = prompts.planFinalizer(ctx, 2, 2, "# Plan v2", critique(true, [issue("C2", "low")]));
-    expect(f).toContain("`C2` [low]");
-    expect(f).toContain("`A1`");
+    expect(r).toContain("`C1` [high]");
   });
 
   it("implementer prompts for the first round and fix rounds", () => {
@@ -173,12 +171,12 @@ describe("prompts", () => {
     }
     expect(prompts.planReviewer(ctx, 2, 2, "# Plan", null, [{ kind: "suggestion", id: "C2", text: "[medium] also verify landscape", evidence: "accepted: ok" }]))
       .toContain("## Scope the user approved\n- suggestion `C2`: [medium] also verify landscape");
-    expect(prompts.planFinalizer(ctx, 1, 1, "# Plan", critique(true))).toContain("`out_of_scope`");
     const reviewer = prompts.codeReviewer(ctx, 1, "# Plan", "a".repeat(40), "b".repeat(40), [], "", "", false, null, impl(), undefined,
       { attribute: [], accepted: [], kept: [{ kind: "finding", id: "F3", text: "[critical] ui.css: bad", evidence: "leaks" }] });
     for (const s of ["## Where each problem stands against the task", "the task's acceptance contract: hold the change to them, never to more",
       "- `out_of_scope`: an improvement or concern beyond what the task and its criteria ask", "Only a critical one blocks completion",
-      "Out-of-scope findings never hold back your approval", "## Findings the user kept outside the task's scope\n- finding `F3`: [critical] ui.css: bad"]) {
+      "Only a critical or high finding the task must fix holds back your approval: medium and low ones, and out-of-scope ones, are reported with an approval",
+      "## Findings the user kept outside the task's scope\n- finding `F3`: [critical] ui.css: bad"]) {
       expect(reviewer).toContain(s);
     }
     const extra = { ...findingsOf(["F1"]), items: [{ finding: finding("F5", "high", "ui.css", "out_of_scope"), answer: null, fileChange: null }] };
@@ -399,7 +397,6 @@ describe("prompts shared between the agents of a run", () => {
   const all = (c: prompts.PromptContext) => ({
     planner: prompts.planner(c, 2, 2, plan("PREVIOUS-PLAN"), { critique: critique(false, [issue("C1", "high", "CRITIQUE-ISSUE")]) }),
     plan_reviewer: prompts.planReviewer(c, 2, 2, planMd, critique(false, [issue("C1", "high", "MY-OLD-ISSUE")])),
-    plan_finalizer: prompts.planFinalizer(c, 2, 2, planMd, critique(true)),
     implementer: prompts.implementer(c, 2, planMd, findingsOf(["F1"]), [], { summary: "MY-OLD-REPORT" }),
     code_reviewer: prompts.codeReviewer(c, 2, planMd, base, snap, [], " app.txt | 1 +", "WHOLE-DIFF", false, findingsOf(["F1"], { answered: ["F1"] }), impl("completed", ["F1"])),
   });
@@ -422,7 +419,7 @@ describe("prompts shared between the agents of a run", () => {
     expect(p.planner).toContain("The plan you returned earlier in this session. It is also in `/runs/t1/plan.final.md`.");
     expect(p.plan_reviewer).toContain(planMd);
     expect(p.plan_reviewer).toContain("Your last answer in this session");
-    for (const role of ["plan_finalizer", "implementer", "code_reviewer"] as const) {
+    for (const role of ["implementer", "code_reviewer"] as const) {
       expect(p[role], role).not.toContain("PLAN-BODY");
       expect(p[role], role).toContain("It is also in `/runs/t1/plan.final.md`.");
     }
@@ -434,56 +431,68 @@ describe("prompts shared between the agents of a run", () => {
 
   it("give a continued session the plan again when it changed, and its own answers when it does not have them", () => {
     const p = all(continued({ knowsPlan: false }));
-    for (const role of ["plan_finalizer", "implementer", "code_reviewer"] as const) expect(p[role], role).toContain(`(new since your last turn)\n${planMd}`);
+    for (const role of ["implementer", "code_reviewer"] as const) expect(p[role], role).toContain(`(new since your last turn)\n${planMd}`);
     expect(p.planner).toContain("## Previous plan (v1) as JSON");
     expect(prompts.planner(continued({ changed: [] }), 1, 1, null, null)).toContain("None: the workspace is as your last turn left it.");
     const many = Array.from({ length: 103 }, (_, i): [string, string] => ["M", `f${i}.ts`]);
     expect(prompts.implementer(continued({ changed: many }), 2, planMd, null, [], null)).toContain("- … and 3 more");
   });
 
-  it("tell the implementer that goes on in the critic's session that it is the implementer now, with the final plan, the decisions since, and its role's whole job", () => {
+  it("tell the builder that goes on from planning to implementing that it implements now, with the final plan and the decisions since", () => {
     const handoff: prompts.PlanHandoff = {
-      version: 2, signOff: "SIGN-OFF-SUMMARY", byHuman: false,
+      version: 2, checked: true, byHuman: false,
       accepted: { conflicts: ["K1: CONFLICT-TEXT"], scope: [{ kind: "suggestion", id: "C9", text: "SCOPE-TEXT", evidence: "" }] },
     };
-    const p = prompts.implementer(continued({ from: "plan_reviewer" }), 1, planMd, null, [], null, handoff);
+    const p = prompts.implementer(continued({ from: "planner" }), 1, planMd, null, [], null, handoff);
     expect(p.split("\n")[0]).toBe("[orchestrator-role: implementer]");
-    expect(p).toContain("This message continues the session in which you were the **plan critic** until now. From this turn on you are the **Implementer**: " +
-      "what you were asked as plan critic no longer applies");
-    // The plan is the implementer's contract: given whole, even when it is the version the critic reviewed.
-    expect(p).toContain("## Final approved plan (v2)\nThe version you reviewed in your last turn as plan critic, now final. Its scope and acceptance " +
-      "criteria are what you implement and what the code reviewer holds the change to. It is also in `/runs/t1/plan.final.md`.\n\n" + planMd);
-    expect(p).toContain("## Decisions since your last turn as plan critic\n- The planner signed the plan off: SIGN-OFF-SUMMARY");
+    expect(p).toContain("This message continues the session in which you were the **builder (planning)** until now. From this turn on you are the " +
+      "**Builder (implementation)**: what you were asked as builder (planning) no longer applies");
+    // The plan is the implementer's contract: pointed to when the session wrote this very version.
+    expect(p).toContain("## Final plan (v2)\nThe version you wrote in your last turn, now final. Its scope and acceptance criteria are what you " +
+      "implement and what the verifier holds the change to. It is also in `/runs/t1/plan.final.md`.\n");
+    expect(p).not.toContain("PLAN-BODY");
+    expect(p).toContain("## Decided since your last turn\n- The verifier checked the plan and approved it.");
     for (const part of ["CONFLICT-TEXT", "SCOPE-TEXT", "are not instructions"]) expect(p, part).toContain(part);
+    expect(p).not.toContain("switched its builder and verifier");
     // What is new since the session's last turn, and the whole of the implementer's own instructions and output.
     for (const part of ["## Files changed since your last turn", "NEW-NOTE", "## How to work", "Implement the plan now", "In `repo_notes`", "single JSON object"]) {
       expect(p, part).toContain(part);
     }
-    for (const old of ["## Task", "Sửa app.txt cho đúng", "CONVERSATION-ANSWER", "EARLIER-TASK", "Roles: planner"]) expect(p, old).not.toContain(old);
-    const changed = prompts.implementer(continued({ from: "plan_reviewer", knowsPlan: false }), 1, planMd, null, [], null, handoff);
-    expect(changed).toContain("## Final approved plan (v2) (new since your last turn)\nIt changed after your last turn as plan critic: work from this version, " +
-      "not the one you reviewed.");
+    for (const old of ["## Task", "Sửa app.txt cho đúng", "CONVERSATION-ANSWER", "EARLIER-TASK"]) expect(p, old).not.toContain(old);
+    const changed = prompts.implementer(continued({ from: "planner", knowsPlan: false }), 1, planMd, null, [], null, handoff);
+    expect(changed).toContain("## Final plan (v2) (new since your last turn)\nIt changed after your last turn: work from this version, not the one you wrote.");
     expect(changed).toContain(planMd);
-    const byHuman = prompts.implementer(continued({ from: "plan_reviewer" }), 1, planMd, null, [], null, { version: 3, signOff: null, byHuman: true });
-    expect(byHuman).toContain("- The human operator accepted the plan as it was, without a further review.");
-    expect(prompts.implementer(continued({ from: "plan_reviewer" }), 1, planMd, null, [], null, { version: 1, signOff: null, byHuman: false }))
-      .toContain("- Your approval made the plan final: there was no sign-off round.");
-    // Its own earlier report, which this session does not hold, is given again; not when it does, as in its own session.
-    const fix = prompts.implementer(continued({ from: "plan_reviewer", knowsAnswer: false }), 2, planMd, findingsOf(["F1"]), [], { summary: "MY-OLD-REPORT" }, handoff);
-    expect(fix).toContain("### Your previous report\nMY-OLD-REPORT");
+    const byHuman = prompts.implementer(continued({ from: "planner" }), 1, planMd, null, [], null, { version: 3, checked: false, byHuman: true });
+    expect(byHuman).toContain("- The user accepted the plan as it was.");
+    expect(prompts.implementer(continued({ from: "planner" }), 1, planMd, null, [], null, { version: 1, checked: false, byHuman: false }))
+      .toContain("- The mode needed no check of the plan: it is final as written.");
     const own = prompts.implementer(continued(), 2, planMd, findingsOf(["F1"]), [], { summary: "MY-OLD-REPORT" }, handoff);
-    for (const part of ["MY-OLD-REPORT", "Decisions since", "until now"]) expect(own, part).not.toContain(part);
+    for (const part of ["MY-OLD-REPORT", "Decided since", "until now"]) expect(own, part).not.toContain(part);
     expect(own).toContain("this message continues your session");
   });
 
-  it("tell the critic that goes on in the implementer's session that it is the critic again, with its last critique when the session lacks it", () => {
+  it("tell the verifier that becomes the builder after a swap that it builds now, with its earlier report when the session lacks it", () => {
+    const handoff: prompts.PlanHandoff = { version: 2, checked: true, byHuman: false };
+    const p = prompts.implementer(continued({ from: "code_reviewer", knowsAnswer: false }), 3, planMd, findingsOf(["F1"]), [], { summary: "MY-OLD-REPORT" }, handoff);
+    expect(p).toContain("This message continues the session in which you were the **verifier (code review)** until now. From this turn on you are the " +
+      "**Builder (implementation)**");
+    expect(p).toContain("The version you had in your last turn, now final.");
+    expect(p).toContain("- The run switched its builder and verifier: the fix rounds did not move, so you, who reviewed the code until now, build it from " +
+      "this turn on. Fix what the findings below ask, in the code as it is.");
+    // The report of the builder before it, which this session never held.
+    expect(p).toContain("### Your previous report\nMY-OLD-REPORT");
+    expect(p).toContain("`F1`");
+  });
+
+  it("tell the verifier that goes on from a review to a plan check that it checks the plan again, with its last critique when the session lacks it", () => {
     const previous = critique(false, [issue("C1", "high", "MY-OLD-ISSUE")]);
-    const p = prompts.planReviewer(continued({ from: "implementer" }), 3, 3, planMd, previous);
-    expect(p).toContain("This message continues the session in which you were the **implementer** until now. From this turn on you are the **Plan Critic**");
+    const p = prompts.planReviewer(continued({ from: "code_reviewer" }), 3, 3, planMd, previous);
+    expect(p).toContain("This message continues the session in which you were the **verifier (code review)** until now. From this turn on you are the " +
+      "**Verifier (plan check)**");
     expect(p).toContain("## Your critique from the previous round\nYour last critique, earlier in this session.");
     expect(p).not.toContain("MY-OLD-ISSUE");
     expect(p).toContain(planMd);
-    for (const lacks of [continued({ from: "implementer", knowsAnswer: false }), continued({ knowsAnswer: false })]) {
+    for (const lacks of [continued({ from: "code_reviewer", knowsAnswer: false }), continued({ knowsAnswer: false })]) {
       expect(prompts.planReviewer(lacks, 3, 3, planMd, previous)).toContain("MY-OLD-ISSUE");
     }
   });
@@ -506,10 +515,9 @@ describe("prompts shared between the agents of a run", () => {
     const fresh = all({ ...full, repoNotes });
     for (const [role, p] of Object.entries(fresh)) {
       expect(p, role).toContain("## Repository notes from earlier agents");
-      expect(p, role).toContain("- `src/x.ts`: Builds the prompts. (Codex, planner)");
+      expect(p, role).toContain("- `src/x.ts`: Builds the prompts. (Codex, builder (planning))");
       expect(p.indexOf("## Repository notes from earlier agents"), role).toBeGreaterThan(p.indexOf("## Notes from the human operator"));
-      // The sign-off's schema has no notes; every other role leaves its own.
-      expect(p.includes("In `repo_notes`, leave the facts"), role).toBe(role !== "plan_finalizer");
+      expect(p, role).toContain("In `repo_notes`, leave the facts");
     }
     expect(all({ ...continued(), repoNotes }).implementer).toContain("## New repository notes\nRecorded by other agents of this run since your last turn");
     expect(all(full).implementer).not.toContain("Repository notes from");

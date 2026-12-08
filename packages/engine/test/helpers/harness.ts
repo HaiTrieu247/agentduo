@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import type { ConfigData } from "../../src/config/config.js";
 import { RunStore, type RunState } from "../../src/workflow/state.js";
+import { startLimits } from "../../src/workflow/modes.js";
 import { Workflow } from "../../src/workflow/workflow.js";
 import type { ClarificationAnswer, ClarificationRequest, ClarificationResponse } from "../../src/clarification/clarification.js";
 import { EventBus, type ClarificationDecider, type Decider, type Decision, type DuoEvent, type HumanReview, type PermissionDecider } from "../../src/events.js";
@@ -55,7 +56,7 @@ function busFor(h: Harness): EventBus {
 
 export function newWorkflow(h: Harness, task: string, decider: Decider = new ScriptedDecider(), prepare?: (state: RunState) => void): { wf: Workflow; bus: EventBus } {
   const bus = busFor(h);
-  const { store, state } = RunStore.create(h.runsDir, task, h.cfg.limits);
+  const { store, state } = RunStore.create(h.runsDir, task, startLimits(h.cfg));
   if (prepare) {
     prepare(state);
     store.saveState(state);

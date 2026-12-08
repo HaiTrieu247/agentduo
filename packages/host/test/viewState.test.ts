@@ -237,17 +237,21 @@ describe("view state", () => {
     expect(pipelineView(reached).map((p) => `${p.label}:${p.status}`)).toEqual(["PLAN:done", "IMPLEMENT:done", "VERIFY:active", "REVIEW:pending"]);
   });
 
-  it("puts a sign-off a lightweight run escalated to before implementation, and shows the profile", () => {
-    // A lightweight run's flow: no sign-off.
-    const light: PipelineStep[] = [PIPELINE[0]!, { phase: "PLAN_REVIEW", label: "CRITIQUE", role: "plan_reviewer", agent: "claude" }, ...PIPELINE.slice(1)];
-    const s = { ...initialState("active"), pipeline: light };
-    const started = run(s, ev({ ...(phase("PLAN") as PhaseStarted), profile: "lightweight" }));
-    expect(started.profile).toBe("lightweight");
-    // Escalated to standard, it signs the revised plan off: that step shows where it happens.
-    const signOff: DuoEvent = { ...(phase("PLAN", 3) as PhaseStarted), phase: "PLAN_FINALIZE", role: "plan_finalizer", profile: "standard" };
-    const reached = run(started, ev(signOff));
-    expect(pipelineView(reached).map((p) => `${p.label}:${p.status}`)).toEqual(["PLAN:done", "CRITIQUE:pending", "FINALIZE:active", "IMPLEMENT:pending", "REVIEW:pending"]);
-    expect(reached.profile).toBe("standard");
+  it("puts the steps a raised mode adds where they run, and shows the mode", () => {
+    // A fast run's flow: no plan check.
+    const s = { ...initialState("active"), pipeline: PIPELINE };
+    const started = run(s, ev({ ...(phase("PLAN") as PhaseStarted), mode: "fast" }));
+    expect(started.runMode).toBe("fast");
+    // Raised to deep by its plan: the verifier's plan of its own, then the plan check, both before implementing.
+    const proposal: DuoEvent = { ...(phase("PLAN", 2) as PhaseStarted), phase: "PLAN_PROPOSAL", role: "plan_proposer", mode: "deep" };
+    const check: DuoEvent = { ...(phase("PLAN", 3) as PhaseStarted), phase: "PLAN_REVIEW", role: "plan_reviewer", mode: "deep" };
+    const reached = run(started, ev(proposal), ev({ type: "step.completed", entry: entry("PLAN_PROPOSAL", 2), durationSec: 1 }), ev(check));
+    expect(pipelineView(reached).map((p) => `${p.label}:${p.status}`)).toEqual(["PLAN:done", "PROPOSAL:done", "PLAN CHECK:active", "IMPLEMENT:pending", "REVIEW:pending"]);
+    expect(pipelineView(reached).find((p) => p.phase === "PLAN_PROPOSAL")?.role).toBe("plan_proposer");
+    expect(reached.runMode).toBe("deep");
+    // An older run's sign-off still goes before implementing.
+    const signOff: DuoEvent = { ...(phase("PLAN", 3) as PhaseStarted), phase: "PLAN_FINALIZE", role: "plan_finalizer" };
+    expect(pipelineView(run(s, ev(phase("PLAN")), ev(signOff))).map((p) => `${p.label}:${p.status}`)).toEqual(["PLAN:done", "FINALIZE:active", "IMPLEMENT:pending", "REVIEW:pending"]);
   });
 
   it("marks the phase a run was stopped in as stopped, not done, until a step starts again", () => {

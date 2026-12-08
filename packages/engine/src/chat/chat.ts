@@ -7,7 +7,7 @@ import { AttachmentError, AttachmentStore } from "../inputs/attachments.js";
 import {
   AGENT_NAMES, helpText, isPermissionMode, MODE_INFO, modeLabel, nextMode, parseInput, type Backend, type ChatCommand, type SettingCommand,
 } from "./commands.js";
-import { configFromSaved, type ConfigData, type ProfileName } from "../config/config.js";
+import { configFromSaved, type ConfigData, type ModeChoice } from "../config/config.js";
 import { Conversation, isArchivedConversation, restoreConversation, type Turn } from "./conversation.js";
 import { parseVerdict } from "./discussion.js";
 import { missingCli } from "../system/environment.js";
@@ -19,6 +19,7 @@ import {
 import { openRunGit, preflightSnapshots, RunGitError, type SnapshotPreflight } from "../git/run-git.js";
 import { LockError, nowIso, RunStore, type ConversationContext, type EarlierTask, type Exchange, type RunState } from "../workflow/state.js";
 import { WorkspaceLease } from "../workflow/lease.js";
+import { startLimits } from "../workflow/modes.js";
 import { readClaudeUsage, readCodexUsage, type UsageReport, type UsageState } from "../system/usage.js";
 import { EXIT, Workflow } from "../workflow/workflow.js";
 import type {
@@ -145,7 +146,7 @@ export interface ChatOptions {
  */
 export function newRun(runsDir: string, workspace: string, task: string, cfg: ConfigData, earlier: EarlierTask[] = [],
   conversation?: ConversationContext, attachments: Attachment[] = [], conversationId?: string): { store: RunStore; state: RunState } {
-  const { store, state } = RunStore.create(runsDir, task, cfg.limits);
+  const { store, state } = RunStore.create(runsDir, task, startLimits(cfg));
   state.workspace = workspace;
   if (conversationId) state.conversationId = conversationId;
   if (earlier.length) state.earlier = earlier;
@@ -412,7 +413,7 @@ export class Chat {
         return;
       case "pipeline":
         if (await this.cannotSnapshot()) return;
-        return this.withFiles(o, (files) => this.startPipeline(input.task, files, input.profile));
+        return this.withFiles(o, (files) => this.startPipeline(input.task, files, input.mode));
       case "discuss":
         return this.withFiles(o, (files) => this.discuss(input.question, files));
       case "team":
@@ -459,7 +460,7 @@ export class Chat {
       this.o.ui.info("usage: a request for the team, e.g. Add a CSV export to the reports page (you then talk to its PM)");
       return;
     }
-    if (await this.cannotSnapshot()) return;
+    if (await this.cannotSnapshot("team")) return;
     this.withFiles(o, (files) => this.startTeam(text, files));
   }
 
@@ -1052,7 +1053,7 @@ export class Chat {
     const active = this.active?.kind === "team" ? this.active.run : null;
     switch (input.action) {
       case "start":
-        if (await this.cannotSnapshot()) return;
+        if (await this.cannotSnapshot("team")) return;
         return this.withFiles(o, (files) => this.startTeam(input.request, files));
       case "status": {
         const state = active?.state ?? this.latestTeamState();
@@ -1507,27 +1508,27 @@ export class Chat {
    * own. When neither can be (no Git, the home folder…) it says why, the files waiting stay, and nothing starts.
    * Checked each time: Git may be installed, or `git init` run, during the chat.
    */
-  private async cannotSnapshot(): Promise<boolean> {
+  private async cannotSnapshot(kind: "pipeline" | "team" = "pipeline"): Promise<boolean> {
     const plan = await preflightSnapshots(this.o.workspace, this.env);
     if (plan.mode !== null) return false;
-    this.o.ui.info(`A pipeline run cannot start here: ${plan.problem.message}`, "error");
+    this.o.ui.info(`A ${kind} run cannot start here: ${plan.problem.message}`, "error");
     return true;
   }
 
-  private startPipeline(task: string, files: Attachment[] = [], profile?: ProfileName): void {
+  private startPipeline(task: string, files: Attachment[] = [], mode?: ModeChoice): void {
     if (this.active) return this.busy();
     if (this.elsewhere()) return;
     const release = this.takeWorkspace();
     if (!release) return;
     try {
-      this.startPipelineHeld(task, files, profile, release);
+      this.startPipelineHeld(task, files, mode, release);
     } catch (e) {
       if (!this.runsWith(release)) release();
       throw e;
     }
   }
 
-  private startPipelineHeld(task: string, files: Attachment[], profile: ProfileName | undefined, release: () => void): void {
+  private startPipelineHeld(task: string, files: Attachment[], mode: ModeChoice | undefined, release: () => void): void {
     const problem = missingCli(this.cfg, Object.values(this.cfg.agents), this.env);
     if (problem) {
       release();
@@ -1536,8 +1537,8 @@ export class Chat {
     }
     const left = this.paused;
     const cfg = structuredClone(this.cfg);
-    // --profile is this run's: the run records it and keeps it; the chat's own config stays as it is.
-    if (profile) cfg.pipeline = { ...cfg.pipeline, profile };
+    // --mode is this run's: the run records it and keeps it; the chat's own config stays as it is.
+    if (mode) cfg.pipeline = { ...cfg.pipeline, mode };
     const context = this.conversation.context();
     let run: { store: RunStore; state: RunState };
     try {

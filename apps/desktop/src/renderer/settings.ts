@@ -4,7 +4,7 @@ import { CONVERSATIONS_PROJECT_ID, TEAM_SPLIT } from "../shared/protocol.js";
 // a change applies, where data lives (read-only), diagnostics, and what the app is (About). Every change goes through main, which uses the
 // same configuration code as the CLI; nothing here writes a file.
 import type { ConfigEntry, ConfigurationView } from "@agentduo/engine/config/configuration";
-import { CLAUDE_EFFORTS, CLAUDE_MODELS, CODEX_EFFORTS, modelName, type ModelChoice } from "@agentduo/engine/chat/commands";
+import { CLAUDE_EFFORTS, CLAUDE_MODELS, CODEX_EFFORTS, modelName, PIPELINE_MODE_CHOICES, type ModelChoice } from "@agentduo/engine/chat/commands";
 import type { AppSnapshot, CliRun, CliStatus, ConfigScope, LatestVersion, LauncherInfo, LinkName, Preferences, UpdateState } from "../shared/protocol.js";
 import type { Check } from "@agentduo/engine/system/doctor";
 import { updateAvailable } from "../shared/cli-versions.js";
@@ -252,7 +252,7 @@ export type EditorKind = "number" | "list" | "text" | "choice" | "checks" | "rou
 
 /** The values a choice setting takes, as config validation allows them. */
 export const CHOICES: Partial<Record<ConfigEntry["kind"], readonly string[]>> = {
-  prompts: ["ask", "deny"], backend: ["codex", "claude"], profile: ["lightweight", "standard", "thorough"],
+  prompts: ["ask", "deny"], backend: ["codex", "claude"], mode: PIPELINE_MODE_CHOICES, approval: ["deep", "always", "never"],
 };
 
 /** What an entry's editor holds, as the value to save, by the editor its kind has; empty is null where null is allowed. */
@@ -280,7 +280,8 @@ export function editorKind(e: Pick<ConfigEntry, "kind">): EditorKind {
     case "prompts":
     case "toggle":
     case "backend":
-    case "profile":
+    case "mode":
+    case "approval":
     case "effort":
       return "choice";
     case "bin":
@@ -317,7 +318,7 @@ export function groupOf(key: string): string {
   const head = key.split(".")[0]!;
   // What the chat shows (display.*) is the app's own choice: General draws it, saved for all projects.
   if (head === "display") return "general";
-  // The pipeline's profile, and each step's model and effort, sit with who plays each step: they shape the workflow.
+  // The pipeline's mode and rounds, and each step's model and effort, sit with who plays each step: they shape the workflow.
   if (head === "pipeline" || head === "clarification" || isStepKey(key)) return "agents";
   return ["claude", "codex", "agents", "limits", "research"].includes(head) ? head : "other";
 }
@@ -325,14 +326,16 @@ export function groupOf(key: string): string {
 /** Labels describe tasks; config keys remain available in the label's tooltip. */
 export function settingLabel(key: string): string {
   const parts = key.split(".");
-  if (parts[1] === "role_args") return `${words(parts[2]!)} options`;
-  if (parts[1] === "role_models") return "Model";
-  if (parts[1] === "role_efforts") return parts[0] === "codex" ? "Reasoning effort" : "Effort";
+  if (parts[1] === "role_args") return `${STEP_WORDS[parts[2]!] ?? words(parts[2]!)} options`;
+  if (parts[1] === "role_models") return `${STEP_WORDS[parts[2]!] ?? words(parts[2]!)}: model`;
+  if (parts[1] === "role_efforts") return `${STEP_WORDS[parts[2]!] ?? words(parts[2]!)}: ${parts[0] === "codex" ? "reasoning effort" : "effort"}`;
   if (parts[0] === "agents") return words(parts[1]!);
+  if (parts[0] === "pipeline" && parts[1] === "modes") return `${words(parts[2]!)}: ${parts[3] === "plan_versions" ? "plan versions" : "fix rounds"}`;
   if (parts[0] === "research") return RESEARCH_LABELS[key] ?? words(parts.at(-1)!);
   const labels: Record<string, string> = {
-    bin: "CLI executable", model: "Model", args: "Options", max_budget_usd: "Budget per call", permission_prompts: "Permission requests", profile: "Pipeline profile", enabled: "Questions from the agents", usage_summary: "Usage summary",
-    max_planning_rounds: "Planning rounds", max_review_rounds: "Review rounds", max_discussion_rounds: "Discussion rounds",
+    bin: "CLI executable", model: "Model", args: "Options", max_budget_usd: "Budget per call", permission_prompts: "Permission requests", mode: "Pipeline mode",
+    plan_approval: "Plan approval", enabled: "Questions from the agents", usage_summary: "Usage summary",
+    max_planning_rounds: "Team planning rounds", max_discussion_rounds: "Discussion rounds",
     max_retries: "Retries", max_consecutive_gate_failures: "Failed checks in a row", agent_timeout_sec: "Agent timeout",
     agent_idle_timeout_sec: "Idle timeout", gate_timeout_sec: "Check timeout", max_diff_chars: "Diff size", max_gate_output_chars: "Check output size",
     max_run_tokens: "Tokens per run", max_run_cost_usd: "Cost per run", max_run_agent_calls: "Agent calls per run", max_run_minutes: "Work time per run",
@@ -362,9 +365,14 @@ const RESEARCH_LABELS: Record<string, string> = {
 export function settingHelp(key: string): string {
   const [head, name, role] = key.split(".") as [string, string, string | undefined];
   const cli = head === "claude" ? "Claude Code" : "Codex";
-  if (name === "role_args") return `Added after the options above when ${cli} is the ${words(role!).toLowerCase()}.`;
+  if (name === "role_args") return `Added after the options above when ${cli} runs the ${(STEP_WORDS[role!] ?? words(role!)).toLowerCase()} step.`;
   if (name === "role_models") return `${cli}'s model for this step.`;
   if (name === "role_efforts") return `${cli}'s ${head === "codex" ? "reasoning effort" : "effort"} for this step.`;
+  if (head === "pipeline" && name === "modes") {
+    return key.endsWith(".plan_versions")
+      ? `Plan versions a ${role} run may write when the check sends the plan back, before it asks you.`
+      : `Fix rounds a ${role} run may take while the review still blocks, before it asks you. Nothing is waived when they run out.`;
+  }
   const help: Record<string, string> = {
     "claude.model": "Default leaves it to Claude Code's own setting.",
     "codex.model": "Default leaves it to Codex's own setting (~/.codex/config.toml).",
@@ -374,14 +382,13 @@ export function settingHelp(key: string): string {
       "steps, Claude inside a step). Separate from permission requests: an answer never allows a tool, widens the task or skips a check.",
     "display.usage_summary": "When a pipeline run finishes or stops, a discussion ends, or a team or research run stops, add a line with what " +
       "each CLI used: Claude's tokens and cost, Codex's tokens (Codex reports no cost). Off: the running totals by CLI still show.",
-    "pipeline.profile": "How much planning and review a new run spends. Lightweight: small, clear tasks (no sign-off; it moves to standard when " +
-      "the task turns out bigger). Thorough: complex or risky tasks. Every profile keeps the critique, the review, the checks and your decisions.",
-    "agents.planner": "Writes the plan.",
-    "agents.plan_reviewer": "Critiques the plan.",
-    "agents.implementer": "Makes the changes.",
-    "agents.code_reviewer": "Reviews the changes.",
-    "limits.max_planning_rounds": "Plan and critique rounds before the run asks you.",
-    "limits.max_review_rounds": "Fix and review rounds before the run asks you.",
+    "pipeline.mode": "How much planning and review a new run spends. Auto: picked from the first plan. Fast: small, clear tasks (no plan check; " +
+      "a review only when needed). Balanced: the plan is checked when it names a risk area, the code reviewed once the checks pass. Deep: large or " +
+      "risky tasks (two plans merged, always checked and reviewed). A run's mode only goes up; every mode keeps the checks and your decisions.",
+    "pipeline.plan_approval": "When the run pauses for your approval of the plan before any code: in deep runs only, always, or never.",
+    "agents.builder": "Plans the task and implements it, in one session.",
+    "agents.verifier": "Checks the plan when the mode asks for it, and reviews the code. When a fix loop stalls, the two switch.",
+    "limits.max_planning_rounds": "Team mode: plan and review rounds before the team asks you. A pipeline's plan versions are set per mode.",
     "limits.max_discussion_rounds": "Reviews in a /discuss before Codex sums it up.",
     "limits.max_retries": "Retries of an agent call that failed.",
     "limits.max_consecutive_gate_failures": "Rounds with failing checks before the run asks you.",
@@ -390,10 +397,10 @@ export function settingHelp(key: string): string {
     "limits.gate_timeout_sec": "The longest one check may take.",
     "limits.max_diff_chars": "How much of the diff a reviewer is shown.",
     "limits.max_gate_output_chars": "How much of a check's output the agents are shown.",
-    "limits.max_run_tokens": "Tokens a pipeline may use in all before it asks you. A call that crosses it finishes. Empty: no limit.",
-    "limits.max_run_cost_usd": "Cost a pipeline may report in all before it asks you. Claude stops a call at what is left; Codex reports no cost, so its calls are not counted. Empty: no limit.",
-    "limits.max_run_agent_calls": "Agent calls a pipeline may make, retries included, before it asks you. Empty: no limit.",
-    "limits.max_run_minutes": "Time a pipeline may work, not counting waits for you, before it asks you. A call already running finishes. Empty: no limit.",
+    "limits.max_run_tokens": "Tokens a pipeline, team or research run may use in all before it asks you. A call that crosses it finishes. Empty: no limit.",
+    "limits.max_run_cost_usd": "Cost a pipeline, team or research run may report in all before it asks you. In a pipeline, Claude stops a call at what is left; Codex reports no cost, so its calls are not counted. Empty: no limit.",
+    "limits.max_run_agent_calls": "Agent calls a pipeline, team or research run may make, retries included, before it asks you. Empty: no limit.",
+    "limits.max_run_minutes": "Time a pipeline, team or research run may work, not counting waits for you, before it asks you. A call already running finishes. Empty: no limit.",
     "research.max_parallel": "Member calls that run at the same time. The advisor's turns do not count: you wait for them.",
     "research.limits.max_topics": "The most topics the PI may split the survey into.",
     "research.limits.max_ideas": "Ideas asked for in one round, split evenly among the scouts (rounded up).",
@@ -487,15 +494,21 @@ export function effortChoices(backend: "claude" | "codex", modelEfforts: readonl
 const shownValue = (e: ConfigEntry, scope: ConfigScope): unknown => (e[scope] ? e[scope]!.value : e.effective);
 
 /**
- * A pipeline step's rows in Workflow roles: who plays it, then that CLI's model and effort for it, the CLI being the
- * one the "who" row shows in `scope` (the other CLI's values stay saved, unused while it does not play the step).
+ * A side's rows in Workflow roles (the builder, the verifier): which CLI plays it, then that CLI's model and effort for
+ * each step it plays, the CLI being the one the "who" row shows in `scope` (the other CLI's values stay saved, unused
+ * while it does not play the side).
  */
-export function stepRows(entries: readonly ConfigEntry[], role: string, scope: ConfigScope): string[] {
-  const who = entries.find((e) => e.key === `agents.${role}`);
+export function stepRows(entries: readonly ConfigEntry[], side: string, scope: ConfigScope): string[] {
+  const who = entries.find((e) => e.key === `agents.${side}`);
   if (!who) return [];
   const backend = shownValue(who, scope) === "codex" ? "codex" : "claude";
-  return [who.key, `${backend}.role_models.${role}`, `${backend}.role_efforts.${role}`];
+  return [who.key, ...(SIDE_STEPS[side] ?? []).flatMap((role) => [`${backend}.role_models.${role}`, `${backend}.role_efforts.${role}`])];
 }
+
+/** The steps each side of the pipeline plays: the builder plans and implements, the verifier checks the plan and reviews. */
+const SIDE_STEPS: Record<string, readonly string[]> = { builder: ["planner", "implementer"], verifier: ["plan_reviewer", "code_reviewer"] };
+/** A step as its rows name it. */
+const STEP_WORDS: Record<string, string> = { planner: "Planning", plan_reviewer: "Plan check", implementer: "Implementation", code_reviewer: "Review" };
 
 function words(value: string): string {
   const text = value.replaceAll("_", " ");
@@ -515,17 +528,20 @@ export const CONFIG_GROUPS: Array<{ id: string; title: string; description: stri
   },
   {
     id: "agents", title: "Workflow roles",
-    description: "How deep a pipeline goes, who handles each step, and the model and effort it runs with. Who handles a step applies to new runs " +
-      "and discussions; a step's model and effort reach a running pipeline from its next call.",
-    cards: [{ title: null, keys: ["pipeline.profile", "clarification.enabled"] }],
+    description: "How deep a pipeline goes, who builds and who verifies, and the model and effort of each step. The mode, its rounds and who " +
+      "plays each side apply to new runs; a step's model and effort reach a running pipeline from its next call.",
+    cards: [
+      { title: null, keys: ["pipeline.mode", "pipeline.plan_approval", "clarification.enabled"] },
+      { title: "Rounds per mode", keys: ["fast", "balanced", "deep"].flatMap((m) => [`pipeline.modes.${m}.plan_versions`, `pipeline.modes.${m}.fix_rounds`]) },
+    ],
   },
   {
     id: "limits", title: "Rounds & limits", description: "How many rounds the agents take and how long they may work. A change applies to new work.",
     cards: [
-      { title: "Rounds", keys: ["limits.max_planning_rounds", "limits.max_review_rounds", "limits.max_discussion_rounds", "limits.max_retries", "limits.max_consecutive_gate_failures"] },
+      { title: "Rounds", keys: ["limits.max_discussion_rounds", "limits.max_retries", "limits.max_consecutive_gate_failures", "limits.max_planning_rounds"] },
       { title: "Time", keys: ["limits.agent_timeout_sec", "limits.agent_idle_timeout_sec", "limits.gate_timeout_sec"] },
       { title: "Size", keys: ["limits.max_diff_chars", "limits.max_gate_output_chars"] },
-      { title: "Budget per pipeline run", keys: ["limits.max_run_tokens", "limits.max_run_cost_usd", "limits.max_run_agent_calls", "limits.max_run_minutes"] },
+      { title: "Budget per run", keys: ["limits.max_run_tokens", "limits.max_run_cost_usd", "limits.max_run_agent_calls", "limits.max_run_minutes"] },
     ],
   },
   {
@@ -916,7 +932,7 @@ export class SettingsPanel {
     const view = this.view!;
     const group = CONFIG_GROUPS.find((g) => g.id === this.configGroup)!;
     const entries = view.entries.filter((e) => groupOf(e.key) === group.id);
-    // Workflow roles: a card per step, with who plays it, then that CLI's model and effort for it.
+    // Workflow roles: a card per side (builder, verifier), with the CLI that plays it, then that CLI's model and effort for each of its steps.
     const steps = group.id === "agents" ? entries.filter((e) => e.key.startsWith("agents.")).map((e) => stepRows(entries, e.key.slice("agents.".length), this.scope)) : [];
     const placed = new Set([...group.cards.flatMap((c) => c.keys), ...steps.flat()]);
     const advanced = entries.filter((e) => e.kind === "bin" || e.key.includes(".role_args."));
@@ -929,7 +945,7 @@ export class SettingsPanel {
     }).flat().filter((n): n is HTMLElement => !!n);
     const stepCards = steps.map((keys) => card(rowsOf(keys)));
     const members = group.id === "research" ? [this.researchMembers().view(this.scope)] : [];
-    const nodes: Node[] = [el("p", { class: "muted small group-lead", text: group.description }), ...members, ...cards, ...(stepCards.length ? [el("h3", { text: "Steps" }), ...stepCards] : [])];
+    const nodes: Node[] = [el("p", { class: "muted small group-lead", text: group.description }), ...members, ...cards, ...(stepCards.length ? [el("h3", { text: "Builder and verifier" }), ...stepCards] : [])];
     if (advanced.length) {
       const details = el("details", { class: "advanced" }, el("summary", { text: "Advanced: executable and options by role" }), card(advanced.map((e) => this.settingRow(e))));
       details.open = this.advancedOpen;
@@ -1195,7 +1211,7 @@ export class SettingsPanel {
       el("div", { class: "about-head" },
         el("img", { class: "about-icon", attrs: { src: "icon.svg", alt: "" } }),
         el("div", {}, el("p", { class: "about-name", text: "AgentDuo" }), el("p", { class: "muted", text: snap ? `Version ${snap.versions.app}` : "" }))),
-      el("p", { text: "Codex plans and reviews, Claude Code critiques and implements, and you talk to both. The same engine as the duo command and the VS Code extension." }),
+      el("p", { text: "By default Claude Code plans and implements, Codex checks the plan and reviews the code, and you talk to both. The same engine as the duo command and the VS Code extension." }),
       el("div", { class: "row-actions about-links" }, ...ABOUT_LINKS.map(([label, link, name]) =>
         button(label, () => void busy(null, status, async () => void (await call({ method: "link.open", link }))), { class: "small", icon: name }))),
       el("h3", { text: "Versions" }),

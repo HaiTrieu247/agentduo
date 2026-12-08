@@ -10,7 +10,7 @@ const cfgWith = (limits: Partial<ConfigData["limits"]>): ConfigData => {
   Object.assign(cfg.limits, limits);
   return cfg;
 };
-const state = (o: Partial<RunState> = {}): RunState => ({ ...newState("t1", "task", { max_planning_rounds: 4, max_review_rounds: 5 }), ...o });
+const state = (o: Partial<RunState> = {}): RunState => ({ ...newState("t1", "task", { planVersions: 4, fixRounds: 5 }), ...o });
 
 describe("run budget", () => {
   it("has no limit by default, and a run without one takes the limits of the config it runs with", () => {

@@ -4,7 +4,7 @@ import type { PermissionDenial } from "../agents/types.js";
 import type { BudgetKey, HistoryEntry, HumanReview, Phase, Role, UsageByCli } from "../events.js";
 import type { Attachment } from "../inputs/attachment-types.js";
 import type { ClarificationEntry, ClarifiedPair } from "../clarification/clarification.js";
-import type { AgentRole, Backend, ProfileName } from "../config/config.js";
+import type { AgentRole, Backend, ModeChoice, ModeName, Side } from "../config/config.js";
 import type { GateResult } from "../quality/gates.js";
 import type { Snapshot } from "../git/git.js";
 import type { Approval, Critique, Finding, Origin, Severity } from "./outputs.js";
@@ -37,10 +37,11 @@ export type RunGit =
   | { mode: "internal"; repositoryId: string; workspace: string; gitDir: string };
 
 /**
- * Where a pipeline session is kept (packages/engine/src/workflow/context.ts, sessionSlot): a config role's own, so plan sign-off continues
- * the planner's; or the one the plan critic and the implementer share when one CLI plays both.
+ * Where a pipeline session is kept (packages/engine/src/workflow/context.ts, sessionSlot): the builder's (planning and
+ * implementing) or the verifier's (plan check and review). Older runs kept one per role, or one the plan critic and the
+ * implementer shared.
  */
-export type SessionSlot = AgentRole | "plan_reviewer+implementer";
+export type SessionSlot = Side | AgentRole | "plan_reviewer+implementer";
 
 /**
  * A pipeline role's CLI session, which the next call of its slot continues, and how far it has been told about the
@@ -271,6 +272,11 @@ export interface ReviewApproval {
   plan: string | null;
   /** False when the reviewer did not approve and require_codex_approval is off. */
   approved: boolean;
+  /**
+   * gates: no review ran, because the mode needed none (fast: the required gates verify the code, packages/engine/src/workflow/modes.ts),
+   * and the gates' pass on this tree is what DONE rests on. Absent: a review's approval.
+   */
+  by?: "gates";
 }
 
 /** The final verification checkpoint's refreshes in a row: each time it found DONE's evidence out of date, and why. */
@@ -298,18 +304,18 @@ export interface Verification {
   /** The gate configuration they ran with (a digest), and when they finished; null with no gates. */
   config: string | null;
   gatesAt: string | null;
-  /** The review whose approval covers that tree. */
-  review: { round: number; revision: string; approved: boolean };
+  /** The review whose approval covers that tree; `by: "gates"`: none was needed, and the gates' pass covers it. */
+  review: { round: number; revision: string; approved: boolean; by?: "gates" };
   /** The accepted failures DONE rests on, as "gate 'x'" or "finding F2". */
   exceptions: string[];
   at: string;
 }
 
-/** Why a run's profile went up (packages/engine/src/workflow/profiles.ts): a signal agentduo can name, where it came, and when. */
-export interface ProfileChange {
-  from: ProfileName;
-  to: ProfileName;
-  /** The deterministic signal (plan_size, plan_blocking, gates_failing…) and its explanation. */
+/** Why a run's mode went up (packages/engine/src/workflow/modes.ts): a signal agentduo can name, where it came, and when. */
+export interface ModeChange {
+  from: ModeName;
+  to: ModeName;
+  /** The deterministic signal (plan, unplanned_files, critical_finding) and its explanation. */
   signal: string;
   reason: string;
   phase: Phase;
@@ -317,11 +323,38 @@ export interface ProfileChange {
   at: string;
 }
 
-/** The run's pipeline profile: the one it started with, the one in effect, and every change, oldest first. */
-export interface RunProfile {
-  initial: ProfileName;
-  name: ProfileName;
-  changes: ProfileChange[];
+/**
+ * The run's mode: what it started with (auto, or one you chose), the mode the first plan called for (`initial`; with
+ * auto, balanced until `decided`), the one in effect, why, and every change, oldest first.
+ */
+export interface RunMode {
+  choice: ModeChoice;
+  name: ModeName;
+  initial: ModeName;
+  decided: boolean;
+  reason: string | null;
+  changes: ModeChange[];
+}
+
+/** An older run's profile (agentduo 0.19 and before), read as its mode. */
+export interface LegacyProfile {
+  initial: string;
+  name: string;
+  changes?: unknown[];
+}
+
+/** The verifier's plan of its own (deep): the version it was written as, its hash, and whether the builder merged it. */
+export interface Proposal {
+  version: number;
+  hash: string;
+  merged: boolean;
+}
+
+/** The switch of the run's builder and verifier, once its fix loop stalled: in which round, why, and when. */
+export interface Swap {
+  round: number;
+  reason: string;
+  at: string;
 }
 
 /** One role's agent calls in a run, as the CLIs reported them (retries and resumed sessions included). */
@@ -411,8 +444,20 @@ export interface RunState {
   cycles?: ReviewCycle[];
   /** Review cycles in a row without progress; absent or null: none. */
   stall?: Stall | null;
-  /** The run's pipeline profile; absent in older runs (standard). */
-  profile?: RunProfile;
+  /** The run's pipeline mode; absent in older runs (their profile says, `modeRecord`). */
+  mode?: RunMode;
+  /** An older run's profile; never written now. */
+  profile?: LegacyProfile;
+  /** The verifier's plan of its own, in deep mode; absent: none was asked for. */
+  proposal?: Proposal | null;
+  /** The switch of builder and verifier after a stalled fix loop; absent or null: they play what the config says. */
+  swap?: Swap | null;
+  /** Fix rounds that reviews started (rounds that fixed failing gates only are not counted); absent: none. */
+  fixRounds?: number;
+  /** Agent calls that went on after being stopped (a timeout or silence) in the same session; absent: none. */
+  continuations?: number;
+  /** Whether the first review approved the code as it was first built; absent: no review yet. */
+  firstReview?: { round: number; approved: boolean };
   /** Agent calls, tokens and cost by role; absent in older runs (only the totals). */
   usageByRole?: Partial<Record<Role, RoleUsage>>;
   /** Agent calls, tokens and cost by CLI; absent in older runs (a run resumed since counts its calls from then on). */
@@ -719,11 +764,15 @@ function pidAlive(pid: number): boolean {
   }
 }
 
-export function newState(taskId: string, task: string, limits: { max_planning_rounds: number; max_review_rounds: number }): RunState {
+/**
+ * A new run's state. `limits`: the plan versions the verifier may see and the fix rounds after a review, of the mode the
+ * run starts with (a run whose mode is auto takes the chosen mode's once its first plan is in).
+ */
+export function newState(taskId: string, task: string, limits: { planVersions: number; fixRounds: number }): RunState {
   const ts = nowIso();
   return {
     version: STATE_VERSION, taskId, task, phase: "PLAN", createdAt: ts, updatedAt: ts,
-    limits: { planningRounds: limits.max_planning_rounds, reviewRounds: limits.max_review_rounds },
+    limits: { planningRounds: limits.planVersions, reviewRounds: limits.fixRounds },
     planningRound: 1, planVersion: 0, planHash: null, finalPlanVersion: null, finalPlanHash: null, planFeedback: null,
     implRound: 0, base: null, lastSnapshot: null, lastGates: null, consecutiveGateFailures: 0, openFindings: [],
     lastImplementation: null, humanReview: null, humanNotes: [], warnings: [], costUsd: 0, tokens: 0, step: 0, inProgress: null, history: [],
@@ -740,7 +789,7 @@ export class RunStore {
     this.dir = join(runsDir, taskId);
   }
 
-  static create(runsDir: string, task: string, limits: { max_planning_rounds: number; max_review_rounds: number },
+  static create(runsDir: string, task: string, limits: { planVersions: number; fixRounds: number },
     now = new Date()): { store: RunStore; state: RunState } {
     const base = `${stamp(now)}-${slugify(task)}`;
     let id = base;

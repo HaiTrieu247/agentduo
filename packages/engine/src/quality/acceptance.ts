@@ -35,8 +35,8 @@ export function outOfScopeGates(plan: Plan | null, baseline: Baseline): Set<stri
  * The contradictions only you can settle, before any implementation: the critic's, and every required gate the plan
  * leaves failing while DONE needs the required gates to pass. Implementing such a plan could only loop.
  */
-export function requirementConflicts(o: { plan: Plan; critique: Critique; baseline: Baseline; requireTestsPass: boolean }): string[] {
-  const named = o.critique.conflicts.map((c) => `${c.id}: ${c.description}${c.between.length ? ` (between: ${c.between.join("; ")})` : ""}`);
+export function requirementConflicts(o: { plan: Plan; critique: Critique | null; baseline: Baseline; requireTestsPass: boolean }): string[] {
+  const named = (o.critique?.conflicts ?? []).map((c) => `${c.id}: ${c.description}${c.between.length ? ` (between: ${c.between.join("; ")})` : ""}`);
   const gates = o.requireTestsPass
     ? [...outOfScopeGates(o.plan, o.baseline)].map((name) => {
       const why = o.plan.baseline_failures.find((b) => b.gate === name)?.rationale.trim();

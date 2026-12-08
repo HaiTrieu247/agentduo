@@ -51,6 +51,8 @@ export interface Plan {
   steps: Array<{ id: string; description: string; files: string[] }>;
   acceptance_criteria: Criterion[];
   risks: Array<{ risk: string; mitigation: string }>;
+  /** What the plan touches that calls for care (packages/engine/src/workflow/modes.ts, RISK_AREAS); absent in an older plan. */
+  risk_areas?: string[];
   test_strategy: string;
   open_questions: string[];
   feedback_resolution: Array<{ issue_id: string; decision: "accepted" | "partially_accepted" | "disputed"; rationale: string }>;

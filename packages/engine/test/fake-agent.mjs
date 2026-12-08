@@ -123,8 +123,11 @@ async function main() {
   const earlier = sessions[session];
   const threadUsage = { input_tokens: (earlier?.usage?.input_tokens ?? 0) + 1000, output_tokens: (earlier?.usage?.output_tokens ?? 0) + 234 };
   const sessionCost = Math.round(((earlier?.cost ?? 0) + 0.01) * 100) / 100;
+  // The revision a review is of: in the prompt, or, for a turn that goes on in the session (a correction), the one an
+  // earlier turn of it was given, as a real agent would remember it.
+  const revision = /Revision under review: `([0-9a-f]{40})`/.exec(prompt)?.[1] ?? earlier?.revision;
   if (persisted) {
-    sessions[session] = { backend, role, ...(backend === "codex" ? { usage: threadUsage } : { cost: sessionCost }) };
+    sessions[session] = { backend, role, ...(revision ? { revision } : {}), ...(backend === "codex" ? { usage: threadUsage } : { cost: sessionCost }) };
     writeFileSync(`${sessionsFile}.${process.pid}.tmp`, JSON.stringify(sessions));
     renameSync(`${sessionsFile}.${process.pid}.tmp`, sessionsFile);
   }
@@ -213,7 +216,7 @@ async function main() {
     const schemaText = args.includes("--output-schema") ? readFileSync(args[args.indexOf("--output-schema") + 1], "utf8")
       : args.includes("--json-schema") ? args[args.indexOf("--json-schema") + 1] : null;
     if (schemaText && JSON.parse(schemaText).properties?.result && output && !output.result) output = { result: { kind: "plan", plan: output } };
-    if (output.reviewed_commit === "$SNAPSHOT") output.reviewed_commit = /Revision under review: `([0-9a-f]{40})`/.exec(prompt)[1];
+    if (output.reviewed_commit === "$SNAPSHOT") output.reviewed_commit = revision;
     text = JSON.stringify(output);
   }
   const emit = (obj) => process.stdout.write(JSON.stringify(obj) + "\n");

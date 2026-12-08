@@ -8,9 +8,9 @@ import {
   artifactLocation, ChangeRegistry, changeLabel, diffTitle, parseArtifactLocation, parseSnapshotLocation, snapshotLocation, snapshotPair, snapshotText,
 } from "../src/artifacts.js";
 import type { ChangeList } from "@agentduo/host/protocol";
-import { approval, critique, finding, impl, plan, review } from "@agentduo/engine/testing/builders";
+import { critique, finding, impl, plan, review } from "@agentduo/engine/testing/builders";
 import { RunStore } from "@agentduo/engine/workflow/state";
-import { userConfigEnv, userDataEnv } from "@agentduo/engine/testing/config";
+import { fixRounds, planVersions, userConfigEnv, userDataEnv } from "@agentduo/engine/testing/config";
 import { FakeClis } from "@agentduo/engine/testing/fake-clis";
 import { git, makeRepo } from "@agentduo/engine/testing/repo";
 import { tempDir } from "@agentduo/engine/testing/tmp";
@@ -50,7 +50,7 @@ async function openWorker(workspace: string, generation = 1, env: NodeJS.Process
 
 function scenario(implementer: Record<string, unknown>) {
   return {
-    planner: [{ output: plan() }], plan_reviewer: [{ output: critique(true) }], plan_finalizer: [{ output: approval(true) }],
+    planner: [{ output: plan() }], plan_reviewer: [{ output: critique(true) }],
     implementer: [{ ...implementer, output: impl() }], code_reviewer: [{ output: review(true) }],
   };
 }
@@ -145,11 +145,12 @@ describe("run artifacts and changes (worker)", () => {
 
   it("reads the snapshots a change list named, not the run's latest, across implementation rounds", async () => {
     const repo = makeRepo(t.path);
-    writeWorkspaceConfig(repo, fake, { gates: [], limits: { max_review_rounds: 1 } });
+    // One fix round, which does not settle F1: the run asks you after round 2, and round 3 is approved.
+    writeWorkspaceConfig(repo, fake, { gates: [], pipeline: fixRounds(1) });
     fake.setScenario({
       ...scenario({}),
-      implementer: [{ write: { "app.txt": "round 1\n" }, output: impl() }, { write: { "app.txt": "round 2\n" }, output: impl("completed", ["F1"]) }],
-      code_reviewer: [{ output: review(false, [finding("F1")]) }, { output: review(true, [], ["F1"]) }],
+      implementer: [1, 2, 3].map((n) => ({ write: { "app.txt": `round ${n}\n` }, output: impl("completed", n > 1 ? ["F1"] : []) })),
+      code_reviewer: [{ output: review(false, [finding("F1")]) }, { output: review(false, [finding("F1")]) }, { output: review(true, [], ["F1"]) }],
     });
     const h = await openWorker(repo);
     await h.client.request({ type: "submit", conversation: C, text: "Make app.txt fixed", route: "pipeline" });
@@ -157,17 +158,17 @@ describe("run artifacts and changes (worker)", () => {
     const first = await h.client.request({ type: "listChanges", conversation: C });
     const read = (list: ChangeList, side: "base" | "snapshot", path = "app.txt") =>
       h.client.request({ type: "readSnapshotFile", runId: list.runId, base: list.base!, snapshot: list.snapshot!, side, path });
-    expect((await read(first, "snapshot")).text).toBe("round 1\n");
+    expect((await read(first, "snapshot")).text).toBe("round 2\n");
     if (asked.kind === "decision") await h.client.request({ type: "decision", requestId: asked.requestId, answer: { decision: "resume", note: null } });
     await h.waitFor(finished("DONE"));
 
     const second = await h.client.request({ type: "listChanges", conversation: C });
     expect(second.base).toBe(first.base);
     expect(second.snapshot).not.toBe(first.snapshot);
-    expect((await read(second, "snapshot")).text).toBe("round 2\n");
+    expect((await read(second, "snapshot")).text).toBe("round 3\n");
     expect((await read(second, "base")).missing).toBe(true);
-    // The earlier list still reads its own snapshot: an open diff of round 1 keeps showing round 1.
-    expect((await read(first, "snapshot")).text).toBe("round 1\n");
+    // The earlier list still reads its own snapshot: an open diff of round 2 keeps showing round 2.
+    expect((await read(first, "snapshot")).text).toBe("round 2\n");
     const forged = { ...second, snapshot: "0".repeat(40) };
     await expect(read(forged, "snapshot")).rejects.toMatchObject({ code: "not_found" });
     await expect(read({ ...second, base: second.snapshot }, "base")).rejects.toMatchObject({ code: "not_found" });
@@ -191,7 +192,7 @@ describe("run artifacts and changes (worker)", () => {
 
   it("says a run has nothing to compare before the implementer ran", async () => {
     const repo = makeRepo(t.path);
-    writeWorkspaceConfig(repo, fake, { gates: [], limits: { max_planning_rounds: 1 } });
+    writeWorkspaceConfig(repo, fake, { gates: [], pipeline: planVersions(1) });
     fake.setScenario({ planner: [{ output: plan() }], plan_reviewer: [{ output: critique(false, [{ id: "C1", severity: "high", description: "no", suggestion: "x", scope: "task" }]) }] });
     const h = await openWorker(repo);
     await h.client.request({ type: "submit", conversation: C, text: "Plan only", route: "pipeline" });

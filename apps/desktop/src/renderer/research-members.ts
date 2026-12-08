@@ -388,7 +388,8 @@ export class ResearchMembersEditor {
     const nodes: Array<Node | null> = [
       el("h3", { text: "Members" }),
       el("p", { class: "muted small", text: "Who plays each role, on which CLI, with which model and effort. A member with no model or effort of its own runs at its level's (team.levels). " +
-        "Research runs started after a save use it; one that is going or resumed keeps its own." }),
+        "Research runs started after a save use it. One that is going or resumed keeps who plays which role on which CLI, " +
+        "and each of its members takes the model, effort and args saved here from its next call." }),
       this.strip(),
       el("div", { class: "rm-list" }, ...rows, addLine),
       this.bar,

@@ -76,17 +76,17 @@ describe("configuration with no project and no worker", () => {
     const t = { workspace: null, session: null, env: env() };
     const before = await readSettings(t);
     expect(before.workspace).toBeNull();
-    const set = await updateSetting(t, "global", "limits.max_review_rounds", 7);
-    expect(set.entries.find((e) => e.key === "limits.max_review_rounds")).toMatchObject({ effective: 7, source: "global" });
-    const cleared = await clearSetting(t, "global", "limits.max_review_rounds");
-    expect(cleared.entries.find((e) => e.key === "limits.max_review_rounds")?.source).toBe("default");
-    await expect(updateSetting(t, "project", "limits.max_review_rounds", 7)).rejects.toThrow(/only the user config/);
+    const set = await updateSetting(t, "global", "limits.max_retries", 7);
+    expect(set.entries.find((e) => e.key === "limits.max_retries")).toMatchObject({ effective: 7, source: "global" });
+    const cleared = await clearSetting(t, "global", "limits.max_retries");
+    expect(cleared.entries.find((e) => e.key === "limits.max_retries")?.source).toBe("default");
+    await expect(updateSetting(t, "project", "limits.max_retries", 7)).rejects.toThrow(/only the user config/);
     await expect(updateSetting({ ...t, workspace: dir }, "session", "claude.model", "opus")).rejects.toThrow(/worker/);
   });
 
   it("refuses a value that would make the config invalid, and writes nothing", async () => {
     const t = { workspace: dir, session: null, env: env() };
-    await expect(updateSetting(t, "project", "limits.max_review_rounds", -3)).rejects.toThrow();
+    await expect(updateSetting(t, "project", "limits.max_retries", -3)).rejects.toThrow();
     const view = await readSettings(t);
     expect(view.files.find((f) => f.scope === "project")?.exists).toBe(false);
   });

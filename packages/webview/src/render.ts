@@ -1316,7 +1316,7 @@ export function createUi(root: HTMLElement, actions: Actions, initialDraft = "")
     const answerer = AGENT_NAMES[s.recipient];
     targetMenu.replaceChildren(agent("codex"), agent("claude"),
       oneOff("discuss", `a question: ${answerer} answers, ${AGENT_NAMES[otherAgent(s.recipient)]} reviews, until they agree`),
-      oneOff("pipeline", "a task: Codex plans and reviews, Claude critiques and implements"),
+      oneOff("pipeline", "a task: Claude plans and implements, Codex checks the plan and reviews"),
       oneOff("team", "a request for a team: you talk to its PM; the techlead plans, the devs build, the testers check"),
       oneOff("research", "a research question: you talk to its advisor; scouts survey, critics check, you choose the ideas to plan"),
       h("li", { class: "menu-sep", role: "separator" }),
@@ -1550,8 +1550,8 @@ export function createUi(root: HTMLElement, actions: Actions, initialDraft = "")
       attrs: p.status === "active" ? { "aria-current": "step" } : {},
     }, icon(STAGE_ICON[p.status], "stage-icon"), h("span", { class: "sr-only" }, `${STAGE_WORD[p.status]}: `), stageName(p.label))));
     const usage = viewUsageText(s, true);
-    progressMeta.textContent = [`plan ${s.planning.round}/${s.planning.limit || "–"}`, `impl ${s.impl.round}/${s.impl.limit || "–"}`, usage, budgetText(s.budget),
-      s.profile && s.profile !== "standard" ? s.profile : ""]
+    progressMeta.textContent = [s.runMode ?? "", `plan ${s.planning.round}/${s.planning.limit || "–"}`, `fix ${s.impl.round}/${s.impl.limit || "–"}`, usage,
+      budgetText(s.budget)]
       .filter(Boolean).join(" · ");
   }
 
@@ -1566,7 +1566,7 @@ export function createUi(root: HTMLElement, actions: Actions, initialDraft = "")
     empty.hidden = s.timeline.length > 0 || !!s.current || !!s.turn || !!s.discussion;
     if (empty.hidden) return;
     const text = s.session === "choose-folder" ? "This window has several folders: choose the one agentduo works in."
-      : "Ask Codex or Claude anything. The menu under the input picks who answers, or hands a task to the Pipeline: Codex plans and reviews it, Claude critiques the plan and implements it. / lists the commands.";
+      : "Ask Codex or Claude anything. The menu under the input picks who answers, or hands a task to the Pipeline: Claude plans and implements it, Codex checks the plan and reviews the code. / lists the commands.";
     empty.replaceChildren(
       h("div", { class: "empty-title" }, "agentduo", s.version ? h("span", { class: "empty-version" }, s.version) : null),
       h("p", { class: "muted" }, text));

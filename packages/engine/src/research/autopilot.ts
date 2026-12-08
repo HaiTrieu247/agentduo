@@ -82,7 +82,7 @@ const number = (text: string): number => Number(text.replace(",", "."));
 export function parseCompute(words: string): { hours: number | null; runMinutes: number | null; parallel: number | null } {
   let rest = ` ${words} `;
   let runMinutes: number | null = null;
-  const per = /(\d+(?:[.,]\d+)?)\s*(h|hours?|giờ|min|minutes?|phút|m)\s*(?:per run|each|a run|\/\s*run|mỗi run|mỗi lần chạy|một run)/i.exec(rest);
+  const per = /(\d+(?:[.,]\d+)?)\s*(h|hours?|giờ|min|minutes?|phút|m)\s*(?:per run|each|a run|\/\s*run|mỗi run|mỗi lượt chạy|mỗi lần chạy|một run)/i.exec(rest);
   if (per) {
     runMinutes = Math.round(number(per[1]!) * (/^(h|hours?|giờ)$/i.test(per[2]!) ? 60 : 1));
     rest = rest.replace(per[0], " ");

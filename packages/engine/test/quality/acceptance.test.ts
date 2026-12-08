@@ -105,7 +105,7 @@ describe("acceptance: what fails after the change", () => {
   });
 
   it("records what a decision accepts, and says it", () => {
-    const st = newState("t", "task", { max_planning_rounds: 1, max_review_rounds: 1 });
+    const st = newState("t", "task", { planVersions: 1, fixRounds: 1 });
     expect(acceptPending(st)).toEqual([]);
     expect(st.accepted).toBeUndefined();
     const v = gateVerdicts({ results: [gate("layout", false)], baseline, outOfScope: new Set(["layout"]), attributions: [{ gate: "layout", origin: "pre_existing", evidence: "same" }], accepted: new Set() });
@@ -128,7 +128,7 @@ describe("acceptance: what fails after the change", () => {
   });
 
   it("records the scope you kept or widened, and says it", () => {
-    const st = newState("t", "task", { max_planning_rounds: 1, max_review_rounds: 1 });
+    const st = newState("t", "task", { planVersions: 1, fixRounds: 1 });
     st.scopePending = [
       { kind: "finding", id: "F3", text: "[critical] ui.css: bad", evidence: "leaks tokens" },
       { kind: "suggestion", id: "C2", text: "[medium] also verify landscape", evidence: "accepted: cheap" },

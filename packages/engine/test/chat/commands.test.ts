@@ -60,12 +60,13 @@ describe("commands: reading a line", () => {
 
   it("asks for a task after /pipeline, and knows the chat's own commands", () => {
     expect(parseInput("/pipeline Add JWT auth")).toEqual({ kind: "pipeline", task: "Add JWT auth" });
-    // A profile only as the first words, so a task may still mention one.
-    expect(parseInput("/pipeline --profile lightweight Fix the typo")).toEqual({ kind: "pipeline", task: "Fix the typo", profile: "lightweight" });
-    expect(parseInput("/pipeline --profile=thorough Rework auth")).toEqual({ kind: "pipeline", task: "Rework auth", profile: "thorough" });
-    expect(parseInput("/pipeline Use the --profile flag in docs")).toEqual({ kind: "pipeline", task: "Use the --profile flag in docs" });
-    expect(parseInput("/pipeline --profile quick Fix it")).toMatchObject({ kind: "usage", text: expect.stringContaining("unknown profile 'quick'") });
-    expect(parseInput("/pipeline --profile lightweight")).toMatchObject({ kind: "usage" });
+    // A mode only as the first words, so a task may still mention one.
+    expect(parseInput("/pipeline --mode fast Fix the typo")).toEqual({ kind: "pipeline", task: "Fix the typo", mode: "fast" });
+    expect(parseInput("/pipeline --mode=deep Rework auth")).toEqual({ kind: "pipeline", task: "Rework auth", mode: "deep" });
+    expect(parseInput("/pipeline --mode auto Rework auth")).toEqual({ kind: "pipeline", task: "Rework auth", mode: "auto" });
+    expect(parseInput("/pipeline Use the --mode flag in docs")).toEqual({ kind: "pipeline", task: "Use the --mode flag in docs" });
+    expect(parseInput("/pipeline --mode thorough Fix it")).toMatchObject({ kind: "usage", text: expect.stringContaining("unknown mode 'thorough'") });
+    expect(parseInput("/pipeline --mode fast")).toMatchObject({ kind: "usage" });
     expect(parseInput("/pipeline")).toMatchObject({ kind: "usage" });
     expect(parseInput("/discuss Redis or Postgres for the queue?")).toEqual({ kind: "discuss", question: "Redis or Postgres for the queue?" });
     expect(parseInput("/discuss")).toMatchObject({ kind: "usage" });

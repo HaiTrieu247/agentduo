@@ -8,9 +8,9 @@ import { WorkerError } from "../src/workerClient.js";
 import { HOME_NOTE, NOT_REPO_NOTE } from "@agentduo/engine/chat/chat";
 import { acquireWorkspaceLock, RunStore } from "@agentduo/engine/workflow/state";
 import type { Attachment } from "@agentduo/engine/inputs/attachment-types";
-import { approval, critique, finding, impl, plan, review } from "@agentduo/engine/testing/builders";
+import { critique, finding, impl, plan, review } from "@agentduo/engine/testing/builders";
 import { brief, task, teamCheck, teamPlan, teamPm, teamReview, teamTests, teamWork } from "@agentduo/engine/testing/team-builders";
-import { type ConfigOverrides, testConfig, userConfigEnv, userDataEnv } from "@agentduo/engine/testing/config";
+import { type ConfigOverrides, testConfig, userConfigEnv, userDataEnv, fixRounds } from "@agentduo/engine/testing/config";
 import { FakeClis } from "@agentduo/engine/testing/fake-clis";
 import { png } from "@agentduo/engine/testing/images";
 import { makeRepo } from "@agentduo/engine/testing/repo";
@@ -49,7 +49,6 @@ const C = "conv-test";
 const happy = () => ({
   planner: [{ output: plan() }],
   plan_reviewer: [{ output: critique(true) }],
-  plan_finalizer: [{ output: approval(true) }],
   implementer: [{ write: { "app.txt": "fixed\n" }, output: impl() }],
   code_reviewer: [{ output: review(true) }],
 });
@@ -174,7 +173,7 @@ describe("vscode worker", () => {
   it("only reads the workspace when the sidebar opens: no lock, no run, no agent", async () => {
     const { init } = await open();
     expect(init.problem).toBeNull();
-    expect(init.pipeline.map((p) => `${p.label}:${p.agent}`)).toEqual(["PLAN:codex", "CRITIQUE:claude", "FINALIZE:codex", "IMPLEMENT:claude", "VERIFY:gates", "REVIEW:codex"]);
+    expect(init.pipeline.map((p) => `${p.label}:${p.agent}`)).toEqual(["PLAN:claude", "PLAN CHECK:codex", "IMPLEMENT:claude", "VERIFY:gates", "REVIEW:codex"]);
     expect([init.mode, init.hint, init.workspace]).toEqual(["manual", null, repo]);
     expect(existsSync(runsDir)).toBe(false);
     expect(fake.calls()).toEqual([]);
@@ -318,12 +317,12 @@ describe("vscode worker", () => {
   });
 
   it("asks for a HUMAN_REVIEW decision, applies each answer once, and asks again on /resume after a deferral", async () => {
-    const { h } = await open({ overrides: { limits: { max_review_rounds: 1 } } });
+    const { h } = await open({ overrides: { pipeline: fixRounds(1) } });
     fake.setScenario({ ...happy(), code_reviewer: [{ output: review(false, [finding("F1")]) }] });
     await h.client.request({ type: "submit", conversation: C, text: "Make app.txt fixed", route: "pipeline" });
     const asked = await h.waitFor((m) => m.kind === "decision");
     if (asked.kind !== "decision") throw new Error("unreachable");
-    expect(asked.review.reason).toBe("max_review_rounds");
+    expect(asked.review.reason).toBe("fix_rounds");
     expect(asked.views).toEqual(expect.arrayContaining(["plan", "review", "feedback"]));
     await expect(h.client.request({ type: "decision", requestId: "decision-0-bogus", answer: { decision: "abort", note: null } })).rejects.toMatchObject({ code: "stale" });
     await h.client.request({ type: "decision", requestId: asked.requestId, answer: { decision: "defer", note: null } });
@@ -435,7 +434,7 @@ describe("vscode worker", () => {
     });
 
     it("defers a decision nobody made", async () => {
-      const { h } = await open({ overrides: { limits: { max_review_rounds: 1 } } });
+      const { h } = await open({ overrides: { pipeline: fixRounds(1) } });
       fake.setScenario({ ...happy(), code_reviewer: [{ output: review(false, [finding("F1")]) }] });
       await h.client.request({ type: "submit", conversation: C, text: "Make app.txt fixed", route: "pipeline" });
       await h.waitFor((m) => m.kind === "decision");
@@ -610,9 +609,9 @@ describe("vscode worker: configuration (the desktop's Settings)", () => {
     try {
       const { h, init } = await open({ config: false });
       expect(init.problem).toMatchObject({ kind: "locked" });
-      const v = await h.client.request({ type: "updateConfiguration", workspace: null, configPath: null, scope: "project", key: "limits.max_review_rounds", value: 7 });
+      const v = await h.client.request({ type: "updateConfiguration", workspace: null, configPath: null, scope: "project", key: "limits.max_retries", value: 7 });
       expect(v.lockedBy).toBe(process.pid);
-      expect(entry(v, "limits.max_review_rounds")).toMatchObject({ effective: 7, source: "project" });
+      expect(entry(v, "limits.max_retries")).toMatchObject({ effective: 7, source: "project" });
     } finally {
       release();
     }

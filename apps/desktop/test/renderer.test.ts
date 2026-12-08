@@ -82,7 +82,7 @@ describe("settings editors", () => {
   it("picks an editor by the setting's kind, not by the value it has now", () => {
     const kinds = Object.fromEntries(readConfiguration({ workspace: null, env: { HOME: "/nowhere", XDG_CONFIG_HOME: "/nowhere/config" } }).entries.map((e) => [e.key, editorKind(e)]));
     expect(kinds).toMatchObject({
-      "limits.max_review_rounds": "number", "claude.max_budget_usd": "number", "claude.permission_prompts": "choice", "agents.implementer": "choice",
+      "pipeline.modes.fast.fix_rounds": "number", "claude.max_budget_usd": "number", "claude.permission_prompts": "choice", "agents.builder": "choice",
       "codex.args": "list", "claude.role_args.implementer": "list", "claude.model": "text", "codex.bin": "text",
       "claude.role_models.implementer": "text", "codex.role_efforts.planner": "choice", "clarification.enabled": "choice",
     });
@@ -94,8 +94,14 @@ describe("settings editors", () => {
     expect([groupOf("display.usage_summary"), settingLabel("display.usage_summary"), kinds["display.usage_summary"]]).toEqual(["general", "Usage summary", "choice"]);
     expect(CONFIG_GROUPS.some((g) => g.id === "general" || g.cards.some((c) => c.keys.includes("display.usage_summary")))).toBe(false);
     expect(CHOICES.prompts).toEqual(["ask", "deny"]);
-    // The pipeline profile: a choice of the values config validation allows, with the workflow's roles.
-    expect([CHOICES.profile, editorKind({ kind: "profile" }), groupOf("pipeline.profile")]).toEqual([["lightweight", "standard", "thorough"], "choice", "agents"]);
+    // The pipeline mode and plan approval: choices of the values config validation allows, with the workflow's roles.
+    expect([CHOICES.mode, editorKind({ kind: "mode" }), groupOf("pipeline.mode")]).toEqual([["auto", "fast", "balanced", "deep"], "choice", "agents"]);
+    expect([CHOICES.approval, editorKind({ kind: "approval" }), groupOf("pipeline.plan_approval")]).toEqual([["deep", "always", "never"], "choice", "agents"]);
+    // Each mode's rounds, in a card of their own, labelled by the mode.
+    expect([settingLabel("pipeline.modes.deep.fix_rounds"), groupOf("pipeline.modes.deep.fix_rounds")]).toEqual(["Deep: fix rounds", "agents"]);
+    expect(settingHelp("pipeline.modes.fast.plan_versions")).toMatch(/^Plan versions a fast run may write/);
+    const agents = CONFIG_GROUPS.find((g) => g.id === "agents")!.cards.flatMap((c) => c.keys);
+    for (const mode of ["fast", "balanced", "deep"]) expect(agents).toContain(`pipeline.modes.${mode}.fix_rounds`);
   });
   it("shows a switch General saves for all projects as the user config says, and says where a project or the session wins", () => {
     const layer = (value: unknown) => ({ value });
@@ -196,7 +202,8 @@ describe("settings editors", () => {
     // A step's model and effort sit with who plays the step; its raw options stay under the CLI's advanced ones.
     expect([groupOf("claude.role_models.implementer"), groupOf("codex.role_efforts.planner"), groupOf("claude.role_args.implementer")]).toEqual(["agents", "agents", "claude"]);
     expect([settingLabel("claude.role_models.plan_reviewer"), settingLabel("claude.role_efforts.plan_reviewer"), settingLabel("codex.role_efforts.planner")])
-      .toEqual(["Model", "Effort", "Reasoning effort"]);
+      .toEqual(["Plan check: model", "Plan check: effort", "Planning: reasoning effort"]);
+    expect([settingLabel("agents.builder"), settingLabel("agents.verifier")]).toEqual(["Builder", "Verifier"]);
     expect(groupOf("paths.runs_dir")).toBe("other");
     expect(formatValue(null)).toBe("—");
     expect(formatValue(["a", "b"])).toBe("a b");
@@ -247,14 +254,17 @@ describe("configuration rows", () => {
     expect(effortChoices("codex", ["low", "high"], "xhigh", "Same as Codex").map((c) => c.value)).toEqual(["", "xhigh", "low", "high"]);
     expect(effortChoices("codex", [], null, "Same as Codex")[0]!.label).toBe("Same as Codex");
   });
-  it("shows each step with who plays it, then that CLI's model and effort for it, as the scope being edited says", () => {
-    const { dir, env } = configDirs("agents:\n  plan_reviewer: claude\n", "agents:\n  plan_reviewer: codex\n");
+  it("shows each side with the CLI that plays it, then that CLI's model and effort for each of its steps, as the scope being edited says", () => {
+    const { dir, env } = configDirs("agents:\n  verifier: claude\n", "agents:\n  verifier: codex\n");
     const entries = readConfiguration({ workspace: dir, env }).entries;
-    expect(stepRows(entries, "plan_reviewer", "global")).toEqual(["agents.plan_reviewer", "codex.role_models.plan_reviewer", "codex.role_efforts.plan_reviewer"]);
-    expect(stepRows(entries, "plan_reviewer", "project")).toEqual(["agents.plan_reviewer", "claude.role_models.plan_reviewer", "claude.role_efforts.plan_reviewer"]);
-    // A scope that does not set who plays a step shows what new work gets, and that CLI's rows.
-    expect(stepRows(entries, "plan_reviewer", "session")).toEqual(["agents.plan_reviewer", "claude.role_models.plan_reviewer", "claude.role_efforts.plan_reviewer"]);
-    expect(stepRows(entries, "planner", "project")).toEqual(["agents.planner", "codex.role_models.planner", "codex.role_efforts.planner"]);
+    const verifier = (cli: string) => ["agents.verifier", `${cli}.role_models.plan_reviewer`, `${cli}.role_efforts.plan_reviewer`, `${cli}.role_models.code_reviewer`,
+      `${cli}.role_efforts.code_reviewer`];
+    expect(stepRows(entries, "verifier", "global")).toEqual(verifier("codex"));
+    expect(stepRows(entries, "verifier", "project")).toEqual(verifier("claude"));
+    // A scope that does not set who plays a side shows what new work gets, and that CLI's rows.
+    expect(stepRows(entries, "verifier", "session")).toEqual(verifier("claude"));
+    expect(stepRows(entries, "builder", "project")).toEqual(["agents.builder", "claude.role_models.planner", "claude.role_efforts.planner", "claude.role_models.implementer",
+      "claude.role_efforts.implementer"]);
   });
   it("says where a value comes from, and when the project's own value wins over the one being edited", () => {
     expect(sourceText({ source: "default", projectOverridesGlobal: false }, "global")).toBeNull();
@@ -267,7 +277,7 @@ describe("configuration rows", () => {
     expect(settingUnit("limits.agent_timeout_sec")).toBe("seconds");
     expect(settingUnit("limits.max_diff_chars")).toBe("characters");
     expect(settingUnit("claude.max_budget_usd")).toBe("USD");
-    expect(settingUnit("limits.max_review_rounds")).toBe("");
+    expect(settingUnit("pipeline.modes.fast.fix_rounds")).toBe("");
   });
 });
 

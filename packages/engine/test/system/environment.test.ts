@@ -112,7 +112,7 @@ describe("runnableProblem", () => {
     expect(runnableProblem(ws, missing, "", env)?.message).toBe("CLI not found: codex. Install it or set '<backend>.bin' in the config; run 'duo doctor' for details.");
     expect(runnableProblem(ws, missing, "", env, { saved: true })?.message).toContain("pass --reload-config");
     expect(runnableProblem(ws, missing, "", env, { backends: ["claude"] })).toBeNull();
-    const claudeOnly = { ...missing, agents: { planner: "claude", plan_reviewer: "claude", implementer: "claude", code_reviewer: "claude" } as const };
+    const claudeOnly = { ...missing, agents: { builder: "claude", verifier: "claude" } as const };
     expect(runnableProblem(ws, claudeOnly, "", env)).toBeNull();
   });
 });

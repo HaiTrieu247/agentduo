@@ -24,6 +24,10 @@ type Item = Record<string, unknown> & { id?: unknown; type?: unknown };
 /** Codex's flag for a session that is not written to disk (and so cannot be resumed). */
 export const CODEX_EPHEMERAL = "--ephemeral";
 
+/** Whether these args set Codex's reasoning effort themselves (`-c model_reasoning_effort=X`, `--config model_reasoning_effort=X`, `-c=…`). */
+export const setsCodexEffort = (args: string[]): boolean => args.some((a, i) =>
+  /^(?:-c|--config)=model_reasoning_effort=/.test(a) || (a.startsWith("model_reasoning_effort=") && ["-c", "--config"].includes(args[i - 1] ?? "")));
+
 export class CodexParser implements StreamParser {
   tokens = 0;
   lastAgentMessage: string | null = null;
@@ -41,6 +45,10 @@ export class CodexParser implements StreamParser {
 
   usage(): { tokens?: number } {
     return { tokens: this.tokens || undefined };
+  }
+
+  sessionId(): string | null {
+    return this.threadId;
   }
 
   feed(line: string): ParsedEvent[] {
@@ -149,7 +157,9 @@ export class CodexBackend implements AgentBackend {
     const profile = text ? undefined : a.profile;
     const roleArgs = text ? [] : profile ? profile.args : this.cfg.role_args[a.role!] ?? [];
     const model = text ? this.cfg.model : profile ? profile.model ?? this.cfg.model : roleModel(this.cfg, a.role!);
-    const effort = text ? null : profile ? profile.effort : roleEffort(this.cfg, a.role!);
+    // agentduo's own choice of effort only where the user made none: a role's effort, or one in the args, wins.
+    const chosen = !text && a.effort && !setsCodexEffort([...this.cfg.args, ...roleArgs]) ? a.effort : null;
+    const effort = text ? null : profile ? profile.effort : roleEffort(this.cfg, a.role!) ?? chosen;
     const ephemeral = session?.keep || [...this.cfg.args, ...roleArgs].includes(CODEX_EPHEMERAL) ? [] : [CODEX_EPHEMERAL];
     return [
       "exec", "--json",

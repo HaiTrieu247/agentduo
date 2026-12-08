@@ -286,7 +286,7 @@ function drawEmpty(error?: unknown): void {
     el("h2", { class: "empty-title", text: error ? "AgentDuo could not load" : "Start a conversation" }),
     error
       ? el("p", { class: "empty-error", attrs: { role: "alert" } }, icon("error"), el("span", { text: errorText(error) }))
-      : el("p", { class: "muted", text: "Chat with Claude Code and Codex, /discuss a question until they agree, or run a /pipeline: Codex plans and reviews, Claude implements." }),
+      : el("p", { class: "muted", text: "Chat with Claude Code and Codex, /discuss a question until they agree, or run a /pipeline: Claude plans and implements, Codex checks the plan and reviews." }),
     el("div", { class: "empty-actions" },
       button("New conversation", () => void call({ method: "project.select", projectId: CONVERSATIONS_PROJECT_ID }).then(setSnapshot, showError), { class: "primary", icon: "add" }),
       button("Open project…", () => void openProject(), { icon: "folder-opened" }),

@@ -3,9 +3,14 @@
 
 export type Backend = "claude" | "codex";
 
-/** The pipeline profiles (packages/engine/src/workflow/profiles.ts), here so the webviews' command parsing knows them too. */
-export const PIPELINE_PROFILES = ["lightweight", "standard", "thorough"] as const;
-export type PipelineProfile = (typeof PIPELINE_PROFILES)[number];
+/**
+ * The pipeline's modes (packages/engine/src/workflow/modes.ts), here so the webviews' command parsing knows them too:
+ * how much planning and review a run spends. auto: agentduo picks one from the first plan.
+ */
+export const PIPELINE_MODES = ["fast", "balanced", "deep"] as const;
+export type PipelineMode = (typeof PIPELINE_MODES)[number];
+export const PIPELINE_MODE_CHOICES = ["auto", ...PIPELINE_MODES] as const;
+export type PipelineModeChoice = (typeof PIPELINE_MODE_CHOICES)[number];
 
 /** Claude Code's permission modes the chat offers, in the order its Shift+Tab goes through them (without plan). */
 export const PERMISSION_MODES = ["manual", "acceptEdits", "auto"] as const;
@@ -109,8 +114,8 @@ export type ParsedInput =
   /** `hint`: the words looked like a setting but did not fit one, so they went as a question; says how to set it. */
   | { kind: "ask"; backend: Backend; text: string; hint: string | null }
   | { kind: "recipient"; backend: Backend }
-  /** `profile`: --profile given before the task; absent: the config's. */
-  | { kind: "pipeline"; task: string; profile?: PipelineProfile }
+  /** `mode`: --mode given before the task; absent: the config's. */
+  | { kind: "pipeline"; task: string; mode?: PipelineModeChoice }
   /** /discuss: the current recipient answers, the other agent reviews, until they agree. */
   | { kind: "discuss"; question: string }
   /**
@@ -152,7 +157,7 @@ export interface CommandInfo {
 export const COMMANDS: CommandInfo[] = [
   { name: "/claude", usage: "/claude <question>", description: "ask Claude Code; /claude alone sends your next messages to Claude", args: true },
   { name: "/codex", usage: "/codex <question>", description: "ask Codex; /codex alone sends your next messages to Codex", args: true },
-  { name: "/pipeline", usage: "/pipeline [--profile lightweight|standard|thorough] <task>", description: "run the full workflow: plan → critique → finalize → implement → verify → review", args: true },
+  { name: "/pipeline", usage: "/pipeline [--mode auto|fast|balanced|deep] <task>", description: "run the full workflow: the builder plans and implements, the gates run, the verifier checks", args: true },
   { name: "/discuss", usage: "/discuss <question>", description: "the recipient answers, the other agent reviews, they revise until they agree, then Codex sums it up", args: true },
   { name: "/team", usage: "/team <request> | status | members | abort | undo [run]", description: "hand the request to a team (PM, techlead, devs, testers): you talk to the PM only", args: true },
   { name: "/research", usage: "/research <question> | status | abort | undo [run] | continue [run] | autopilot on|off", description: "hand a research question to a research team (advisor, PI, scouts, critics, engineers): you talk to the advisor only", args: true },
@@ -370,15 +375,15 @@ function researchCommand(rest: string): ParsedInput {
   return { kind: "research", action: "start", question: rest };
 }
 
-const PIPELINE_USAGE = `usage: /pipeline [--profile ${PIPELINE_PROFILES.join("|")}] <task>, e.g. /pipeline --profile lightweight Fix the typo in README`;
+const PIPELINE_USAGE = `usage: /pipeline [--mode ${PIPELINE_MODE_CHOICES.join("|")}] <task>, e.g. /pipeline --mode fast Fix the typo in README`;
 
-/** /pipeline [--profile <name>] <task>: the profile only as the first words, so a task may mention one. */
+/** /pipeline [--mode <name>] <task>: the mode only as the first words, so a task may mention one. */
 function pipelineCommand(rest: string): ParsedInput {
-  const m = /^--profile(?:=|\s+)(\S+)\s*([\s\S]*)$/.exec(rest);
+  const m = /^--mode(?:=|\s+)(\S+)\s*([\s\S]*)$/.exec(rest);
   if (!m) return rest ? { kind: "pipeline", task: rest } : usage(PIPELINE_USAGE);
-  const profile = PIPELINE_PROFILES.find((p) => p === m[1]);
-  if (!profile) return usage(`unknown profile '${m[1]}': ${PIPELINE_USAGE}`);
-  return m[2] ? { kind: "pipeline", task: m[2], profile } : usage(PIPELINE_USAGE);
+  const mode = PIPELINE_MODE_CHOICES.find((p) => p === m[1]);
+  if (!mode) return usage(`unknown mode '${m[1]}': ${PIPELINE_USAGE}`);
+  return m[2] ? { kind: "pipeline", task: m[2], mode } : usage(PIPELINE_USAGE);
 }
 
 /** What a line typed in the chat asks for. `platform`: how /attach reads a backslash (see parsePathArg). */
@@ -424,7 +429,7 @@ export function helpText(): string {
     {
       title: [
         "Type a message and press Enter: it goes to the agent named below the input (Codex at first; /claude or /codex switches).",
-        "With /pipeline <task> both take the task on: Codex plans and reviews it, Claude critiques the plan and implements it.",
+        "With /pipeline <task> both take the task on: the builder (Claude) plans and implements it, the verifier (Codex) checks the plan when needed and reviews the code.",
         "With /discuss <question> that agent answers, the other reviews it until they agree, and Codex sums the discussion up as the answer.",
       ],
       rows: COMMANDS.map((c) => [c.usage, c.description]),

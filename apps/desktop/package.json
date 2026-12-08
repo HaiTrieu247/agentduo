@@ -3,7 +3,7 @@
   "productName": "AgentDuo",
   "version": "0.19.0",
   "private": true,
-  "description": "agentduo as a desktop app: Codex plans and reviews, Claude Code critiques and implements, in one window.",
+  "description": "agentduo as a desktop app: Claude Code plans and implements, Codex checks the plan and reviews the code, in one window.",
   "license": "MIT",
   "author": "Thinh Hai Trieu",
   "homepage": "https://agentduo.netlify.app/",

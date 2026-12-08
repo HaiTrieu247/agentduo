@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -81,6 +81,11 @@ export class FakeClis {
 
   setScenario(scenario: Record<string, unknown[] | Record<string, unknown>>): void {
     writeFileSync(this.files.FAKE_SCENARIO, JSON.stringify(scenario));
+  }
+
+  /** Starts every role's scripted answers from the first again, for a test's next run; the log and the sessions stay. */
+  restart(): void {
+    rmSync(this.files.FAKE_COUNTS, { force: true });
   }
 
   /** The CLI's storage loses `session` (as when its files are cleaned up): a later resume of it fails, as a lost one does. */

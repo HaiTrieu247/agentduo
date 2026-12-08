@@ -110,13 +110,16 @@ export function reviewScopeErrors(o: {
       errors.push(`finding '${f.id}' is critical and out_of_scope, so its 'evidence' must justify why it cannot wait (the correctness or security problem)`);
     }
   }
-  const extras = o.review.findings.filter((f) => f.origin === "out_of_scope");
-  const holds = (f: Finding) => TASK_ORIGINS.has(f.origin) || (!o.decided.has(f.id) &&
-    ((f.origin === "pre_existing" && o.blockingSeverities.includes(f.severity)) || (f.origin === "out_of_scope" && f.severity === "critical")));
-  if (o.requireApproval && !o.review.approved && extras.length && !o.gatesFailing && !o.review.findings.some(holds)) {
-    errors.push(`'approved' is false, but no finding the task must fix or that only the user can settle remains (${extras.map((f) => f.id).join(", ")} ` +
-      "are outside the task's scope, and those never hold back approval): approve the change, or report what the task must still fix as a finding " +
-      "(origin regression, in_scope with the criteria it fails, or unclear)");
+  // Only a blocking finding holds the change back: one the task must fix, or one only the user can settle. A review that
+  // refuses with nothing of the kind is told so and answers again; it never sends the builder a round of suggestions.
+  const blocking = (f: Finding) => o.blockingSeverities.includes(f.severity);
+  const holds = (f: Finding) => (TASK_ORIGINS.has(f.origin) && blocking(f)) || (!o.decided.has(f.id) &&
+    ((f.origin === "pre_existing" && blocking(f)) || (f.origin === "out_of_scope" && f.severity === "critical")));
+  if (o.requireApproval && !o.review.approved && !o.gatesFailing && !o.review.findings.some(holds)) {
+    const others = o.review.findings.map((f) => `${f.id} [${f.severity}, ${f.origin}]`);
+    errors.push(`'approved' is false, but no ${o.blockingSeverities.join(" or ")} finding the task must fix, or that only the user can settle, ` +
+      `remains${others.length ? ` (${others.join(", ")} hold nothing back)` : ""}: approve the change, or report what the task must still fix as a ` +
+      `${o.blockingSeverities.join(" or ")} finding (origin regression, in_scope with the criteria it fails, or unclear)`);
   }
   return errors;
 }

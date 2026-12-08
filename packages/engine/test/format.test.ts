@@ -49,7 +49,7 @@ describe("format", () => {
   });
 
   it("labels parties, roles, activities and messages", () => {
-    expect([partyLabel("codex"), partyLabel("human"), roleLabel("plan_reviewer")]).toEqual(["Codex", "You", "plan critic"]);
+    expect([partyLabel("codex"), partyLabel("human"), roleLabel("plan_reviewer"), roleLabel("implementer")]).toEqual(["Codex", "You", "verifier · plan check", "builder · implement"]);
     expect(activityText({ id: "1", kind: "edit", label: "Edit  a.ts", status: "ok", added: 4, removed: 0 })).toBe("Edit  a.ts  +4 −0");
     expect(activityText({ id: "2", kind: "command", label: "Bash  npm test", status: "error", exitCode: 1 })).toBe("Bash  npm test (exit 1)");
     expect(activityText({ id: "3", kind: "command", label: "Bash  git push", status: "denied" })).toBe("Bash  git push denied");

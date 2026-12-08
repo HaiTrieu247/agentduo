@@ -1,7 +1,7 @@
 # agentduo for VS Code
 
-The [agentduo](https://agentduo.netlify.app/) channel in a VS Code sidebar. Codex plans and reviews
-the code, and Claude Code critiques the plan and implements it. The extension runs the same engine as the `duo` CLI and
+The [agentduo](https://agentduo.netlify.app/) channel in a VS Code sidebar. By default Claude Code
+plans the task and implements it, and Codex checks the plan and reviews the code. The extension runs the same engine as the `duo` CLI and
 uses the same configuration, run directory, conversations and lock. `duo`, this extension and the desktop app can be open
 on one workspace together: each takes the workspace only while its work runs, and a conversation or a run started in one
 goes on in another (see "Working from several windows" in the main README).
@@ -150,8 +150,8 @@ a task on its own. It offers **Resume** instead.
 Desktop VS Code with a local folder (or none, for your home folder) only. There is no web build, and Remote SSH, WSL and containers are not
 supported. Each window has one session; its tabs answer side by side, but run one pipeline at a time. While `duo` or
 another window works in the workspace, a banner says so and a message you send comes back to the composer, to send again
-once it is done; work that is running is never moved between windows. There is no browser for older runs: **Resume**
-continues the latest run, as `/resume` does in the CLI.
+once it is done; work that is running is never moved between windows. There is no browser for older runs: **Resume This
+Conversation's Run** continues the run this conversation started, as `/resume` does in the CLI.
 
 ## Credits
 

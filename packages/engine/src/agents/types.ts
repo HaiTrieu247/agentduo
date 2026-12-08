@@ -48,6 +48,11 @@ export interface StreamParser {
   feed(line: string): ParsedEvent[];
   /** Usage seen so far in the stream (also for attempts that never finished). */
   usage(): { tokens?: number; costUsd?: number };
+  /**
+   * The session the stream named so far (Claude's init event, Codex's thread.started): what a stopped attempt left to go
+   * on in; null until it named one.
+   */
+  sessionId?(): string | null;
 }
 
 /**
@@ -99,6 +104,11 @@ export type BuildArgs =
     skipGitRepoCheck?: boolean;
     /** The most this call may cost, from the run's budget; a CLI that can cap a call itself (Claude) does. */
     costCap?: number;
+    /**
+     * The effort agentduo chooses for this call (a pipeline mode's, or low to correct an answer's form). It applies only
+     * where the user set none: the role's own effort, or an effort in the args, wins.
+     */
+    effort?: string;
   } & CallArgs)
   | ({ mode: "text" } & CallArgs);
 

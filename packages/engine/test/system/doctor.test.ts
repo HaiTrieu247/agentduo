@@ -42,6 +42,11 @@ describe("runDoctor", () => {
     cfg.claude.role_args = { implementer: ["--permission-mode=acceptEdits"] };
     const equals = await runDoctor({ dir: repo, cfg, sources: [], runsDir: join(repo, ".agentduo", "runs") });
     expect(equals.map((c) => c.message).join("\n")).not.toContain("implementer edits rely on");
+    // A stalled fix loop makes the verifier implement: Codex writes only with a sandbox that allows it.
+    expect(equals.map((c) => c.message).join("\n")).toContain("after a stalled fix loop the verifier (Codex) implements");
+    cfg.codex.role_args = { implementer: ["--sandbox", "workspace-write"] };
+    const writing = await runDoctor({ dir: repo, cfg, sources: [], runsDir: join(repo, ".agentduo", "runs") });
+    expect(writing.map((c) => c.message).join("\n")).not.toContain("after a stalled fix loop");
   });
 
   it("notes where a Codex implementer's write access comes from", async () => {
@@ -49,7 +54,7 @@ describe("runDoctor", () => {
     dirs.push(t);
     const repo = makeRepo(t.path);
     const cfg = testConfig(new FakeClis(t.path));
-    cfg.agents.implementer = "codex";
+    cfg.agents.builder = "codex";
     const text = (await runDoctor({ dir: repo, cfg, sources: [], runsDir: join(repo, ".agentduo", "runs") })).map((c) => c.message).join("\n");
     expect(text).toContain("implementer edits rely on your Codex sandbox settings");
     expect(text).not.toContain("Claude Code permission settings");

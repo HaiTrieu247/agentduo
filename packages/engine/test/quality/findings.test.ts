@@ -7,7 +7,7 @@ import { finding, impl, review } from "../helpers/builders.js";
 
 const ws = join("/ws");
 const stateWith = (ids: string[]) => {
-  const st = newState("t", "task", { max_planning_rounds: 1, max_review_rounds: 1 });
+  const st = newState("t", "task", { planVersions: 1, fixRounds: 1 });
   setFindings(st, ids.map((id) => finding(id, "high", `${id.toLowerCase()}.ts`)), { round: 1, revision: "r".repeat(40) });
   return st;
 };
@@ -103,7 +103,7 @@ describe("findings across reviews", () => {
   });
 
   it("starts an older run's ledger from its open findings, with what older reviews left out", () => {
-    const st = newState("t", "task", { max_planning_rounds: 1, max_review_rounds: 1 });
+    const st = newState("t", "task", { planVersions: 1, fixRounds: 1 });
     expect(ledgerOf(st)).toEqual([]);
     // A finding of an older review: no criteria, no late_reason.
     const old = { ...about("F1", "parse() accepts a null input") } as Partial<Finding>;

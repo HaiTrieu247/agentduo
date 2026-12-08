@@ -59,7 +59,7 @@ export function renderConfigYaml(gates: DetectedGate[]): string {
     "# agentduo configuration for this workspace. Every key is optional (run `duo doctor` to check the setup).",
     "# Permissions are not set here: Codex and Claude Code use their own configuration.",
     "",
-    "# Quality gates (optional): commands agentduo runs after every implementation round and shows to the code reviewer.",
+    "# Quality gates (optional): commands agentduo runs after every implementation round and shows to the verifier.",
   ];
   if (gates.length) {
     lines.push("# Detected for this project; uncomment to have agentduo run them after every implementation round:", "# gates:");
@@ -69,7 +69,17 @@ export function renderConfigYaml(gates: DetectedGate[]): string {
   }
   lines.push(
     "",
-    "# Extra CLI arguments, for every call or per role (planner, plan_reviewer, implementer, code_reviewer):",
+    "# Who plays each side of /pipeline: the builder plans and implements, the verifier checks the plan when needed and reviews the code.",
+    "# agents: { builder: claude, verifier: codex }",
+    "# pipeline:",
+    "#   mode: auto              # auto picks fast, balanced or deep from the first plan; or force one (it only goes up during a run)",
+    "#   plan_approval: deep     # pause for your approval of the plan before any code: deep (deep runs only), always or never",
+    "#   modes:                  # each mode's plan versions and fix rounds before the run asks you",
+    "#     fast: { plan_versions: 1, fix_rounds: 1 }",
+    "#     balanced: { plan_versions: 2, fix_rounds: 2 }",
+    "#     deep: { plan_versions: 3, fix_rounds: 3 }",
+    "",
+    "# Extra CLI arguments, for every call or per step (planner, plan_reviewer, implementer, code_reviewer):",
     "# claude:",
     "#   permission_prompts: ask   # ask you in the terminal before a tool Claude's settings do not allow; deny = never ask",
     "#   role_args:",
@@ -84,10 +94,8 @@ export function renderConfigYaml(gates: DetectedGate[]): string {
     "#   args: [--ephemeral]   # start every Codex call fresh instead of continuing its role's session (claude: --no-session-persistence)",
     "",
     "# limits:",
-    "#   max_planning_rounds: 4",
-    "#   max_review_rounds: 5",
     "#   agent_idle_timeout_sec: 900",
-    "#   max_run_tokens: 2000000    # a pipeline run's budget, over all its rounds and retries (each off unless set);",
+    "#   max_run_tokens: 2000000    # a run's budget (pipeline, team or research), over all its rounds and retries (each off unless set);",
     "#   max_run_cost_usd: 10       # reaching one pauses the run for your decision",
     "#   max_run_agent_calls: 40",
     "#   max_run_minutes: 90",

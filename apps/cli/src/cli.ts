@@ -12,7 +12,7 @@ import { ConfigFiles } from "@agentduo/engine/config/configuration";
 import { conversationHolder, WorkspaceLease } from "@agentduo/engine/workflow/lease";
 import { settings } from "@agentduo/engine/config/settings";
 import { answersTemplate, pendingEntry } from "@agentduo/engine/clarification/clarification";
-import { configFromSaved, ConfigError, PROFILES, type ConfigData, type ProfileName } from "@agentduo/engine/config/config";
+import { configFromSaved, ConfigError, MODE_CHOICES, type ConfigData, type ModeChoice } from "@agentduo/engine/config/config";
 import { decisionCommand } from "@agentduo/engine/workflow/decisions";
 import { diagnose, EnvironmentError, prepareEnvironment, runnableProblem, type RunnableNeeds, type WorkspaceEnv } from "@agentduo/engine/system/environment";
 import { initRepo } from "@agentduo/engine/config/init";
@@ -21,6 +21,7 @@ import type { Review } from "@agentduo/engine/workflow/outputs";
 import { budgetLines, cycleLines, findingsMarkdown, metricsLines, usageSummary } from "@agentduo/engine/workflow/render";
 import { openRunGit, RunGitError } from "@agentduo/engine/git/run-git";
 import { acquireWorkspaceLock, LockError, RunStore, type RunState } from "@agentduo/engine/workflow/state";
+import { runStats, statsLines } from "@agentduo/engine/workflow/stats";
 import { gateSpecs, verificationLines } from "@agentduo/engine/quality/verification";
 import { DecisionError, EXIT, Workflow, workspaceTree } from "@agentduo/engine/workflow/workflow";
 import { EventBus, type ClarificationDecider, type Decider, type Decision, type PermissionDecider } from "@agentduo/engine/events";
@@ -114,11 +115,11 @@ export function processIO(): CliIO {
 }
 
 interface CommonOptions { dir?: string; config?: string; plain?: boolean; verbose?: boolean; color?: boolean }
-interface RunOptions extends CommonOptions { taskFile?: string; acceptEdits?: boolean; profile?: ProfileName }
+interface RunOptions extends CommonOptions { taskFile?: string; acceptEdits?: boolean; mode?: ModeChoice }
 
-/** --profile: the pipeline profile of the runs started now, over pipeline.profile (a run keeps its own once started). */
-function withProfile<T extends ConfigData>(cfg: T, opts: { profile?: ProfileName }): T {
-  if (opts.profile) cfg.pipeline = { ...cfg.pipeline, profile: opts.profile };
+/** --mode: the pipeline mode of the runs started now, over pipeline.mode (a run keeps its own once started; it only goes up). */
+function withMode<T extends ConfigData>(cfg: T, opts: { mode?: ModeChoice }): T {
+  if (opts.mode) cfg.pipeline = { ...cfg.pipeline, mode: opts.mode };
   return cfg;
 }
 interface ResumeOptions extends CommonOptions { decision?: Decision["decision"]; note?: string; reloadConfig?: boolean; acceptEdits?: boolean; answers?: string }
@@ -295,8 +296,8 @@ async function execute(io: CliIO, env: Env, cfg: ConfigData, store: RunStore, st
   }
 }
 
-const COMMANDS = ["run", "resume", "status", "list", "chat", "doctor", "init"];
-const COMMON_KEYS = ["dir", "config", "plain", "verbose", "color", "acceptEdits", "profile"] as const;
+const COMMANDS = ["run", "resume", "status", "list", "stats", "chat", "team", "research", "doctor", "init"];
+const COMMON_KEYS = ["dir", "config", "plain", "verbose", "color", "acceptEdits", "mode"] as const;
 
 /** With positional options, `duo --dir X list` parses --dir as the root's option; give it to the subcommand unless it set its own. */
 function withGlobals<T extends CommonOptions>(cmd: Command): T {
@@ -351,7 +352,7 @@ async function runCommand(io: CliIO, words: string[], opts: RunOptions, explicit
   }
   const env = await prepare(io, opts);
   requireRunnable(env, env.cfg, env.sources.join(", "), io);
-  withProfile(withAcceptEdits(env.cfg, opts), opts);
+  withMode(withAcceptEdits(env.cfg, opts), opts);
   // Lock first: a start refused because another run is active must not leave a run behind or move LATEST.
   const release = lockWorkspace(env.runsDir);
   try {
@@ -461,7 +462,7 @@ async function chatCommand(io: CliIO, opts: ChatCommandOptions, wanted?: string,
   }
   if (!chatAvailable(io, opts)) throw new CliExit(EXIT.ERROR, "the chat needs an interactive terminal (not --plain, CI or the background)");
   requireRunnable(env, env.cfg, env.sources.join(", "), io, { backends: [], repo: false });
-  withProfile(withAcceptEdits(env.cfg, opts), opts);
+  withMode(withAcceptEdits(env.cfg, opts), opts);
   applyColorPreference(opts, io.env);
   pinTerminalSize(io.stdout, io.env);
   const { startChatInk } = await import("./ui/ink/chat-session.js");
@@ -628,6 +629,16 @@ async function listCommand(io: CliIO, opts: CommonOptions): Promise<number> {
   return EXIT.DONE;
 }
 
+/** `duo stats`: the workspace's pipeline runs by the mode they ended in (workflow/stats.ts); --json for the numbers alone. */
+async function statsCommand(io: CliIO, opts: CommonOptions & { json?: boolean }): Promise<number> {
+  const env = await prepare(io, opts);
+  const stats = runStats(RunStore.list(env.runsDir));
+  if (opts.json) io.stdout.write(`${JSON.stringify(stats, null, 2)}\n`);
+  else if (!stats.at(-1)!.runs) io.stdout.write(`no runs in ${env.runsDir}\n`);
+  else io.stdout.write(`${statsLines(stats).join("\n")}\n`);
+  return EXIT.DONE;
+}
+
 async function doctorCommand(io: CliIO, opts: CommonOptions): Promise<number> {
   const env = await prepare(io, opts);
   const checks = await diagnose(env, io.env);
@@ -678,7 +689,7 @@ export async function main(argv: string[], io: CliIO = processIO()): Promise<num
   const program = new Command()
     .name("duo")
     .description("A channel between Codex and Claude Code. `duo` alone opens a chat with both (ask either one; /pipeline <task> runs the workflow); " +
-      "`duo <task>` runs the workflow directly: Codex plans and reviews, Claude critiques and implements.")
+      "`duo <task>` runs the workflow directly: Claude plans and implements, Codex checks the plan and reviews the code.")
     .version(packageVersion(), "-V, --version")
     .enablePositionalOptions()
     .exitOverride()
@@ -692,14 +703,15 @@ export async function main(argv: string[], io: CliIO = processIO()): Promise<num
     .option("--no-color", "disable colors");
 
   const acceptEdits = "the implementer edits files without asking (Claude's acceptEdits mode)";
-  const profile = () => new Option("--profile <profile>", "pipeline profile of new runs: lightweight (small, clear tasks), standard, thorough").choices([...PROFILES]);
+  const mode = () => new Option("--mode <mode>", "pipeline mode of new runs: auto (picked from the first plan), fast (small, clear tasks), balanced, deep (large or risky)")
+    .choices([...MODE_CHOICES]);
   common(program.argument("[task...]", "task description for a new run, or none for the chat (use -- before a task that starts with '-')")
-    .option("--task-file <file>", "read the task description from a file").option("--accept-edits", acceptEdits).addOption(profile()))
+    .option("--task-file <file>", "read the task description from a file").option("--accept-edits", acceptEdits).addOption(mode()))
     .action(async (words: string[], opts: RunOptions) => {
       exitCode = await runCommand(io, words, opts);
     });
   common(program.command("run").description("start a new run").argument("<task...>").option("--task-file <file>", "read the task description from a file")
-    .option("--accept-edits", acceptEdits).addOption(profile()))
+    .option("--accept-edits", acceptEdits).addOption(mode()))
     .action(async (words: string[], _opts: RunOptions, cmd: Command) => {
       exitCode = await runCommand(io, words, withGlobals<RunOptions>(cmd), true);
     });
@@ -718,7 +730,7 @@ export async function main(argv: string[], io: CliIO = processIO()): Promise<num
     .option("--archive", "archive the conversation: it leaves the list, whole (--restore brings it back)")
     .option("--restore", "bring an archived conversation back to the list")
     .option("--delete", "delete the conversation with its logs and files (asks first; cannot be undone)")
-    .option("--yes", "with --delete: do not ask").option("--accept-edits", acceptEdits).addOption(profile()))
+    .option("--yes", "with --delete: do not ask").option("--accept-edits", acceptEdits).addOption(mode()))
     .action(async (conversation: string | undefined, _opts: ChatCommandOptions, cmd: Command) => {
       exitCode = await chatCommand(io, withGlobals<ChatCommandOptions>(cmd), conversation);
     });
@@ -739,6 +751,11 @@ export async function main(argv: string[], io: CliIO = processIO()): Promise<num
   common(program.command("list").description("list runs in this workspace"))
     .action(async (_opts: CommonOptions, cmd: Command) => {
       exitCode = await listCommand(io, withGlobals(cmd));
+    });
+  common(program.command("stats").description("the pipeline runs of this workspace by mode: agent calls, time, first-pass rate, decisions, cost")
+    .option("--json", "print the numbers as JSON"))
+    .action(async (_opts: CommonOptions & { json?: boolean }, cmd: Command) => {
+      exitCode = await statsCommand(io, withGlobals(cmd));
     });
   common(program.command("doctor").description("check CLIs, config and workspace (no agent calls)"))
     .action(async (_opts: CommonOptions, cmd: Command) => {

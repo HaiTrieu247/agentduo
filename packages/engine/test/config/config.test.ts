@@ -57,14 +57,48 @@ describe("loadConfig", () => {
     expect(text).toContain("unknown config key 'claude.read_only_tools' (ignored)");
   });
 
-  it("defaults to the standard profile, keeps an older saved config standard, and rejects an unknown profile", () => {
-    expect(defaultConfig().pipeline.profile).toBe("standard");
-    // A run saved before profiles: merged over today's defaults, it is standard.
-    expect(configFromSaved({ agents: defaultConfig().agents }).pipeline).toEqual({ profile: "standard" });
-    const light = setup("pipeline:\n  profile: lightweight\n");
-    expect(loadConfig({ dir: light.dir, env: light.env }).data.pipeline.profile).toBe("lightweight");
-    const bad = setup("pipeline:\n  profile: quick\n");
-    expect(() => loadConfig({ dir: bad.dir, env: bad.env })).toThrow("pipeline.profile must be one of lightweight, standard, thorough");
+  it("defaults to the auto mode, plan approval in deep, and each mode's limits, and rejects what is not one", () => {
+    const pipeline = defaultConfig().pipeline;
+    expect(pipeline).toEqual({
+      mode: "auto", plan_approval: "deep",
+      modes: { fast: { plan_versions: 1, fix_rounds: 1 }, balanced: { plan_versions: 2, fix_rounds: 2 }, deep: { plan_versions: 3, fix_rounds: 3 } },
+    });
+    expect(defaultConfig().agents).toEqual({ builder: "claude", verifier: "codex" });
+    // A run saved before the modes: merged over today's defaults.
+    expect(configFromSaved({ claude: { model: "opus" } }).pipeline).toEqual(pipeline);
+    const set = setup("pipeline:\n  mode: fast\n  plan_approval: always\n  modes:\n    fast:\n      fix_rounds: 4\n");
+    expect(loadConfig(set).data.pipeline).toEqual({ ...pipeline, mode: "fast", plan_approval: "always", modes: { ...pipeline.modes, fast: { plan_versions: 1, fix_rounds: 4 } } });
+    for (const [yaml, expected] of [
+      ["pipeline:\n  mode: quick\n", "pipeline.mode must be one of auto, fast, balanced, deep"],
+      ["pipeline:\n  plan_approval: sometimes\n", "pipeline.plan_approval must be one of deep, always, never"],
+      ["pipeline:\n  modes:\n    deep:\n      plan_versions: 0\n", "pipeline.modes.deep.plan_versions must be a positive integer"],
+      ["agents:\n  builder: gemini\n", "agents.builder must be one of codex, claude"],
+    ]) {
+      expect(() => loadConfig(setup(yaml)), yaml).toThrow(expected);
+    }
+  });
+
+  it("reads the keys of agentduo 0.19 as today's, saying what each became", () => {
+    const old = setup("agents:\n  planner: codex\n  plan_reviewer: claude\n  implementer: codex\n  code_reviewer: claude\npipeline:\n  profile: thorough\n" +
+      "safety:\n  pause_before_implement: true\nquality_gates:\n  require_plan_approval: false\nlimits:\n  max_review_rounds: 5\n");
+    const { data, warnings } = loadConfig(old);
+    expect(data.agents).toEqual({ builder: "codex", verifier: "claude" });
+    expect([data.pipeline.mode, data.pipeline.plan_approval]).toEqual(["deep", "always"]);
+    expect(warnings.map((w) => w.slice(w.indexOf("config key")))).toEqual([
+      "config key 'agents.implementer' is now 'agents.builder' (read as it)",
+      "config key 'agents.code_reviewer' is now 'agents.verifier' (read as it)",
+      "config key 'agents.planner' is gone: the builder plans now (ignored)",
+      "config key 'agents.plan_reviewer' is gone: the verifier checks the plan now (ignored)",
+      "config key 'pipeline.profile' is now 'pipeline.mode' (thorough read as deep)",
+      "config key 'safety.pause_before_implement' is now 'pipeline.plan_approval' (read as always)",
+      "config key 'quality_gates.require_plan_approval' is gone: the verifier checks a plan as the mode says, and pipeline.plan_approval says when you approve it (ignored)",
+      "config key 'limits.max_review_rounds' is gone: each mode has its fix rounds (pipeline.modes.<mode>.fix_rounds) (ignored)",
+    ]);
+    // Today's keys win over the old ones in the same file; a run saved by 0.19 reads the same way.
+    const both = setup("agents:\n  implementer: codex\n  builder: claude\npipeline:\n  profile: lightweight\n  mode: balanced\nsafety:\n  pause_before_implement: false\n");
+    expect(loadConfig(both).data).toMatchObject({ agents: { builder: "claude" }, pipeline: { mode: "balanced", plan_approval: "deep" } });
+    const saved = configFromSaved({ agents: { planner: "codex", plan_reviewer: "claude", implementer: "claude", code_reviewer: "codex" }, pipeline: { profile: "lightweight" } });
+    expect([saved.agents, saved.pipeline.mode]).toEqual([{ builder: "claude", verifier: "codex" }, "fast"]);
   });
 
   it("accepts role_args per role and rejects unknown roles or non-string args", () => {
@@ -144,18 +178,17 @@ describe("loadConfig", () => {
       ["- a\n- b\n", "top level must be a mapping"],
       ["a: [1\n", "config.yaml"],
       ["codex:\n  bin: 5\n", "codex.bin must be a non-empty string"],
-      ["safety:\n  pause_before_implement: no\n", "safety.pause_before_implement must be true or false"],
       ["quality_gates:\n  require_tests_pass: yes\n", "quality_gates.require_tests_pass must be true or false"],
       ["claude:\n  max_budget_usd: lots\n", "claude.max_budget_usd must be a positive number or null"],
       ["codex:\n  args: [1]\n", "codex.args must be a list of strings"],
       ["limits:\n  agent_idle_timeout_sec: -1\n", "limits.agent_idle_timeout_sec must be an integer >= 0"],
-      ["limits:\n  max_review_rounds: 0\n", "limits.max_review_rounds must be a positive integer"],
+      ["limits:\n  max_planning_rounds: 0\n", "limits.max_planning_rounds must be a positive integer"],
       ["limits:\n  max_discussion_rounds: 0\n", "limits.max_discussion_rounds must be a positive integer"],
       ["limits:\n  max_run_tokens: 0\n", "limits.max_run_tokens must be a positive integer or null"],
       ["limits:\n  max_run_agent_calls: 2.5\n", "limits.max_run_agent_calls must be a positive integer or null"],
       ["limits:\n  max_run_minutes: soon\n", "limits.max_run_minutes must be a positive integer or null"],
       ["limits:\n  max_run_cost_usd: -1\n", "limits.max_run_cost_usd must be a positive number or null"],
-      ["agents:\n  implementer: gemini\n", "agents.implementer must be one of codex, claude"],
+      ["agents:\n  verifier: gemini\n", "agents.verifier must be one of codex, claude"],
       ["gates: [npm test]\n", "gates[0] needs 'name' and 'command'"],
     ];
     for (const [yaml, expected] of cases) {
@@ -170,9 +203,9 @@ describe("loadConfig", () => {
     expect(() => loadConfig({ dir: both.dir, env: both.env })).toThrow(join("xdg", "agentduo", "config.yaml"));
   });
 
-  it("lets any backend take any role", () => {
-    const { dir, env } = setup("agents:\n  implementer: codex\n  plan_reviewer: codex\n");
-    expect(loadConfig({ dir, env }).data.agents.implementer).toBe("codex");
+  it("lets either CLI build or verify, also both the same one", () => {
+    const { dir, env } = setup("agents:\n  builder: codex\n  verifier: codex\n");
+    expect(loadConfig({ dir, env }).data.agents).toEqual({ builder: "codex", verifier: "codex" });
   });
 
   it("errors when --config points to a missing file", () => {
@@ -340,6 +373,21 @@ describe("configuration service (the desktop's Settings)", () => {
     expect(() => updateConfiguration(o, "project", "limits.max_retries", 2)).toThrow(ConfigurationError);
   });
 
+  it("saves and clears a key over its spelling of agentduo 0.19, which the file then no longer has", () => {
+    const { dir, env } = setup("agents:\n  implementer: codex\npipeline:\n  profile: thorough\nsafety:\n  pause_before_implement: true\n");
+    const o = { workspace: dir, env };
+    const project = join(dir, ".agentduo", "config.yaml");
+    let v = updateConfiguration(o, "project", "agents.builder", "claude");
+    expect(entry(v, "agents.builder")).toMatchObject({ effective: "claude", source: "project" });
+    expect(file(project)).not.toContain("implementer");
+    v = updateConfiguration(o, "project", "pipeline.plan_approval", "never");
+    expect(file(project)).not.toContain("pause_before_implement");
+    expect(entry(v, "pipeline.mode")).toMatchObject({ effective: "deep", source: "project" });
+    v = clearConfiguration(o, "project", "pipeline.mode");
+    expect(entry(v, "pipeline.mode")).toMatchObject({ effective: "auto", source: "default" });
+    expect(file(project)).not.toContain("profile");
+  });
+
   it("names each key's source, what the project hides, and the session's own values", () => {
     const { dir, env } = setup("claude:\n  model: opus\n  role_args:\n    implementer: [--permission-mode, auto]\n",
       "claude:\n  model: sonnet\n  role_args:\n    plan_reviewer: [--max-turns, '3']\nagents:\n  implementer: codex\n");
@@ -350,7 +398,9 @@ describe("configuration service (the desktop's Settings)", () => {
     expect(entry(v, "claude.role_args.implementer")).toMatchObject({ source: "project", projectOverridesGlobal: false });
     expect(entry(v, "claude.role_args.plan_reviewer")).toMatchObject({ source: "global", effective: ["--max-turns", "3"] });
     expect(entry(v, "claude.role_args.planner")).toMatchObject({ source: "default", effective: null, removable: true });
-    expect(entry(v, "agents.implementer")).toMatchObject({ source: "global", effective: "codex", live: "next-run" });
+    // The user config names the builder as agentduo 0.19 did: it is read, and shown, as the builder.
+    expect(entry(v, "agents.builder")).toMatchObject({ source: "global", effective: "codex", live: "next-run", global: { value: "codex" } });
+    expect(entry(v, "agents.verifier")).toMatchObject({ source: "default", effective: "codex" });
     expect(entry(v, "claude.max_budget_usd")).toMatchObject({ source: "session", effective: 4, session: { value: 4 } });
     expect(v.storage).toMatchObject({ runsDir: join(dir, ".agentduo", "runs"), value: ".agentduo/runs", source: "default" });
     expect(v.lockedBy).toBeNull();
@@ -442,7 +492,7 @@ describe("configuration service (the desktop's Settings)", () => {
     expect(() => validateConfig(loadConfig({ dir, env, validate: false }).data)).not.toThrow();
     // A value a key cannot take is refused before anything is written.
     const before = file(join(dir, ".agentduo", "config.yaml"));
-    expect(() => updateConfiguration(o, "project", "agents.planner", "gemini")).toThrow("agents.planner must be one of codex, claude");
+    expect(() => updateConfiguration(o, "project", "agents.builder", "gemini")).toThrow("agents.builder must be one of codex, claude");
     expect(() => updateConfiguration(o, "project", "paths.runs_dir", "/tmp/x")).toThrow("not a setting");
     expect(file(join(dir, ".agentduo", "config.yaml"))).toBe(before);
   });

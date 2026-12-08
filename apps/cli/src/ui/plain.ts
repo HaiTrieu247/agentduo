@@ -200,7 +200,7 @@ export function attachPlainRenderer(bus: EventBus, out: TextSink, o: PlainOption
       }
       case "run.started":
         out.write(`${paint("bold", `agentduo ${o.version} · run ${e.runId}`)}\n  workspace: ${e.repo}\n  run dir: ${e.runDir}\n` +
-          (e.profile && e.profile !== "standard" ? `  profile: ${e.profile}\n` : ""));
+          (e.mode ? `  mode: ${e.mode}\n` : ""));
         break;
       case "phase.started":
         ctx = { agent: e.agent ?? "", where: `${e.phase} r${e.round}` };

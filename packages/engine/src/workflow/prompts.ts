@@ -9,7 +9,8 @@ import type { Change } from "../git/git.js";
 import type { FindingItem, ReviewFindings } from "../quality/findings.js";
 import type { Approval, Critique, Implementation, Plan } from "./outputs.js";
 import { issuesMarkdown } from "./render.js";
-import type { ConversationContext, EarlierTask, Exchange, HumanNote, PreexistingFailure, RepoNote, RunProfile, ScopeItem, TrackedFinding } from "./state.js";
+import { RISK_AREAS } from "./modes.js";
+import type { ConversationContext, EarlierTask, Exchange, HumanNote, PreexistingFailure, RepoNote, RunMode, ScopeItem, TrackedFinding } from "./state.js";
 
 /** Where an attachment's copy is, as a prompt names it: its absolute path, or null when its reference is unusable. */
 export type Locate = (a: Attachment) => string | null;
@@ -55,8 +56,8 @@ export interface PromptContext {
   mayAsk?: boolean;
   /** Someone can answer a question now, so a Claude role is offered its AskUserQuestion tool. */
   canAskNow?: boolean;
-  /** The run's pipeline profile (packages/engine/src/workflow/profiles.ts); absent: standard, as it always was. */
-  profile?: RunProfile;
+  /** The run's pipeline mode (packages/engine/src/workflow/modes.ts); absent: balanced. */
+  mode?: RunMode;
 }
 
 /** What the code reviewer is asked about the acceptance contract (packages/engine/src/quality/acceptance.ts). */
@@ -83,8 +84,8 @@ export interface ContinuedTurn {
   /** Code reviewer: the changes since the revision it last reviewed, given instead of the whole diff. */
   sinceReviewed?: { from: string; stat: string; diff: string; truncated: boolean };
   /**
-   * The role of the session's last turn, when it was another one (the plan critic and the implementer share a
-   * session): this turn switches roles, and the session's last answer is that role's.
+   * The role of the session's last turn, when it was another one (the builder plans and implements in one session, the
+   * verifier checks the plan and reviews in one): this turn switches roles, and the session's last answer is that role's.
    */
   from?: AgentRole;
   /** The role's own latest answer, which the prompt refers to, is in the session; false: it is given again. Absent: it is. */
@@ -92,14 +93,14 @@ export interface ContinuedTurn {
 }
 
 /**
- * How the plan the implementer works from became final, for an implementer that goes on in the plan critic's
- * session: what came after the critic's last turn there.
+ * How the plan the implementer works from became final, for an implementer that goes on in a session whose last turn
+ * was another role's (the builder's planning, or the verifier's turns before the run switched them).
  */
 export interface PlanHandoff {
   /** The final plan's version; null when unknown. */
   version: number | null;
-  /** The sign-off's summary, when the planner signed the plan off. */
-  signOff: string | null;
+  /** The verifier checked the plan and approved it. */
+  checked: boolean;
   /** The human operator accepted the plan as it was (after the planning rounds ran out). */
   byHuman: boolean;
   /** What the user accepted about the plan's contract: contradictions in the requirements, and the scope. */
@@ -128,7 +129,9 @@ export const SEVERITY_GUIDE = [
 export const OUTPUT_RULES = "## Output\nYour final message must be a single JSON object matching the provided output schema. No prose outside the JSON.\n";
 
 const NAMES: Record<Backend, string> = { codex: "Codex", claude: "Claude Code" };
-const ROLE_TITLES: Record<AgentRole, string> = { planner: "planner", plan_reviewer: "plan critic", implementer: "implementer", code_reviewer: "code reviewer" };
+const ROLE_TITLES: Record<AgentRole, string> = {
+  planner: "builder (planning)", plan_reviewer: "verifier (plan check)", implementer: "builder (implementation)", code_reviewer: "verifier (code review)",
+};
 /** The most changed files a continued turn lists one by one. */
 const MAX_CHANGED_LISTED = 100;
 
@@ -141,9 +144,10 @@ export function fenceFor(text: string): string {
 function header(role: string, title: string, ctx: PromptContext): string {
   const a = ctx.agents;
   return "[orchestrator-role: " + role + "]\n" +
-    "You are the **" + title + "** in a two-agent software workflow. agentduo only relays structured messages between the agents.\n" +
-    "Roles: planner and plan sign-off: " + NAMES[a.planner] + "; plan critic: " + NAMES[a.plan_reviewer] + "; implementer: " +
-    NAMES[a.implementer] + "; code reviewer: " + NAMES[a.code_reviewer] + ".\n" +
+    "You are the **" + title + "** in a two-agent software workflow. agentduo only relays structured messages between the agents, and runs the " +
+    "quality gates itself.\n" +
+    "Agents: the builder plans the task and implements it: " + NAMES[a.planner] + "; the verifier checks the plan when the run asks for it and " +
+    "reviews the code: " + NAMES[a.code_reviewer] + ".\n" +
     "Follow your own configuration and the repository's instructions (AGENTS.md / CLAUDE.md).\n\n" +
     "- Workspace: `" + ctx.repo + "`\n" +
     "- Task ID: `" + ctx.taskId + "`\n" +
@@ -210,16 +214,17 @@ function opening(role: string, title: string, ctx: PromptContext, position: stri
     return [
       continuedHeader(role, title, ctx),
       position,
-      // A continued session knows the profile it started with: it is told again only once the profile changed.
-      ctx.profile && ctx.profile.name !== ctx.profile.initial ? profileSection(ctx.profile, role) : "",
+      // A continued session knows the mode it was told for its role: it is told again once the mode went up, and in the
+      // turn it takes on another role (the builder going on to implement, the verifier to review).
+      ctx.mode?.changes.length || ctx.continued.from ? modeSection(ctx.mode, role) : "",
       changedSection(ctx.continued.changed),
       notes(ctx.notes, ctx.locate, true, ctx.tagged),
       clarificationSection(ctx.clarifications ?? [], "## New answers from the user to questions the agents asked"),
       repoNotesSection(ctx.repoNotes, true),
     ].filter(Boolean);
   }
-  const profile = profileSection(ctx.profile, role);
-  return [header(role, title, ctx), position, ...(profile ? [profile] : []), taskSection(ctx), earlier(ctx), notes(ctx.notes, ctx.locate, false, ctx.tagged),
+  const mode = modeSection(ctx.mode, role);
+  return [header(role, title, ctx), position, ...(mode ? [mode] : []), taskSection(ctx), earlier(ctx), notes(ctx.notes, ctx.locate, false, ctx.tagged),
     clarificationSection(ctx.clarifications ?? []), repoNotesSection(ctx.repoNotes, false), baselineSection(ctx.baseline)];
 }
 
@@ -240,7 +245,7 @@ function chatAskSection(): string {
 
 /** The asking guidance of a role's prompt (fresh prompts only: a continued session has it). */
 function askingSection(ctx: PromptContext, role: "planner" | "plan_reviewer" | "implementer"): string[] {
-  // A continued session has its role's guidance already; one that changes role (the critic going on as the implementer) gets the new role's.
+  // A continued session has its role's guidance already; one that changes role (the builder going on to implement) gets the new role's.
   if (ctx.continued && (!ctx.continued.from || ctx.continued.from === role)) return [];
   const native = !!ctx.canAskNow && ctx.agents[role] === "claude";
   if (role === "planner") {
@@ -263,34 +268,36 @@ function askingSection(ctx: PromptContext, role: "planner" | "plan_reviewer" | "
 }
 
 /**
- * What the run's pipeline profile asks of a role, only where it asks something (packages/engine/src/workflow/profiles.ts). Standard asks
- * nothing new, unless the run came to it from lightweight. No profile changes what a role checks or may approve.
+ * What the run's mode asks of a role, only where it asks something (packages/engine/src/workflow/modes.ts). Balanced asks
+ * nothing new, unless the run came to it from fast. No mode changes what a role checks or may approve.
  */
-export function profileSection(profile: RunProfile | undefined, role: string): string {
-  if (!profile) return "";
-  const from = profile.changes.at(-1);
-  if (profile.name === "standard") {
+export function modeSection(mode: RunMode | undefined, role: string): string {
+  if (!mode?.decided) return "";
+  const from = mode.changes.at(-1);
+  const raised = from ? ` (raised from ${from.from}, because ${from.reason})` : "";
+  if (mode.name === "balanced") {
     if (!from) return "";
-    return `## Pipeline profile: standard (escalated from ${from.from})\nThe run started as a ${from.from} task and is now handled with the ` +
-      `standard depth, because ${from.reason}. Plan, critique and review as for any task of this size.\n`;
+    return `## Pipeline mode: balanced${raised}\nThe run started as a ${from.from} task and now gets the balanced depth: plan, check and review as ` +
+      "for any task of this size.\n";
   }
-  const text: Partial<Record<string, string>> = profile.name === "lightweight" ? {
-    planner: "The task is expected to be small and clearly specified. Keep the plan short: the fewest steps that do the task, each naming its " +
-      "files, and acceptance criteria a check can verify; no speculative work. A plan the critic approves goes straight to implementation, " +
-      "with no sign-off round. A plan that needs more (many steps or files, a blocking critique) moves the run to the standard profile.",
-    plan_reviewer: "A plan you approve goes straight to implementation: there is no sign-off round after you. Your severities decide as " +
-      "always; a blocking issue sends the plan back and moves the run to the standard profile.",
+  const text: Partial<Record<string, string>> = mode.name === "fast" ? {
+    planner: "The task is small, and the quality gates verify it. Keep the plan short: the fewest steps that do the task, each naming its " +
+      "files, and acceptance criteria a check can verify; no speculative work. Nobody checks the plan before you implement it.",
+    code_reviewer: "The task is small: review what the task needs (correctness, the acceptance criteria, what the gates cannot see), not more.",
   } : {
-    planner: "The task is expected to be complex or risky. Cover the architecture and the alternatives you rejected, the risks with their " +
-      "mitigations, edge cases and failure modes, and a test strategy that exercises them. The plan goes through the critic and your sign-off.",
-    plan_reviewer: "The task is expected to be complex or risky: check the architecture, the risks, edge cases and the test strategy in depth " +
-      "against the code the plan changes.",
-    plan_finalizer: "The task is expected to be complex or risky: sign the plan off only if it covers what its critique raised.",
-    code_reviewer: "The task is expected to be complex or risky: review in depth (edge cases, error handling, concurrency, security, and the " +
-      "tests the change adds), and review even when quality gates fail, with their results.",
+    planner: "The task is large or risky. Cover the architecture and the alternatives you rejected, the risks with their mitigations, edge " +
+      "cases and failure modes, and a test strategy that exercises them. The verifier writes a plan of its own, which you merge, and checks " +
+      "the plan before any code.",
+    plan_proposer: "The task is large or risky: two independent plans catch more than one. Cover the architecture, the risks, edge cases and " +
+      "the test strategy.",
+    plan_reviewer: "The task is large or risky: check the architecture, the risks, edge cases and the test strategy in depth against the code " +
+      "the plan changes.",
+    implementer: "The task is large or risky: handle the edge cases and errors the plan names, and add the tests its strategy asks for.",
+    code_reviewer: "The task is large or risky: review in depth (edge cases, error handling, concurrency, security, and the tests the change " +
+      "adds). You review even when quality gates fail, with their results.",
   };
   const t = text[role];
-  return t ? `## Pipeline profile: ${profile.name}\n${t}\n` : "";
+  return t ? `## Pipeline mode: ${mode.name}${raised}\n${t}\n` : "";
 }
 
 /** The quality gates as they were before any change: what fails there is not the task's doing (fresh prompts only; it never changes). */
@@ -552,11 +559,10 @@ function feedbackSection(feedback: PlanFeedback | null): string {
   return parts.join("\n\n") + "\n";
 }
 
-export function planner(ctx: PromptContext, round: number, version: number, previousPlan: Plan | null, feedback: PlanFeedback | null): string {
-  const out = [
-    ...opening("planner", "Planner / Architect", ctx, `- Planning round: ${round} · Producing plan version: v${version}\n`),
-    "## Your job\n" +
-      "Study the repository and produce an implementation plan that the implementer can execute without further clarification.\n" +
+/** What a plan must give, for the builder's plan and the verifier's own (deep). */
+function planJob(ctx: PromptContext, who: string): string {
+  return "## Your job\n" +
+      "Study the repository and produce an implementation plan that " + who + " can execute without further clarification.\n" +
       "- Goals and explicit scope (in / out). Keep the scope to what the task needs.\n" +
       "- Architecture / design decisions that fit the existing code and conventions.\n" +
       "- Ordered, concrete steps; list the files each step creates or changes.\n" +
@@ -567,13 +573,42 @@ export function planner(ctx: PromptContext, round: number, version: number, prev
       "- Open questions only for things you decided on an assumption because the repository cannot settle them; state the assumption you made for each. " +
       "(Information that only the user has and that would change the scope or the result is asked as `questions` instead: see below.)\n" +
       "- Acceptance criteria and scope that agree with each other and with the baseline: a criterion must be reachable within the scope. " +
-      KEEP_THE_TASK + " Name such a contradiction in `open_questions`; the critic checks it and agentduo asks the user.\n" +
-      (ctx.gates.length ? "\nAfter implementation agentduo runs these commands and shows their results to the code reviewer:\n" + gateList(ctx.gates) + "\n" : ""),
+      KEEP_THE_TASK + " Name such a contradiction in `open_questions`; agentduo asks the user.\n" +
+      "- `risk_areas`: what the plan touches that calls for care, from this list: " + RISK_AREAS.join(", ") + " (architecture: a design " +
+      "decision that is hard to change later; cross_module: several modules that depend on each other; data: stored data or its integrity; " +
+      "public_api: an interface others use; irreversible: an effect that cannot be undone). Name each one that applies and no other, an empty " +
+      "list when none does: agentduo decides from them and from the plan's size how much checking and review the task gets, and a change to " +
+      "security or data is always reviewed.\n" +
+      (ctx.gates.length ? "\nAfter implementation agentduo runs these commands and shows their results to the verifier:\n" + gateList(ctx.gates) + "\n" : "");
+}
+
+/**
+ * The builder's plan. `proposal`: the verifier's own plan (deep mode), as Markdown, which this turn merges into the
+ * builder's plan (`previousPlan`).
+ */
+export function planner(ctx: PromptContext, round: number, version: number, previousPlan: Plan | null, feedback: PlanFeedback | null,
+  proposal: string | null = null): string {
+  const out = [
+    ...opening("planner", "Builder (planning)", ctx, `- Planning round: ${round} · Producing plan version: v${version}\n`),
+    planJob(ctx, "you, the builder, will implement and the verifier will hold the change to, and that you"),
     baselineDuty(ctx),
   ];
   out.push(...askingSection(ctx, "planner"));
   if (!previousPlan) {
     out.push("\nThis is the first version: return `feedback_resolution` as an empty list.\n");
+  } else if (proposal) {
+    if (ctx.continued?.knowsPlan) {
+      out.push(`\n## Your plan (v${version - 1})\nThe plan you returned in your last turn.` + (ctx.planFile ? ` It is also in \`${ctx.planFile}\`.` : "") + "\n");
+    } else {
+      const json = JSON.stringify(previousPlan, null, 2);
+      const fence = fenceFor(json);
+      out.push(`\n## Your plan (v${version - 1}) as JSON\n${fence}json\n${json}\n${fence}\n`);
+    }
+    out.push("## The verifier's own plan\nThe verifier wrote a plan of its own for this task, without seeing yours:\n\n" + proposal + "\n",
+      `## Merge them\nCompare the two and return the merged plan as v${version}: keep what is right in yours, take from the verifier's what is ` +
+      "better or what yours misses (steps, risks, edge cases, tests, criteria the task needs), and leave out what goes beyond the task. Keep " +
+      "your criteria's ids; a criterion you take gets the next free number. In `feedback_resolution`, list each point of the verifier's plan " +
+      "you did not take, with `issue_id` `P1`, `P2`, ..., decision `disputed` and the reason; an empty list when you took all that fits the task.\n");
   } else {
     if (ctx.continued?.knowsPlan) {
       // Its own answer, already in its session.
@@ -586,7 +621,7 @@ export function planner(ctx: PromptContext, round: number, version: number, prev
     out.push(feedbackSection(feedback));
     out.push("\nRevise the plan to address the feedback. In `feedback_resolution`, add one entry per issue id " +
       "above with decision `accepted`, `partially_accepted` or `disputed` and a rationale. Dispute only " +
-      "with a concrete technical reason; disputed critical/high issues will go back to the critic.\n" +
+      "with a concrete technical reason; disputed critical/high issues go back to the verifier.\n" +
       "Issues marked *outside the task's scope* are suggestions beyond what the task asks: do not adopt them (no scope, steps or criteria for " +
       "them) unless a note from the user asks for it, and answer them `disputed`, giving that reason. Adopting one (`accepted` or " +
       "`partially_accepted`) widens the task, and agentduo asks the user to approve that before the plan goes on.\n");
@@ -610,7 +645,7 @@ function baselineDuty(ctx: PromptContext): string {
     "when the task itself rules the fix out, and say so.\n";
 }
 
-/** What a plan critic or sign-off is told about each issue's `scope`: only the task's own can hold the plan back. */
+/** What the plan check is told about each issue's `scope`: only the task's own can hold the plan back. */
 const ISSUE_SCOPE = "Give every issue its `scope`:\n" +
   "- `task`: about doing the task as it asks: the plan misses or gets wrong something the task needs, would not work in this codebase, or " +
   "goes beyond the task (unnecessary scope).\n" +
@@ -621,25 +656,40 @@ const ISSUE_SCOPE = "Give every issue its `scope`:\n" +
 /**
  * `approvedScope`: the suggestions outside the task that the user let a plan adopt (the plan may now include them).
  */
+/** The verifier's own plan (deep mode), written without seeing the builder's, which the builder then merges. */
+export function proposer(ctx: PromptContext, round: number): string {
+  return [
+    ...opening("plan_proposer", "Verifier (a plan of your own)", ctx, `- Planning round: ${round}\n`),
+    "## Why a plan of your own\nThe builder has planned this task. You have not seen its plan, on purpose: write your own, independently, " +
+      "so that the builder can compare the two and merge the best of both. Later you check the merged plan and review the code.\n",
+    planJob(ctx, "the builder"),
+    baselineDuty(ctx),
+    "## Questions\nDo not ask the user: where information is missing, decide on an assumption, state it, and list it in `open_questions`.\n",
+    "\nThis is a first version: return `feedback_resolution` as an empty list.\n",
+    REPO_NOTES_ASK, OUTPUT_RULES,
+  ].join("\n");
+}
+
 export function planReviewer(ctx: PromptContext, round: number, version: number, planMd: string, previousCritique: Critique | null,
   approvedScope: ScopeItem[] = []): string {
   const out = [
-    ...opening("plan_reviewer", "Plan Critic", ctx, `- Planning round: ${round} · Plan under review: v${version}\n`),
+    ...opening("plan_reviewer", "Verifier (plan check)", ctx, `- Planning round: ${round} · Plan under review: v${version}\n`),
     "## Plan under review\n" + planMd + "\n",
     ...askingSection(ctx, "plan_reviewer"),
     "## Your job\n" +
-      "Judge whether this plan is feasible in THIS codebase; the implementer must be able to execute it without guessing:\n" +
+      "Judge whether this plan is feasible in THIS codebase; the builder must be able to implement it without guessing:\n" +
       "- Do the files, modules, APIs and commands it relies on actually exist and work as assumed?\n" +
       "- Missing steps, wrong ordering, hidden dependencies, migration or compatibility concerns.\n" +
       "- Are the acceptance criteria objective and testable?\n" +
-      "- Risks the planner missed; unnecessary scope; ambiguity that would force guessing.\n" +
+      "- Risks the builder missed (and the plan's `risk_areas`: one that applies and is not named is a high issue); unnecessary scope; " +
+      "ambiguity that would force guessing.\n" +
       (ctx.gates.length ? "\nCommands agentduo runs after implementation:\n" + gateList(ctx.gates) + "\n" : "") + "\n" +
       SEVERITY_GUIDE + "\n\n" +
       "Decision rules:\n" +
       "- Set `approved: true` and `status: \"approved\"` only if no critical or high issue of the task's scope remains. " +
       "Medium/low issues may accompany an approval as suggestions.\n" +
       "- Give each issue a stable id (`C1`, `C2`, ...). Reuse the same id when you re-raise an issue from a previous round.\n" +
-      "- `accepted`: planner responses (by issue id and short reason) you now agree with. `disputed`: planner responses you " +
+      "- `accepted`: the builder's responses (by issue id and short reason) you now agree with. `disputed`: its responses you " +
       "still disagree with, with your reasoning; re-raise any still-blocking one in `issues`.\n" +
       "- `proposed_changes`: concrete edits to the plan you recommend.\n",
     "## Consistency check\n" +
@@ -668,21 +718,6 @@ export function planReviewer(ctx: PromptContext, round: number, version: number,
   }
   out.push(REPO_NOTES_ASK, OUTPUT_RULES);
   return out.join("\n");
-}
-
-export function planFinalizer(ctx: PromptContext, round: number, version: number, planMd: string, critique: Critique): string {
-  return [
-    ...opening("plan_finalizer", "Planner / Architect (final plan sign-off)", ctx, `- Planning round: ${round} · Plan up for sign-off: v${version}\n`),
-    planSection("Plan", planMd, ctx, `The plan up for sign-off is v${version}, the one you returned in your last turn.`),
-    "## The critic approved this version\n" + critique.summary + "\n\nRemaining suggestions:\n" + issuesMarkdown(critique.issues) + "\n",
-    "## Your job\n" +
-      "Confirm whether this exact plan version is final and ready for implementation. Approve " +
-      "(`approved: true`, `status: \"approved\"`) unless you find a critical or high problem; then return " +
-      "`changes_requested` with issues (ids `A1`, `A2`, ...) and the plan goes through another revision " +
-      "round. Do not request changes for style or wording alone.\n\n" + ISSUE_SCOPE +
-      "\n" + SEVERITY_GUIDE + "\n",
-    OUTPUT_RULES,
-  ].join("\n");
 }
 
 /** An earlier attempt of the round a prompt re-runs: how it ended, and what the round changed so far. */
@@ -767,28 +802,36 @@ function earlierAttemptSection(e: EarlierAttempt, continued: boolean): string {
 }
 
 /**
- * For an implementer that goes on in the plan critic's session: the final plan, whole (it is the implementer's
- * contract, which the critic's turns only reviewed), and what was decided about it after the critic's last turn.
+ * For an implementer that goes on in a session whose last turn was another role's: the builder's own planning, or the
+ * verifier's turns before the run switched them. The final plan (whole, unless the session's last turn had this very
+ * version), and what was decided about it after that turn.
  */
 function planHandoff(planMd: string, ctx: PromptContext, h: PlanHandoff | null): string[] {
+  const from = ctx.continued?.from;
+  const planned = from === "planner";
   const known = !!ctx.continued?.knowsPlan;
-  const plan = `## Final approved plan${h?.version != null ? ` (v${h.version})` : ""}${known ? "" : " (new since your last turn)"}\n` +
-    (known ? "The version you reviewed in your last turn as plan critic, now final. "
-      : "It changed after your last turn as plan critic: work from this version, not the one you reviewed. ") +
-    "Its scope and acceptance criteria are what you implement and what the code reviewer holds the change to." +
-    (ctx.planFile ? ` It is also in \`${ctx.planFile}\`.` : "") + "\n\n" + planMd + "\n";
+  const had = planned ? "wrote" : "had";
+  const plan = `## Final plan${h?.version != null ? ` (v${h.version})` : ""}${known ? "" : " (new since your last turn)"}\n` +
+    (known ? `The version you ${had} in your last turn, now final. `
+      : `It changed after your last turn: work from this version, not the one you ${had}. `) +
+    "Its scope and acceptance criteria are what you implement and what the verifier holds the change to." +
+    (ctx.planFile ? ` It is also in \`${ctx.planFile}\`.` : "") + (known ? "\n" : "\n\n" + planMd + "\n");
   const decided: string[] = [];
+  if (!planned && from) {
+    decided.push("- The run switched its builder and verifier: the fix rounds did not move, so you, who reviewed the code until now, build it from " +
+      "this turn on. Fix what the findings below ask, in the code as it is.");
+  }
   if (h) {
-    decided.push(h.byHuman ? "- The human operator accepted the plan as it was, without a further review."
-      : h.signOff ? `- The planner signed the plan off: ${h.signOff}` : "- Your approval made the plan final: there was no sign-off round.");
+    decided.push(h.byHuman ? "- The user accepted the plan as it was."
+      : h.checked ? "- The verifier checked the plan and approved it." : "- The mode needed no check of the plan: it is final as written.");
   }
   if (h?.accepted?.conflicts.length) {
     decided.push("- The user accepted these contradictions in the requirements, so the plan is implemented as it is:\n" + h.accepted.conflicts.map((c) => `  - ${c}`).join("\n"));
   }
   const widened = (h?.accepted?.scope ?? []).filter((i) => i.kind === "suggestion");
   if (widened.length) decided.push("- The user approved widening the task's scope for:\n" + widened.map((i) => `  - ${inlineCode(i.id)}: ${i.text}`).join("\n"));
-  decided.push("- Your critiques' remaining suggestions and proposed changes are not instructions: implement the final plan as it is written.");
-  return [plan, "## Decisions since your last turn as plan critic\n" + decided.join("\n") + "\n"];
+  decided.push("- Suggestions and proposed changes that are not in the final plan are not instructions: implement the plan as it is written.");
+  return [plan, "## Decided since your last turn\n" + decided.join("\n") + "\n"];
 }
 
 /**
@@ -799,15 +842,16 @@ export function implementer(ctx: PromptContext, round: number, planMd: string, f
   failedGates: GateResult[], previous: { summary: string | null; rerun?: EarlierAttempt | null } | null, handoff: PlanHandoff | null = null): string {
   const rerun = previous?.rerun ?? null;
   const out = [
-    ...opening("implementer", "Implementer", ctx, `- Implementation round: ${round}\n`),
-    ...(ctx.continued?.from === "plan_reviewer"
+    ...opening("implementer", "Builder (implementation)", ctx, `- Implementation round: ${round}\n`),
+    ...(ctx.continued?.from && ctx.continued.from !== "implementer"
       ? planHandoff(planMd, ctx, handoff)
       : [planSection("Final approved plan", planMd, ctx, "Unchanged: the final approved plan you were given earlier in this session.")]),
     ...askingSection(ctx, "implementer"),
     "## How to work\n" +
       "- Implement the plan and stay within its scope.\n" +
       (ctx.gates.length
-        ? "- After your turn agentduo runs these commands and shows the results to the code reviewer; make them pass:\n" + gateList(ctx.gates) + "\n"
+        ? "- After your turn agentduo runs these commands; make them pass. While a required one fails your work comes back to you, and the " +
+          "verifier reviews it once they pass:\n" + gateList(ctx.gates) + "\n"
         : "- Run the project's checks yourself, as your configuration and the repository's instructions describe.\n") +
       "- If you cannot proceed (missing information, contradictory requirements, missing permissions), stop and return " +
       "`status: \"blocked\"` with a precise `blocking_reason`.\n",
@@ -816,8 +860,8 @@ export function implementer(ctx: PromptContext, round: number, planMd: string, f
   if (round === 1 && !findings?.items.length && !failedGates.length) {
     out.push(`\n${rerun ? "Finish implementing the plan" : "Implement the plan now"}. \`addressed_findings\` should be an empty list.\n`);
   } else {
-    out.push("\n## This is a fix round\nYour previous implementation is already in the working tree. " +
-      "Address the problems below without redoing unrelated work.\n");
+    out.push("\n## This is a fix round\nThe implementation so far is already in the working tree. " +
+      "Address every problem below in this turn, without redoing unrelated work.\n");
     if (findings?.items.length) out.push(findingsToFix(findings));
     if (failedGates.length) out.push("### Failing quality gates (run by agentduo)\n" + describeGates(failedGates) + "\n");
     // A session that holds its own previous report has it already; a re-run was given the earlier attempt's above.
@@ -842,13 +886,13 @@ export function codeReviewer(ctx: PromptContext, round: number, planMd: string, 
   const whole = ctx.internalSnapshots && fullDiff ? "read the whole diff in `" + fullDiff + "`" : "run `git diff " + base + " " + snapshot + " -- .` for the full diff";
   const since = ctx.continued?.sinceReviewed;
   const out = [
-    ...opening("code_reviewer", "Code Reviewer", ctx, `- Review round: ${round}\n` +
+    ...opening("code_reviewer", "Verifier (code review)", ctx, `- Review round: ${round}\n` +
       "- Revision under review: `" + snapshot + "` (agentduo snapshot of the workspace" +
       (ctx.internalSnapshots ? ", in agentduo's own repository: review it from the diff below" : "") + ")\n" +
       "- Base revision: `" + base + "`\n"),
     planSection("Final approved plan", planMd, ctx, "Unchanged: the final approved plan you were given earlier in this session."),
     "## Quality gate results (run by agentduo on this revision)\n" + describeGates(gateResults) + "\n",
-    "## Implementer's report\n" + implReport.summary + "\n\nTests the implementer says it ran:\n" + tests + "\n",
+    "## The builder's report\n" + implReport.summary + "\n\nTests the builder says it ran:\n" + tests + "\n",
     "## Diff stat (base → revision)\n" + statFence + "\n" + stat + "\n" + statFence + "\n",
   ];
   if (since) {
@@ -883,8 +927,9 @@ export function codeReviewer(ctx: PromptContext, round: number, planMd: string, 
     "- Approve (`approved: true`, `status: \"approved\"`) only if there is no critical or high finding that the task must fix and the " +
     "acceptance criteria are met" + (ctx.gates.length ? ", and the required quality gates pass (or fail only as they did before the task, " +
     "outside its scope)" : "") + ".\n" +
-    "- Out-of-scope findings never hold back your approval: if they are all you would report, approve. A review that does not approve must " +
-    "say in its findings what blocks it.\n" +
+    "- Only a critical or high finding the task must fix holds back your approval: medium and low ones, and out-of-scope ones, are reported " +
+    "with an approval. If they are all you would report, approve. A review that does not approve must name in its findings the critical or " +
+    "high finding that blocks it. Report every blocking finding in this one review: the builder fixes them all in one turn.\n" +
     "- Keep a finding's id when you raise it again, even in other words: a new id says the issue is new. A critical or high finding you raise " +
     "for the first time after an earlier review of this run, about code that did not change since that review, must say in `late_reason` why it " +
     "was not reported then (agentduo checks this against the files changed since); otherwise `late_reason` is null.\n" +

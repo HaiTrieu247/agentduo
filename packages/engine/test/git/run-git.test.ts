@@ -13,7 +13,7 @@ afterEach(() => {
   while (dirs.length) dirs.pop()!.cleanup();
 });
 
-const LIMITS = { max_planning_rounds: 3, max_review_rounds: 3 };
+const LIMITS = { planVersions: 3, fixRounds: 3 };
 
 function setup() {
   const t = tempDir();

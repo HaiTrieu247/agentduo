@@ -70,7 +70,7 @@ export class Onboarding {
     const steps: Node[] = [
       el("div", { class: "onboard-brand" }, el("span", { class: "brand-mark big", attrs: { "aria-hidden": "true" } }, el("span", { class: "dot dot-codex" }), el("span", { class: "dot dot-claude" })),
         el("h1", { text: "Welcome to AgentDuo" })),
-      el("p", { class: "muted", text: "Codex plans and reviews; Claude Code critiques and implements. Both run on this computer as the CLIs you installed, signed in with your own accounts." }),
+      el("p", { class: "muted", text: "By default Claude Code plans and implements; Codex checks the plan and reviews the code. Both run on this computer as the CLIs you installed, signed in with your own accounts." }),
       el("h2", { text: "1. Claude Code and Codex" }),
       error ? el("p", { class: "error", text: error }) : clis,
       el("div", { class: "row-actions" }, recheck,

@@ -2,7 +2,7 @@
 
 # agentduo (tiếng Việt)
 
-agentduo là kênh giao tiếp giữa hai agent lập trình. **Codex** lập kế hoạch và review. **Claude Code** phản biện kế hoạch rồi implement. agentduo chuyển các thông điệp có cấu trúc giữa hai bên, điều phối vòng lặp, và hiển thị live trên terminal từng hành động của mỗi agent cùng những gì hai agent chuyển cho nhau.
+agentduo là kênh giao tiếp giữa hai agent lập trình. **Claude Code** (builder) lập kế hoạch rồi implement. **Codex** (verifier) kiểm tra kế hoạch khi cần và review code. agentduo chuyển các thông điệp có cấu trúc giữa hai bên, điều phối vòng lặp, và hiển thị live trên terminal từng hành động của mỗi agent cùng những gì hai agent chuyển cho nhau.
 
 agentduo **không có luật riêng**. Quyền, sandbox và quy ước đều lấy từ config của từng CLI và từ `AGENTS.md`/`CLAUDE.md` của repo.
 
@@ -28,8 +28,9 @@ Code và Codex; pipeline đầy đủ chỉ chạy khi bạn yêu cầu:
   nhận cho các tin tiếp theo. Mỗi câu trả lời hiện đầy đủ, đúng một lần, kèm dấu nhà cung cấp (Anthropic / OpenAI) và
   model đã dùng. Cả hai agent đều thấy toàn bộ cuộc trò chuyện (tối đa 120.000 ký tự; các lượt cũ bị bỏ nguyên lượt và
   chat sẽ báo).
-- **`/pipeline <yêu cầu>`** chạy cả workflow (plan → critique → finalize → implement → verify → review). Mọi vai trò
-  đều được biết cuộc trò chuyện trước khi giao việc và các việc pipeline trước trong phiên chat đã làm gì.
+- **`/pipeline [--mode auto|fast|balanced|deep] <yêu cầu>`** chạy cả workflow: builder lập plan, verifier kiểm tra plan
+  khi chế độ yêu cầu, builder implement, các gate chạy, verifier review (xem [Chế độ pipeline](#chế-độ-pipeline)). Mọi
+  bước đều được biết cuộc trò chuyện trước khi giao việc và các việc pipeline trước trong phiên chat đã làm gì.
 - **`/discuss <câu hỏi>`** cho hai agent cùng đi tới một câu trả lời. Agent ghi dưới ô nhập trả lời, agent kia phản
   biện và kết thúc bằng `VERDICT: AGREE` hoặc `VERDICT: REVISE`, rồi agent thứ nhất sửa cho tới khi bên phản biện đồng
   ý, tối đa `limits.max_discussion_rounds` lần phản biện (mặc định 3; phản biện thiếu verdict tính là REVISE). Sau đó
@@ -117,14 +118,14 @@ Khi resume, agent chỉ nhận phần hội thoại mới (nếu phần đó vư
 bỏ). Lượt resume bị lỗi được hỏi lại một lần trong session mới với prompt đầy đủ, kèm một warning; lượt bị timeout hoặc
 im lặng quá lâu thì chỉ báo lỗi. Câu trả lời lỗi hoặc bị dừng không để lại session nào để tiếp tục, và một cuộc thảo
 luận kết thúc mà không có câu trả lời cũng vậy, với cả hai agent: không phần nào của nó được tiếp tục.
-Pipeline vẫn giữ session riêng theo role. Cờ `--ephemeral` hoặc `--no-session-persistence` trong `args` của backend
+Pipeline vẫn giữ session riêng của nó, một session cho builder và một cho verifier. Cờ `--ephemeral` hoặc `--no-session-persistence` trong `args` của backend
 sẽ tắt việc dùng lại session hội thoại cho backend đó.
 
 **Đổi cấu hình ngay trong chat.** Cú pháp chuẩn là `/settings claude …` và `/settings codex …`; sai cú pháp thì
 agentduo trả về usage. `/claude model …` và các lệnh tương tự là lối tắt, chỉ được hiểu là cấu hình khi đúng hình dạng
 (`/claude model opus`); còn lại, ví dụ `/claude model nào phù hợp nhất cho repo này?`, được gửi nguyên văn cho Claude
 như một câu hỏi, kể cả `--save`. `/claude -- <câu hỏi>` luôn là câu hỏi.
-- Shift+Tab hoặc `/mode manual|acceptEdits|auto`: chế độ quyền của Claude, cả trong chat lẫn khi làm implementer của pipeline, giống Shift+Tab trong Claude Code. Manual hỏi trước mỗi lần sửa; Edit automatically (`acceptEdits`) tự sửa file mà không hỏi; Auto tự duyệt những việc qua được bước kiểm tra an toàn của Claude Code và dừng lại hỏi khi có việc rủi ro.
+- Shift+Tab hoặc `/mode manual|acceptEdits|auto`: chế độ quyền của Claude, cả trong chat lẫn ở bước implement của pipeline, giống Shift+Tab trong Claude Code. Manual hỏi trước mỗi lần sửa; Edit automatically (`acceptEdits`) tự sửa file mà không hỏi; Auto tự duyệt những việc qua được bước kiểm tra an toàn của Claude Code và dừng lại hỏi khi có việc rủi ro.
 - `/claude model …`, `/claude effort …`, `/claude permissions allow|deny|remove <rule>`, `/claude add-dir <path>`.
 - `/codex model <tên> [effort]`, `/codex permissions read-only|auto|full-access|default`. Riêng `full-access` phải xác nhận thêm bằng `--yes`.
 - `/config` để xem cấu hình mà hai agent đang chạy.
@@ -132,6 +133,141 @@ như một câu hỏi, kể cả `--save`. `/claude -- <câu hỏi>` luôn là c
 Thay đổi áp dụng từ câu hỏi hoặc lần gọi agent kế tiếp; câu trả lời đang chạy giữ model lúc nó bắt đầu. Thay đổi chỉ giữ trong phiên chat, trừ khi lệnh kết thúc bằng `--save`: khi đó agentduo ghi vào `.agentduo/config.yaml` và giữ nguyên các comment trong file. Với `--global`, agentduo ghi vào `~/.config/agentduo/config.yaml` để áp dụng cho mọi workspace. Thay đổi được tính trên riêng file đó, nên config của workspace hiện tại không bị chép theo. Nếu config của workspace cũng đặt đúng key đó thì nó vẫn thắng ở workspace này: chat sẽ báo, và `--save --global` ghi cả hai file. `/help` liệt kê mọi lệnh kèm giải thích. Ngoài chat, `duo --accept-edits "<task>"` có tác dụng giống `/mode acceptEdits`.
 
 `duo "<task>"` và `duo run "<task>"` vẫn chạy pipeline cho một việc rồi thoát; đây là cách dùng cho script và CI.
+
+## Chế độ pipeline
+
+`/pipeline` (và `duo "<task>"`) chạy với hai agent, chia theo chức năng:
+
+- **Builder** (mặc định Claude Code) lập plan rồi implement, trong cùng một session.
+- **Verifier** (mặc định Codex) kiểm tra plan khi chế độ yêu cầu và review code, trong session riêng của nó. Verifier
+  không bao giờ review việc của chính mình: nó không lập plan cũng không implement.
+
+Đổi CLI của mỗi bên bằng `agents: { builder, verifier }` trong config, hoặc Settings → Configuration → Workflow roles
+trong app desktop. Mỗi bước vẫn có model và effort riêng, `<cli>.role_models.<bước>` và `<cli>.role_efforts.<bước>`,
+dùng khi CLI đó đảm nhận bước đó. Các bước là `planner` (builder lập plan), `plan_reviewer` (verifier kiểm tra plan, và
+viết plan riêng ở deep), `implementer` và `code_reviewer`; `role_args` cũng dùng đúng các khoá đó.
+
+```
+PLAN (builder) → [PROPOSAL (verifier, deep) → PLAN (builder gộp)] → [PLAN CHECK (verifier) ⇄ PLAN]
+  → [duyệt plan] → IMPLEMENT (builder) → VERIFY (gate) → [REVIEW (verifier)] → DONE
+                   ↑________ vòng sửa (mọi finding chặn) ________|
+```
+
+**Ba chế độ**, `pipeline.mode`: `auto` (mặc định), `fast`, `balanced` hoặc `deep`. Chọn cho các run mới bằng `--mode`
+của `duo`, `duo run` và `duo chat`, hoặc `/pipeline --mode <chế độ> <yêu cầu>` trong chat.
+
+| | fast | balanced | deep |
+|---|---|---|---|
+| Verifier viết plan riêng (không xem plan của builder), builder gộp vào plan của mình | không | không | có, trước mọi lượt kiểm tra |
+| Kiểm tra plan | không | khi plan nêu một vùng rủi ro | luôn luôn |
+| Review code | chỉ khi cần | khi các gate đã qua | luôn luôn, cả khi gate lỗi |
+| Duyệt plan (`plan_approval: deep`) | không | không | có, trước khi viết code |
+| Effort (ở bước bạn không đặt) | lập plan low, còn lại medium | kiểm tra plan high, còn lại medium | high |
+| Phiên bản plan / vòng sửa (mặc định) | 1 / 1 | 2 / 2 | 3 / 3 |
+
+Với `auto`, agentduo đọc plan đầu tiên của builder:
+
+- **deep:** plan nêu vùng rủi ro `security`, `data`, `migration`, `irreversible`, `public_api` hoặc `architecture`, hoặc
+  có hơn 15 bước hay đụng hơn 30 file;
+- **fast:** tối đa 6 bước và 8 file, không nêu vùng rủi ro nào, và có gate bắt buộc kiểm chứng được code
+  (`require_tests_pass` bật);
+- **balanced:** mọi trường hợp còn lại.
+
+Plan tự nêu vùng rủi ro của nó (`risk_areas`). Trước plan đầu tiên, run `auto` lập plan với effort của balanced. "Chỉ
+khi cần" (fast) nghĩa là: plan nêu một vùng rủi ro, không gate bắt buộc nào kiểm chứng code, hoặc đã có một vòng sửa.
+Plan nêu `security` hoặc `data` thì code luôn được review, ở mọi chế độ. `quality_gates.review_on_gate_failure` vẫn bắt
+mọi chế độ review cả khi gate lỗi.
+
+**Chế độ chỉ đi lên**, tự động, theo một tín hiệu xác định, được ghi trong timeline, report và `duo status`:
+
+- **`plan`:** ở run `auto`, một phiên bản plan sau đòi chế độ cao hơn;
+- **`unplanned_files`:** ở fast, lần implement sửa từ 3 file trở lên mà không bước nào của plan nêu;
+- **`critical_finding`:** review báo một finding critical.
+
+Lên chế độ giữ nguyên mọi việc run đã làm và nâng giới hạn lên mức của chế độ mới (lấy mức lớn hơn). Không gì hạ chế độ
+xuống. Chế độ bạn chọn (không phải `auto`) vẫn đi lên khi có `unplanned_files` hoặc `critical_finding`.
+
+**Chế độ nào cũng giữ mọi bước kiểm tra:** hợp đồng phạm vi với id của từng tiêu chí, baseline và kiểm tra mâu thuẫn yêu
+cầu (`requirements_conflict`, cả ở fast, nơi không có lượt kiểm tra plan), lỗi có sẵn từ trước, các gate bắt buộc và
+bước kiểm tra cuối, các cơ chế dừng khi plan, vòng sửa hay việc của builder không tiến triển, ngân sách của run, và các
+quyết định của bạn về mâu thuẫn, phạm vi và lỗi được chấp nhận. Chế độ chỉ đổi lượng công sức dành cho plan và review,
+không bao giờ đổi điều quyết định DONE.
+
+**Duyệt plan.** `pipeline.plan_approval: deep | always | never` (mặc định `deep`): run dừng ở `HUMAN_REVIEW`
+(`plan_ready`) với bản plan cuối, trước khi viết dòng code nào. `resume` bắt đầu implement, `revise` lập lại plan theo
+ghi chú của bạn, `abort` kết thúc run.
+
+**Không còn bước chốt plan (sign-off).** Verifier duyệt thì plan là bản cuối. Ở fast, hoặc ở balanced khi plan không nêu
+vùng rủi ro, plan của builder là bản cuối ngay khi viết xong.
+
+**Giới hạn vòng theo chế độ.** `pipeline.modes.<chế độ>.plan_versions` giới hạn số phiên bản plan: chạm giới hạn mà
+chưa có plan được duyệt thì run dừng với `max_planning_rounds` (`resume` implement plan mới nhất như nó đang có,
+`revise` kèm ghi chú để giải quyết bất đồng). `pipeline.modes.<chế độ>.fix_rounds` giới hạn số vòng sửa: mỗi review chặn
+mở một vòng sửa, trong đó builder trả lời mọi finding chặn trong một lượt. Hết vòng sửa mà review vẫn chặn thì run dừng
+với `fix_rounds`: chưa xong, không gì được bỏ qua; `resume` cấp thêm chừng ấy vòng sửa, `revise` lập lại plan.
+
+**Khi vòng sửa giậm chân, hai agent đổi vai.** Lần đầu review chặn đúng những finding như review trước đó, trong khi vẫn
+còn vòng sửa, builder và verifier đổi vai cho tới hết run. Builder mới tiếp tục session mà nó đã review trong đó (nó biết
+các finding và code); verifier mới bắt đầu session mới, nên không review việc của chính mình. Effort của mỗi bước bạn
+không đặt tăng một mức (tối đa high). Việc đổi vai được ghi lại và chỉ xảy ra một lần mỗi run; giậm chân lần nữa thì run
+dừng với `review_stalled` như trước.
+
+**Hết hạn mức sử dụng.** Khi tài khoản của một trong hai CLI chạm hạn mức, run dừng ngay với `usage_limit`, không retry.
+`resume` chạy lại bước đó khi hạn mức đã reset.
+
+**Sửa lỗi trong cùng session.** Câu trả lời bị từ chối (không phải JSON, sai schema, hoặc không qua bước kiểm tra của
+bước đó) được sửa ngay trong cùng session: agent chỉ được báo điều cần sửa, với effort low nếu chỉ sai hình thức. Lần
+gọi bị timeout hoặc im lặng quá lâu cũng tiếp tục trong cùng session thay vì bắt đầu lại (tối đa 3 lần, không tính là
+một lần retry).
+
+**Trên màn hình** (bằng tiếng Anh trong app):
+
+- nhãn vai trò: "builder · plan", "verifier · plan check", "verifier · own plan", "builder · implement",
+  "verifier · review";
+- dải bước: PLAN, PROPOSAL (deep), PLAN CHECK (trừ fast), IMPLEMENT, VERIFY, REVIEW;
+- dòng tiến độ: "<mode> · plan x/y · fix x/y";
+- report và `duo status` có mục "Mode and metrics": chế độ và lý do, mỗi lần lên chế độ, lần đổi vai, số lần tiếp tục
+  session, kết quả của review đầu tiên, và các vòng sửa.
+
+Trong app desktop, Settings → Configuration → Workflow roles có "Pipeline mode", "Plan approval", thẻ "Rounds per mode",
+và các thẻ "Builder and verifier" với model và effort của từng bước.
+
+**`duo stats`** tổng hợp các run pipeline của workspace theo chế độ mà run kết thúc: số lần gọi agent và token mỗi run,
+P50/P95 số phút làm việc của các run DONE, tỷ lệ qua ngay ở review đầu tiên, số run cần vòng sửa, số quyết định mỗi run,
+tỷ lệ được kiểm chứng, và chi phí mỗi run DONE. `--json` in ra các con số.
+
+```yaml
+agents: { builder: claude, verifier: codex }
+pipeline:
+  mode: auto            # auto | fast | balanced | deep
+  plan_approval: deep   # deep | always | never
+  modes:
+    fast: { plan_versions: 1, fix_rounds: 1 }
+    balanced: { plan_versions: 2, fix_rounds: 2 }
+    deep: { plan_versions: 3, fix_rounds: 3 }
+claude:
+  role_models: { planner: opus, implementer: sonnet }   # model riêng của một bước khi Claude đảm nhận nó
+  role_efforts: { planner: high }                       # và effort riêng; bước không đặt dùng effort của chế độ
+```
+
+Các khoá `agents` và `pipeline` áp dụng cho run mới: run đang có giữ chế độ của nó, và giới hạn vòng của nó chỉ đổi theo
+chế độ hoặc quyết định của bạn. `limits.max_planning_rounds` giờ chỉ dùng cho chế độ team.
+
+**Config cũ** vẫn đọc được, kèm warning:
+
+| Khoá cũ | Được đọc thành |
+|---|---|
+| `agents.implementer` | `agents.builder` |
+| `agents.code_reviewer` | `agents.verifier` |
+| `agents.planner`, `agents.plan_reviewer` | bỏ qua |
+| `pipeline.profile` | `pipeline.mode` (lightweight → fast, standard → balanced, thorough → deep) |
+| `safety.pause_before_implement: true` | `pipeline.plan_approval: always` |
+| `quality_gates.require_plan_approval`, `limits.max_review_rounds` | bỏ qua |
+
+Khi Settings lưu hoặc đặt lại một khoá mới, agentduo xoá luôn cách viết cũ mà khoá đó thay thế, nên không file nào giữ
+cả hai. Run của bản agentduo cũ vẫn resume được: profile của nó được đọc thành chế độ, và run đang dừng ở bước chốt plan
+đi tiếp tới implement. Thiết kế chi tiết ở
+[2026-12-08-agentduo-adaptive-pipeline-design.md](superpowers/specs/2026-12-08-agentduo-adaptive-pipeline-design.md).
 
 ## Chế độ Team
 
@@ -227,7 +363,7 @@ Yêu cầu: Node.js ≥ 22.12, git, Codex CLI và Claude Code. Pipeline (`duo "<
 `duo` làm việc ở thư mục bạn gọi nó, hoặc ở `--dir PATH`:
 - hai agent chạy ở đó;
 - `.agentduo/` nằm ở đó;
-- diff gửi cho reviewer chỉ gồm thay đổi trong thư mục đó.
+- diff gửi cho verifier chỉ gồm thay đổi trong thư mục đó.
 
 Nếu agent sửa file ngoài workspace (trong cùng repo), agentduo cảnh báo trên màn hình và trong report, với đường dẫn tính từ workspace (`../shared/x.ts`), nhưng không dừng run.
 
@@ -239,7 +375,7 @@ Workspace nằm trong git repo thì run lưu snapshot ngay trong repo đó (comm
 - Nội dung: mọi file trong workspace như `git add` sẽ lấy: tôn trọng các file `.gitignore` (kể cả trong thư mục con), bỏ dữ liệu run, `.claude/settings.local.json` và mọi `.git`. File trong repo lồng nhau được chụp như file thường (đã commit hay chưa), nên thay đổi bên trong vẫn có trong diff; index, HEAD và `info/exclude` của repo đó không được dùng và giữ nguyên.
 - Resume, diff stat trong report, `/diff`, và Changes trong extension và app đều đọc kho riêng của run, kể cả khi folder được `git init` sau đó; run không bao giờ đổi sang kho khác. Nếu kho đó mất, run báo lỗi và chờ: `--decision abort` vẫn kết thúc được run.
 - Codex khởi động ngoài git repo nên các lần gọi Codex nhận cờ giao thức `--skip-git-repo-check`.
-- Reviewer nhận diff trong prompt; toàn bộ diff được lưu thành `diff.r<round>.patch` trong thư mục run, và report ghi lệnh `git --git-dir … diff` để xem snapshot từ bất kỳ đâu.
+- Verifier nhận diff trong prompt; toàn bộ diff được lưu thành `diff.r<round>.patch` trong thư mục run, và report ghi lệnh `git --git-dir … diff` để xem snapshot từ bất kỳ đâu.
 
 Giới hạn: không chạy pipeline ngay tại thư mục home (hãy mở folder dự án), hay trong folder chứa thư mục dữ liệu của agentduo. Folder lớn mà thiếu `.gitignore` (`node_modules`, file build) sẽ bị chụp toàn bộ, tốn thời gian và dung lượng; run dùng lại stat cache giữa các lần chụp. Kho được giữ lại sau run để còn đọc lịch sử; khi không cần run đó nữa thì tự xóa `<data>/agentduo/repositories/<id>.git`. Mỗi workspace chỉ chạy một pipeline một lúc.
 
@@ -251,7 +387,7 @@ agentduo chỉ truyền các flag giao thức, và không flag nào cấp quyề
 
 **Khi Claude xin quyền, agentduo hỏi bạn.** Nếu Claude cần một tool mà settings chưa cho phép, run tạm dừng và hiện đúng câu hỏi của Claude:
 - **Cho lần này**.
-- **Luôn cho**: Claude tự lưu rule nó đề xuất vào `.claude/settings.local.json`, giống như khi bạn trả lời Claude trực tiếp. File này không bao giờ nằm trong snapshot hay trong diff gửi reviewer.
+- **Luôn cho**: Claude tự lưu rule nó đề xuất vào `.claude/settings.local.json`, giống như khi bạn trả lời Claude trực tiếp. File này không bao giờ nằm trong snapshot hay trong diff gửi verifier.
 - **Từ chối**, hoặc **từ chối kèm lời nhắn** cho Claude.
 
 Trong lúc chờ bạn trả lời, timeout của agent tạm dừng. Ở chế độ `--plain` trong terminal, các lựa chọn hiện dưới dạng một câu hỏi một dòng.
@@ -260,11 +396,11 @@ Khi không ai trả lời được (CI, chạy nền, output bị chuyển hư�
 
 - **Claude Code** lấy quyền từ settings của bạn. Khi chạy không tương tác, Claude chỉ dùng được tool mà settings cho phép:
   - `"permissions": { "defaultMode": "acceptEdits" }` cho phép sửa file, nhưng không cho chạy lệnh;
-  - muốn chạy lệnh thì thêm allow rule, ví dụ `"permissions": { "allow": ["Bash(npm test:*)"] }`. Khi không có gate, implementer tự chạy test của dự án, nên hãy cho phép các lệnh đó.
+  - muốn chạy lệnh thì thêm allow rule, ví dụ `"permissions": { "allow": ["Bash(npm test:*)"] }`. Khi không có gate, builder tự chạy test của dự án lúc implement, nên hãy cho phép các lệnh đó.
 
   Lần gọi tool nào bị từ chối sẽ hiện `⊘ denied`, kèm một cảnh báo ghi rõ tên tool.
-- **Codex** lấy quyền từ `~/.codex/config.toml`. Theo mặc định `codex exec` chỉ được đọc. Nếu Codex làm implementer, nó cần `sandbox_mode = "workspace-write"` hoặc `codex.role_args.implementer: [--sandbox, workspace-write]`.
-- **Muốn đặt riêng cho từng vai trò** khi chạy qua agentduo, dùng `role_args`:
+- **Codex** lấy quyền từ `~/.codex/config.toml`. Theo mặc định `codex exec` chỉ được đọc. Nếu Codex làm builder (`agents.builder: codex`, hoặc sau khi hai agent đổi vai), nó cần `sandbox_mode = "workspace-write"` hoặc `codex.role_args.implementer: [--sandbox, workspace-write]`.
+- **Muốn đặt riêng cho từng bước** khi chạy qua agentduo, dùng `role_args` (khoá là bước: `planner`, `plan_reviewer`, `implementer`, `code_reviewer`):
 
 ```yaml
 claude:
@@ -275,7 +411,7 @@ codex:
     code_reviewer: [--sandbox, read-only]
 ```
 
-agentduo không chặn gì. Nó chỉ cảnh báo khi agent lập kế hoạch hoặc review sửa file, và khi có file ngoài workspace bị sửa. agentduo không bao giờ commit hay push.
+agentduo không chặn gì. Nó chỉ cảnh báo khi agent sửa file ở một bước không phải implement (lập plan, kiểm tra plan, review), và khi có file ngoài workspace bị sửa. agentduo không bao giờ commit hay push.
 
 ## Câu hỏi từ các agent
 
@@ -283,15 +419,15 @@ Khi thiếu một thông tin chỉ bạn biết và nó làm đổi phạm vi ho
 
 | Ở đâu | Điều xảy ra |
 |---|---|
-| **Claude, ngay trong lượt** (chat, `/discuss`, lượt phản biện hoặc implement) | Công cụ `AskUserQuestion` của Claude mở một form: header và nội dung từng câu hỏi, mọi lựa chọn kèm mô tả, chọn một hoặc nhiều, và ô nhập ý khác. Không có gì được chọn sẵn; chỉ gửi được khi mọi câu đã có đáp án. Claude tiếp tục đúng lượt đó với đáp án của bạn. Timeout của agent tạm dừng lúc chờ, và thời gian chờ không tính vào số phút của run. Không có "always allow": đáp án là thông tin, không phải quyền. |
-| **Planner** (pipeline) | Planner có thể kết thúc lượt bằng danh sách câu hỏi thay vì plan. agentduo hiện ngay, trước critic, sign-off hay implementer, rồi gọi lại planner kèm đáp án. Một câu hỏi không phải vòng sửa plan thất bại: không tăng phiên bản plan và không tạo tín hiệu planning stalled, nhưng mọi lần gọi vẫn được tính ngân sách. Mỗi run planner hỏi tối đa ba lần. |
+| **Claude, ngay trong lượt** (chat, `/discuss`, lượt implement, hoặc lượt kiểm tra plan khi Claude là verifier) | Công cụ `AskUserQuestion` của Claude mở một form: header và nội dung từng câu hỏi, mọi lựa chọn kèm mô tả, chọn một hoặc nhiều, và ô nhập ý khác. Không có gì được chọn sẵn; chỉ gửi được khi mọi câu đã có đáp án. Claude tiếp tục đúng lượt đó với đáp án của bạn. Timeout của agent tạm dừng lúc chờ, và thời gian chờ không tính vào số phút của run. Không có "always allow": đáp án là thông tin, không phải quyền. |
+| **Builder lúc lập plan** (pipeline) | Builder có thể kết thúc lượt lập plan bằng danh sách câu hỏi thay vì plan (builder là Claude cũng hỏi theo cách này ở bước lập plan, không dùng `AskUserQuestion`). agentduo hiện ngay, trước mọi lượt kiểm tra plan hay implement, rồi gọi lại builder kèm đáp án. Một câu hỏi không phải vòng sửa plan thất bại: không tăng phiên bản plan và không tạo tín hiệu planning stalled, nhưng mọi lần gọi vẫn được tính ngân sách. Mỗi run, bước lập plan hỏi tối đa ba lần. |
 | **Codex trong chat hoặc `/discuss`** | Không có form. `codex exec` không hỏi được giữa lượt, nên Codex hỏi bằng văn bản và bạn trả lời ở tin nhắn sau. |
 
 Trong `/discuss` chỉ các lượt của Claude có form; lựa chọn của bạn vẫn đến Codex ở bước sửa và tổng hợp.
 
 **Đáp án** được lưu cùng run hoặc cuộc trò chuyện ngay khi bạn trả lời, hiện lại khi mở lại, và được đưa vào prompt của các agent liên quan (cả khi session được tiếp tục). Đáp án không mở rộng phạm vi, không bỏ qua gate hay review, không nâng giới hạn và không chấp nhận finding nào. Nếu đáp án đòi đổi phạm vi đã chốt, agent báo lại và run đi qua `revise` cùng cơ chế chấp nhận phạm vi như trước.
 
-**Khi không ai trả lời được** (CI, chạy nền, output bị pipe), Claude không được cấp công cụ hỏi và các câu hỏi của planner được lưu lại: run dừng với lý do `clarification_required` và exit code 2. Không có gì được chọn thay bạn.
+**Khi không ai trả lời được** (CI, chạy nền, output bị pipe), Claude không được cấp công cụ hỏi và các câu hỏi của bước lập plan được lưu lại: run dừng với lý do `clarification_required` và exit code 2. Không có gì được chọn thay bạn.
 
 ```bash
 duo status                          # in câu hỏi, id các lựa chọn và mẫu file đáp án
@@ -300,10 +436,10 @@ duo resume --answers answers.json   # có cấu trúc: file ghi requestId và id
 ```
 
 ```json
-{ "requestId": "clar-…", "answers": { "q1": { "options": ["q1o2"], "other": null }, "q2": { "options": [], "other": "chỉ API" } } }
+{ "requestId": "clq-…", "answers": { "q1": { "options": ["q1o2"], "other": null }, "q2": { "options": [], "other": "chỉ API" } } }
 ```
 
-`--answers` bị từ chối nếu file trả lời request khác, ghi lựa chọn không có trong câu hỏi, hoặc bỏ sót câu nào; khi đó run vẫn chờ. `--note` không bao giờ được hiểu là đáp án. Đóng ứng dụng hoặc terminal sẽ kết thúc lời gọi Claude đang chờ câu hỏi; agentduo không giữ sống lời gọi tool. Trong chat, câu hỏi được lưu là bị gián đoạn và lượt đó không tự chạy lại, nhưng các đáp án bạn đã đưa ra trong lượt rồi bị lỗi, bị dừng hoặc mất tiến trình vẫn được giữ trong cuộc trò chuyện và vẫn đến cả hai agent. Trong một run pipeline, câu hỏi của Claude đã bị hoãn (*Answer later*, đóng ứng dụng, Esc, tiến trình bị kill) vẫn là việc bạn phải trả lời: run dừng với `clarification_required` (giống câu hỏi của planner), không gọi agent nào và `resume` thường không đi qua được; bạn trả lời trong terminal hoặc bằng `--answers`, rồi bước đó chạy lại với câu hỏi và đáp án trong prompt (tool call cũ không được trả lời). Câu hỏi đang chờ của planner được giữ và hỏi lại ở `resume`.
+`--answers` bị từ chối nếu file trả lời request khác, ghi lựa chọn không có trong câu hỏi, hoặc bỏ sót câu nào; khi đó run vẫn chờ. `--note` không bao giờ được hiểu là đáp án. Đóng ứng dụng hoặc terminal sẽ kết thúc lời gọi Claude đang chờ câu hỏi; agentduo không giữ sống lời gọi tool. Trong chat, câu hỏi được lưu là bị gián đoạn và lượt đó không tự chạy lại, nhưng các đáp án bạn đã đưa ra trong lượt rồi bị lỗi, bị dừng hoặc mất tiến trình vẫn được giữ trong cuộc trò chuyện và vẫn đến cả hai agent. Trong một run pipeline, câu hỏi của Claude đã bị hoãn (*Answer later*, đóng ứng dụng, Esc, tiến trình bị kill) vẫn là việc bạn phải trả lời: run dừng với `clarification_required` (giống câu hỏi của bước lập plan), không gọi agent nào và `resume` thường không đi qua được; bạn trả lời trong terminal hoặc bằng `--answers`, rồi bước đó chạy lại với câu hỏi và đáp án trong prompt (tool call cũ không được trả lời). Câu hỏi đang chờ của bước lập plan được giữ và hỏi lại ở `resume`.
 
 **Cài đặt.** `clarification.enabled` (mặc định `true`, đặt trong file config hoặc Settings của app desktop, áp dụng từ lần gọi agent kế tiếp) bật hoặc tắt các câu hỏi. Nó độc lập với `claude.permission_prompts`: khi câu hỏi bật và quyền là `deny`, Claude vẫn được hiện form, còn các yêu cầu công cụ khác vẫn bị từ chối như cũ. agentduo không thêm permission mode, rule hay flag nào cho việc này.
 
@@ -312,10 +448,12 @@ duo resume --answers answers.json   # có cấu trúc: file ghi requestId và id
 | Lệnh | Tác dụng |
 |---|---|
 | `duo` | Mở [chat](#chat) (trong terminal) |
-| `duo "<task>"` | Tạo run mới (`--task-file`; task bắt đầu bằng `-` thì gõ `duo -- "-x …"`) |
+| `duo "<task>"`, `duo run "<task>"` | Tạo run mới (`--task-file`; `--mode auto\|fast\|balanced\|deep` chọn [chế độ pipeline](#chế-độ-pipeline) thay cho `pipeline.mode`; task bắt đầu bằng `-` thì gõ `duo -- "-x …"`) |
+| `duo chat [id\|latest]` | Mở chat trong cuộc trò chuyện mới, hoặc một cuộc đã lưu (`--list` để liệt kê); `--mode` (cũng trên `duo` không kèm task) chọn chế độ cho các run `/pipeline` trong chat |
 | `duo team "<yêu cầu>"` | Mở chat và giao yêu cầu cho [team](#chế-độ-team): bạn nói chuyện với PM |
 | `duo resume [id]` | Chạy tiếp với config lúc run bắt đầu (thêm `--reload-config` để dùng config hiện tại); `--decision resume\|revise\|abort [--note "..."]` để trả lời quyết định đang chờ; `--answers F` để trả lời [câu hỏi của agent](#câu-hỏi-từ-các-agent) |
 | `duo status`, `duo list` | Xem tiến độ |
+| `duo stats [--json]` | Các run pipeline của workspace theo chế độ: số lần gọi agent, token, thời gian, tỷ lệ qua ngay ở review đầu, số quyết định, chi phí (`--json`: chỉ các con số) |
 | `duo doctor`, `duo init` | Kiểm tra môi trường, tạo config (và hỏi có `git init` không; pipeline không cần) |
 
 Giao diện:
@@ -332,37 +470,42 @@ Thứ tự gộp là: mặc định, rồi `~/.config/agentduo/config.yaml`, r�
 
 ## Quality gates
 
-Gate là tuỳ chọn. Mặc định không có gate: Claude tự chạy test theo config của nó, và run DONE khi Codex approve. Nếu bạn khai báo `gates`, agentduo chạy chúng sau mỗi vòng implement và chuyển kết quả cho Codex. `duo init` gợi ý sẵn các gate tìm được, dưới dạng comment.
+Gate là tuỳ chọn. Mặc định không có gate: builder (Claude) tự chạy test theo config của nó, và run DONE khi verifier (Codex) approve. Khi không có gate bắt buộc nào kiểm chứng code, chế độ `auto` không chọn fast và code luôn được review. Nếu bạn khai báo `gates`, agentduo chạy chúng sau mỗi vòng implement và chuyển kết quả cho verifier; ở fast, khi các gate bắt buộc đã qua và không cần review (xem [Chế độ pipeline](#chế-độ-pipeline)), chính các gate duyệt code. `duo init` gợi ý sẵn các gate tìm được, dưới dạng comment.
 
 ## Ngữ cảnh giữa các agent
 
-Mỗi vai trò (planner, plan critic, implementer, code reviewer) giữ một session CLI riêng suốt cả run. Khi cùng một CLI
-đảm nhận cả plan critic lẫn implementer (mặc định là Claude), hai vai trò này dùng chung một session.
+Session được giữ theo chức năng, không theo bước: builder có một session CLI suốt cả run cho cả lập plan lẫn implement,
+verifier có một session riêng cho cả kiểm tra plan lẫn review code.
 
-- **Lần gọi đầu:** nhận đủ bối cảnh, gồm task, đoạn chat trước task, các note của bạn và những gì agent trước đã ghi lại.
+- **Lần gọi đầu:** nhận đủ bối cảnh, gồm task, đoạn chat trước task, các note của bạn và những gì agent kia đã ghi lại.
 - **Các lần gọi sau:** tiếp tục đúng session đó (`claude --resume`, `codex exec resume`) và chỉ nhận phần mới: các file
-  đã đổi từ lượt trước của vai trò đó, note mới của bạn, và việc cần làm. Ví dụ, reviewer chỉ nhận diff kể từ revision nó
+  đã đổi từ lượt trước của agent đó, note mới của bạn, và việc cần làm. Ví dụ, verifier chỉ nhận diff kể từ revision nó
   đã review. Nhờ vậy vòng sửa không phải đọc lại repo từ đầu.
-- **Bước chốt plan** tiếp tục session của planner.
-- **Implementer tiếp tục session của plan critic**, nên bắt đầu từ những gì critic đã đọc và đánh giá. Lượt đầu của nó
-  được báo rằng giờ nó là implementer, và nhận bản plan cuối đã duyệt đầy đủ, cách plan được chốt, cùng những gì đã đổi
-  sau lượt cuối của critic. Nếu hai vai trò chạy trên hai CLI khác nhau, hoặc một trong hai tắt session trong
-  `role_args`, mỗi bên giữ session riêng (hoặc không giữ).
-- **Ngoài trường hợp đó, session không chuyển giữa các vai trò**, nên reviewer không thấy lập luận của implementer.
+- **Builder implement trong chính session nó đã lập plan**, nên chỉ được báo phần mới: chỗ của bản plan nó đã viết, các
+  quyết định từ đó tới giờ, và các file đã đổi. Lượt nào đổi bước thì nói rõ ngay từ đầu, kèm toàn bộ hướng dẫn của bước
+  mới.
+- **Session không chuyển giữa builder và verifier**, nên verifier không thấy lập luận của builder. Ngoại lệ duy nhất là
+  khi vòng sửa giậm chân và hai agent đổi vai (xem [Chế độ pipeline](#chế-độ-pipeline)): builder mới tiếp tục session
+  nó đã dùng để review, còn verifier mới bắt đầu session mới.
+- **Bước nào tắt session** trong `role_args` thì chạy riêng mỗi lần, không tiếp tục và không để lại session nào.
 
-Planner, critic, implementer và reviewer còn để lại các ghi chú ngắn về repo: file nào chứa gì, quy ước, lệnh chạy test.
-Mỗi ghi chú gắn với một file hoặc thư mục. Vai trò sau chỉ nhận những ghi chú còn đúng: chỉ cần có gì dưới đường dẫn đó
-thay đổi là ghi chú bị bỏ. Một vai trò không bao giờ nhận ghi chú của agent mà nó đang thẩm định: plan critic không nhận
-ghi chú của planner, code reviewer không nhận ghi chú của implementer.
+Hai agent còn để lại các ghi chú ngắn về repo: file nào chứa gì, quy ước, lệnh chạy test. Mỗi ghi chú gắn với một file
+hoặc thư mục. Bước sau chỉ nhận những ghi chú còn đúng: chỉ cần có gì dưới đường dẫn đó thay đổi là ghi chú bị bỏ.
+Verifier không bao giờ nhận ghi chú của builder, vì nó thẩm định cả plan lẫn code của builder; sau khi đổi vai, builder
+mới nhận những ghi chú nó chưa được đưa.
 
 Nếu CLI đã mất session, lần gọi đó chạy một session mới với prompt đầy đủ và không bị tính là một lần retry. Các session
 được giữ sẽ hiện trong danh sách session của từng CLI. Muốn mọi lần gọi đều bắt đầu mới, thêm `--no-session-persistence`
-vào `claude.args` hoặc `--ephemeral` vào `codex.args` (hoặc vào `role_args` cho một vai trò). Thiết kế chi tiết ở
-[2026-11-03-agentduo-context-sharing-design.md](superpowers/specs/2026-11-03-agentduo-context-sharing-design.md).
+vào `claude.args` hoặc `--ephemeral` vào `codex.args` (hoặc vào `role_args` cho một bước). Run của bản agentduo cũ vẫn
+tiếp tục session của nó như trước: implementer tiếp tục session nó dùng chung với plan critic, các bước khác chỉ tiếp
+tục session của chính bước đó. Thiết kế chi tiết ở
+[2026-11-03-agentduo-context-sharing-design.md](superpowers/specs/2026-11-03-agentduo-context-sharing-design.md) và
+[2026-12-08-agentduo-adaptive-pipeline-design.md](superpowers/specs/2026-12-08-agentduo-adaptive-pipeline-design.md).
 
 ## Ngân sách cho mỗi run
 
-Giới hạn vòng (`max_planning_rounds`, `max_review_rounds`) chặn từng vòng lặp. Ngân sách chặn cả một run pipeline,
+Giới hạn vòng của chế độ (`pipeline.modes.<chế độ>.plan_versions`, `fix_rounds`; xem
+[Chế độ pipeline](#chế-độ-pipeline)) chặn từng vòng lặp. Ngân sách chặn cả một run pipeline,
 cộng dồn qua mọi pha, mọi vòng và mọi lần retry. Mỗi giới hạn chỉ có hiệu lực khi bạn đặt nó:
 
 ```yaml
@@ -387,7 +530,7 @@ limits:
   gọi đó là chưa có giá, và hiện chi phí như một cận dưới (`$1.20+/$10.00 (3 calls unpriced)`). Hãy giới hạn Codex bằng
   token hoặc số lần gọi. Mỗi lần gọi Claude được chính Claude chặn ở số tiền run còn lại (`--max-budget-usd`, hoặc
   `claude.max_budget_usd` nếu thấp hơn), nên phần chi phí của Claude dừng sát giới hạn.
-- Run giữ ngân sách lúc nó bắt đầu, giống giới hạn vòng. Run bắt đầu khi chưa có ngân sách sẽ lấy ngân sách từ config
+- Run giữ ngân sách lúc nó bắt đầu, giống chế độ của nó. Run bắt đầu khi chưa có ngân sách sẽ lấy ngân sách từ config
   của lần chạy kế tiếp (`duo resume --reload-config`).
 
 **Token theo từng CLI.** Mọi dòng có token đều ghi rõ CLI nào dùng: một bước là `Codex 33k tok` hay
@@ -412,8 +555,8 @@ nhiêu, kèm số lần gọi. Run team và research ghi phần của chặng v�
 - **Tool bị từ chối:** khi chạy trong terminal, Claude sẽ hỏi bạn trước (xem phần [Quyền](#quyền)). Run không có người trông thì cần cấp quyền từ trước; cảnh báo sẽ ghi tên các tool bị từ chối.
   - Sửa file (`Edit`, `Write`): đặt `permissions.defaultMode` thành `"acceptEdits"` trong settings của Claude Code, hoặc thêm `claude.role_args.implementer: [--permission-mode, acceptEdits]`.
   - Chạy lệnh (`Bash`): thêm allow rule, ví dụ `"Bash(npm test:*)"`.
-  - Nếu Codex làm implementer, xem mục **Codex** ở phần [Quyền](#quyền).
-- **Sửa `config.yaml` rồi `duo resume` mà không có tác dụng:** run giữ config lúc nó bắt đầu. Dùng `duo resume --reload-config` để áp dụng config mới. Thay đổi trong settings của Claude Code hay Codex thì không cần lệnh này.
+  - Nếu Codex làm builder, xem mục **Codex** ở phần [Quyền](#quyền).
+- **Sửa `config.yaml` rồi `duo resume` mà không có tác dụng:** run giữ config lúc nó bắt đầu. Dùng `duo resume --reload-config` để áp dụng config mới; riêng chế độ pipeline thì run luôn giữ chế độ của nó (`pipeline.mode` chỉ áp dụng cho run mới). Thay đổi trong settings của Claude Code hay Codex thì không cần lệnh này.
 - **Task bắt đầu bằng `-`** bị hiểu nhầm là option. Đặt `--` trước nó: `duo -- "-x bị lỗi"`.
 - **"Git is not installed"** khi bắt đầu run: cài git (chat và `/discuss` vẫn chạy không cần git). **"cannot use its snapshot repository"** hoặc **"the snapshots of run … are damaged"** khi resume: kho riêng của run đã bị di chuyển hoặc xóa, hoặc có file trong kho bị xóa (xem [Folder chưa có git repo](#folder-chưa-có-git-repo)); hãy abort run đó và tạo run mới.
 - **Terminal hiển thị lạ sau khi agentduo bị `kill -9`:** gõ `reset`.

@@ -1,7 +1,7 @@
 {
   "name": "agentduo-vscode",
   "displayName": "agentduo",
-  "description": "Codex plans and reviews, Claude Code critiques and implements: the agentduo channel in a VS Code sidebar.",
+  "description": "Claude Code plans and implements, Codex checks the plan and reviews the code: the agentduo channel in a VS Code sidebar.",
   "version": "0.19.0",
   "publisher": "HaiTrieuThinh",
   "license": "MIT",
@@ -41,7 +41,7 @@
     },
     "virtualWorkspaces": {
       "supported": false,
-      "description": "agentduo needs the workspace on disk, in a git repository."
+      "description": "agentduo needs the workspace on disk: its agents, gates and snapshots run on local files."
     }
   },
   "contributes": {

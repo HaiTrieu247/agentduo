@@ -125,7 +125,7 @@ describe("verification: what DONE says", () => {
 
 describe("verification: status lines", () => {
   const running = (extra: Partial<RunState>): RunState => ({
-    ...newState("run-1", "task", { max_planning_rounds: 3, max_review_rounds: 3 }), phase: "CODE_REVIEW",
+    ...newState("run-1", "task", { planVersions: 3, fixRounds: 3 }), phase: "CODE_REVIEW",
     lastSnapshot: { commit: "b".repeat(40), tree: "T1" }, ...extra,
   });
 

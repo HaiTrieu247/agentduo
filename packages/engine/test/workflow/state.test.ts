@@ -13,7 +13,7 @@ function runsDir(): string {
   dirs.push(t);
   return join(t.path, "runs");
 }
-const LIMITS = { max_planning_rounds: 4, max_review_rounds: 5 };
+const LIMITS = { planVersions: 4, fixRounds: 5 };
 
 describe("slugify and nowIso", () => {
   it("makes ASCII slugs from any text", () => {

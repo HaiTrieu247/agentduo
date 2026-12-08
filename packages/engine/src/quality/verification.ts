@@ -128,7 +128,10 @@ export function finalProblems(o: {
   const out: FinalProblem[] = [];
   const a = o.approval;
   if (!a || a.plan !== o.plan) out.push({ kind: "review", text: "no review approved the code under the final plan" });
-  else if (a.tree !== o.tree) {
+  else if (a.tree !== o.tree && a.by === "gates") {
+    // No review was needed: changed code needs the gates again, which decide anew whether it needs one.
+    out.push({ kind: "gates", text: `the code changed after the quality gates of round ${a.round} verified it${changesText(o.changedSinceApproval)}` });
+  } else if (a.tree !== o.tree) {
     out.push({ kind: "code", text: `the code changed after the review of round ${a.round} approved it${changesText(o.changedSinceApproval)}` });
   }
   const stale = gatesStale(o.ran, o.tree, o.gates, o.changedSinceGates);
@@ -178,11 +181,13 @@ export function finalVerification(o: {
   return {
     status: failing.length ? "not_enforced" : exceptions.length ? "exceptions" : o.gates.length ? "verified" : "no_gates",
     commit: o.snapshot.commit, tree: o.snapshot.tree, gates, config: o.gates.length ? configDigest(o.gates) : null, gatesAt: o.gates.length ? o.gatesAt : null,
-    review: { round: o.approval.round, revision: o.approval.revision, approved: o.approval.approved }, exceptions, at: o.at,
+    review: { round: o.approval.round, revision: o.approval.revision, approved: o.approval.approved, ...(o.approval.by ? { by: o.approval.by } : {}) },
+    exceptions, at: o.at,
   };
 }
 
-const reviewText = (v: Verification) => (v.review.approved ? "the review approved" : "the review did not approve (require_codex_approval is off)");
+const reviewText = (v: Verification) => (v.review.by === "gates" ? "no review was needed (fast mode: the gates verify the code)"
+  : v.review.approved ? "the review approved" : "the review did not approve (require_codex_approval is off)");
 
 /** DONE's summary from its verification record; `accepted` names what you accepted in the run, if anything. */
 export function doneText(v: Verification, accepted: string): string {
@@ -235,7 +240,8 @@ const gateSpecsOf = (results: GateResult[]): GateSpec[] => results.map((r) => ({
 /** A DONE's verification record, in one line. */
 export function verificationText(v: Verification): string {
   const where = `the final code (\`${short(v.commit)}\`)`;
-  const review = v.review.approved ? `the review of round ${v.review.round} approved it` : `the review of round ${v.review.round} did not approve it (require_codex_approval is off)`;
+  const review = v.review.by === "gates" ? "no review was needed (fast mode: the required gates verify it)"
+    : v.review.approved ? `the review of round ${v.review.round} approved it` : `the review of round ${v.review.round} did not approve it (require_codex_approval is off)`;
   switch (v.status) {
     case "verified":
       return `verified: every required quality gate passed on ${where}, and ${review}`;

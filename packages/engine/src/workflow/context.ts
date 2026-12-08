@@ -3,7 +3,7 @@ import { isAbsolute, join, posix } from "node:path";
 import { relPath } from "../agents/types.js";
 import type { Attachment } from "../inputs/attachment-types.js";
 import { answeredEntries, type ClarificationEntry } from "../clarification/clarification.js";
-import type { AgentRole, Backend } from "../config/config.js";
+import { STEP_AGENT, type AgentRole, type Backend } from "../config/config.js";
 import type { Change } from "../git/git.js";
 import type { RepoNoteOutput } from "./outputs.js";
 import type { HumanNote, RepoNote, RoleSession, RunState, SessionSlot } from "./state.js";
@@ -19,10 +19,11 @@ export const MAX_NOTES_PER_TURN = 12;
 export const MAX_NOTE_CHARS = 300;
 
 /**
- * Whose notes a role never gets: the author of the work it judges, so that its judgement stays its own. The plan
- * critic checks the planner's assumptions in the code; the code reviewer checks the implementer's work.
+ * Whose notes a role never gets: the author of the work it judges, so that its judgement stays its own. The verifier
+ * checks the builder's plan and its code, so neither of its steps gets a note of the builder's (it planned and built).
  */
-const JUDGES: Partial<Record<AgentRole, AgentRole>> = { plan_reviewer: "planner", code_reviewer: "implementer" };
+const JUDGES: Partial<Record<AgentRole, readonly AgentRole[]>> = { plan_reviewer: ["planner"], code_reviewer: ["planner", "implementer"] };
+const judged = (role: AgentRole, author: AgentRole): boolean => !!JUDGES[role]?.includes(author);
 
 /** What diffs two workspace trees (Git.nameStatus): paths relative to the workspace. */
 export type TreeChanges = (from: string, to: string) => Promise<Change[]>;
@@ -97,8 +98,7 @@ export function touched(path: string, changed: Set<string>): boolean {
  * (pruned, or from a repository that was replaced) takes its notes with it.
  */
 export async function visibleRepoNotes(state: RunState, role: AgentRole, tree: string, changes: TreeChanges): Promise<RepoNote[]> {
-  const hidden = JUDGES[role];
-  const candidates = (state.repoNotes ?? []).filter((n) => n.role !== hidden);
+  const candidates = (state.repoNotes ?? []).filter((n) => !judged(role, n.role));
   const changedSince = new Map<string, Set<string> | null>();
   for (const anchor of new Set(candidates.map((n) => n.tree))) {
     if (anchor === tree) {
@@ -117,32 +117,49 @@ export async function visibleRepoNotes(state: RunState, role: AgentRole, tree: s
   });
 }
 
-/** The slot of the session the plan critic and the implementer share (sessionSlot). */
+/** The slot of the session an older run's plan critic and implementer shared. */
 export const SHARED_SESSION = "plan_reviewer+implementer" satisfies SessionSlot;
-const SHARING: readonly AgentRole[] = ["plan_reviewer", "implementer"];
+/** The slots several roles share: the builder's (it plans and implements), the verifier's (it checks the plan and reviews). */
+const SHARED_SLOTS = new Set<SessionSlot>(["builder", "verifier", SHARED_SESSION]);
 
 /**
- * Where `role`'s session is kept. None when the user's args turn its sessions off (`keeps`): it runs on its own, and
- * continues and records no session. The plan critic and the implementer share one when one CLI plays both, so that
- * the implementer goes on from what the critic read and judged. Every other role, or either of them on its own CLI,
- * keeps its own.
+ * Where `role`'s session is kept: the slot of what it does (the builder's or the verifier's), whichever CLI plays it, so
+ * the builder implements in the session it planned in and the verifier reviews in the one it checked the plan in; a
+ * swap moves the sessions between the slots (swapSessions). None when the user's args turn its sessions off (`keeps`):
+ * it runs on its own, and continues and records no session.
  */
-export function sessionSlot(role: AgentRole, agents: Record<AgentRole, Backend>, keeps: boolean): SessionSlot | null {
-  if (!keeps) return null;
-  return SHARING.includes(role) && agents.plan_reviewer === agents.implementer ? SHARED_SESSION : role;
+export function sessionSlot(role: AgentRole, keeps: boolean): SessionSlot | null {
+  return keeps ? STEP_AGENT[role] : null;
 }
 
 /**
- * The session `role` continues in `slot`. The shared slot's record, or, in a run from before sharing, the role's own
- * session with its own cursors (never the other role's). A role's own session was never given its judge's notes.
+ * Switches the run's sessions with its builder and verifier: the new builder goes on in the session it verified in (it
+ * knows the plan and the code it reviewed); the new verifier, on the CLI that built the code, starts a fresh one, so its
+ * review is not of its own work.
+ */
+export function swapSessions(state: RunState): void {
+  if (!state.sessions) return;
+  const sessions = { ...state.sessions };
+  const verifier = sessions.verifier;
+  delete sessions.verifier;
+  delete sessions.builder;
+  if (verifier) sessions.builder = verifier;
+  state.sessions = sessions;
+}
+
+/**
+ * The session `role` continues in `slot`. The slot's record, or, in an older run, the role's own session with its own
+ * cursors (never another role's), or the implementer's session it shared with the plan critic. A role's own session
+ * was never given its judge's notes.
  */
 function sessionIn(state: RunState, slot: SessionSlot, role: AgentRole): RoleSession | undefined {
   const kept = state.sessions?.[slot];
-  if (kept || slot !== SHARED_SESSION) return kept;
+  if (kept || !SHARED_SLOTS.has(slot)) return kept;
+  const shared = role === "implementer" && slot !== SHARED_SESSION ? state.sessions?.[SHARED_SESSION] : undefined;
+  if (shared) return shared;
   const own = state.sessions?.[role];
   if (!own) return undefined;
-  const judge = JUDGES[role];
-  const withheld = judge ? (state.repoNotes ?? []).filter((n) => n.role === judge && n.seq <= own.repoNotes).map((n) => n.seq) : [];
+  const withheld = (state.repoNotes ?? []).filter((n) => judged(role, n.role) && n.seq <= own.repoNotes).map((n) => n.seq);
   return { ...own, role, withheld };
 }
 
@@ -229,7 +246,7 @@ export function rememberSession(state: RunState, role: AgentRole, r: { sessionId
   if (slot === null || !r.sessionId) {
     if (state.sessions) {
       delete state.sessions[role];
-      if (slot === SHARED_SESSION) delete state.sessions[SHARED_SESSION];
+      if (slot !== null) delete state.sessions[slot];
     }
     return;
   }
@@ -240,20 +257,19 @@ export function rememberSession(state: RunState, role: AgentRole, r: { sessionId
     // Absent when there are none, as in a record from before questions existed.
     ...(answeredEntries(state.clarifications).length ? { clarifications: answeredEntries(state.clarifications).map((e) => e.id) } : {}),
   };
-  if (slot !== SHARED_SESSION) {
+  if (!SHARED_SLOTS.has(slot)) {
     state.sessions = { ...state.sessions, [slot]: record };
     return;
   }
   const went = r.resumed ? turn.continuation?.session : undefined;
   const before = new Set(went?.withheld ?? []);
-  const judge = JUDGES[role];
-  // The notes of its judge this session has still not been given: those this role could not see, now or before.
-  const withheld = judge
-    ? (state.repoNotes ?? []).filter((n) => n.role === judge && (!went || n.seq > went.repoNotes || before.has(n.seq))).map((n) => n.seq)
-    : [];
+  // The notes of the work it judges this session has still not been given: those this role could not see, now or before.
+  const withheld = (state.repoNotes ?? []).filter((n) => judged(role, n.role) && (!went || n.seq > went.repoNotes || before.has(n.seq))).map((n) => n.seq);
   const answers = { ...(went?.answers ?? {}), ...(at.answer ? { [role]: at.answer } : {}) };
-  const sessions: Partial<Record<SessionSlot, RoleSession>> = { ...state.sessions, [SHARED_SESSION]: { ...record, role, answers, ...(withheld.length ? { withheld } : {}) } };
-  // A run from before sharing: the role's own session is the shared one now, or was replaced by it.
+  const sessions: Partial<Record<SessionSlot, RoleSession>> = { ...state.sessions, [slot]: { ...record, role, answers, ...(withheld.length ? { withheld } : {}) } };
+  // An older run: the role's own session, or the one the implementer shared with the plan critic, is the slot's now, or
+  // was replaced by it.
   delete sessions[role];
+  if (role === "implementer" && slot !== SHARED_SESSION) delete sessions[SHARED_SESSION];
   state.sessions = sessions;
 }

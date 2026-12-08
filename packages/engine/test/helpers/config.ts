@@ -17,6 +17,19 @@ export const userConfigEnv = (dir: string): NodeJS.ProcessEnv => ({ XDG_CONFIG_H
  */
 export const userDataEnv = (dir: string): NodeJS.ProcessEnv => ({ XDG_DATA_HOME: dir, LOCALAPPDATA: dir });
 
+/**
+ * The `pipeline` override that gives every mode `n` fix rounds (each keeps its plan versions), so a review that keeps
+ * blocking stops the run, whichever mode the first plan picks.
+ */
+export const fixRounds = (n: number): ConfigOverrides["pipeline"] => ({
+  modes: { fast: { plan_versions: 1, fix_rounds: n }, balanced: { plan_versions: 2, fix_rounds: n }, deep: { plan_versions: 3, fix_rounds: n } },
+});
+
+/** The `pipeline` override that gives every mode `n` plan versions (each keeps its fix rounds). */
+export const planVersions = (n: number): ConfigOverrides["pipeline"] => ({
+  modes: { fast: { plan_versions: n, fix_rounds: 1 }, balanced: { plan_versions: n, fix_rounds: 2 }, deep: { plan_versions: n, fix_rounds: 3 } },
+});
+
 export const CHECK_GATE: GateConfig = { name: "check", command: `"${process.execPath}" check.mjs`, required: true };
 
 /** Defaults pointed at the fake CLIs, with the check.mjs gate and short timeouts. */

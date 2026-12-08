@@ -15,6 +15,9 @@ import {
 const DENIAL_RE = /permission|denied|haven't granted|not allowed/i;
 /** Claude's flag for a session that is not written to disk (and so cannot be resumed). */
 export const CLAUDE_NO_PERSISTENCE = "--no-session-persistence";
+
+/** Whether these args set Claude's effort themselves (`--effort X`, `--effort=X`). */
+export const setsClaudeEffort = (args: string[]): boolean => args.some((a) => a === "--effort" || a.startsWith("--effort="));
 const countLines = (text: unknown): number =>
   typeof text === "string" && text.length ? text.split("\n").length - (text.endsWith("\n") ? 1 : 0) : 0;
 
@@ -27,6 +30,8 @@ export class ClaudeParser implements StreamParser {
   result: Record<string, any> | null = null;
   /** The model Claude's init event names for this call. */
   model: string | null = null;
+  /** The session Claude's init event names, before any result (a stopped attempt's, to go on in). */
+  private session_: string | null = null;
   private readonly tools = new Map<string, Activity>();
   private readonly messageTokens = new Map<string, number>();
 
@@ -39,6 +44,10 @@ export class ClaudeParser implements StreamParser {
 
   constructor(private readonly repo: string, private readonly totals: SessionTotals | null = null, private readonly session?: SessionArgs) {
     this.before = session?.resume ? totals?.get(session.resume) ?? 0 : 0;
+  }
+
+  sessionId(): string | null {
+    return this.session_;
   }
 
   usage(): { tokens?: number; costUsd?: number } {
@@ -81,6 +90,7 @@ export class ClaudeParser implements StreamParser {
     if (!event || typeof event !== "object" || Array.isArray(event)) return [];
     if (event.type === "result") return this.onResult(event);
     if (event.type === "control_request") return this.onControlRequest(event);
+    if (event.type === "system" && event.subtype === "init" && typeof event.session_id === "string" && event.session_id) this.session_ = event.session_id;
     if (event.type === "system" && event.subtype === "init" && typeof event.model === "string" && event.model && !this.model) {
       this.model = event.model;
       return [{ type: "model", model: event.model }];
@@ -249,8 +259,10 @@ export class ClaudeBackend implements AgentBackend {
     // A team member's call runs with its own model, effort and args (packages/engine/src/team/config.ts).
     const profile = a.mode === "text" ? undefined : a.profile;
     const model = a.mode === "text" ? this.cfg.model : profile ? profile.model ?? this.cfg.model : roleModel(this.cfg, a.role!);
-    const effort = a.mode === "text" ? null : profile ? profile.effort : roleEffort(this.cfg, a.role!);
     const roleArgs = a.mode === "text" ? implementerPermissionArgs(this.cfg) : profile ? profile.args : this.cfg.role_args[a.role!] ?? [];
+    // agentduo's own choice of effort only where the user made none: a role's effort, or one in the args, wins.
+    const chosen = a.mode !== "text" && a.effort && !setsClaudeEffort([...this.cfg.args, ...roleArgs]) ? a.effort : null;
+    const effort = a.mode === "text" ? null : profile ? profile.effort : roleEffort(this.cfg, a.role!) ?? chosen;
     const own = [...this.cfg.args, ...(effort ? ["--effort", effort] : []), ...roleArgs];
     return [
       "-p",
