@@ -1,0 +1,203 @@
+{
+  "title": "A reviewer's first reading of a submitted paper",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "summary",
+    "criteria",
+    "strengths",
+    "weaknesses",
+    "comments",
+    "related",
+    "recommendation",
+    "rationale",
+    "decisive",
+    "confidence",
+    "confidence_reason",
+    "limitations",
+    "ethics_concerns"
+  ],
+  "properties": {
+    "summary": {
+      "type": "string",
+      "description": "The question, the claimed contribution and the main finding, in your own words"
+    },
+    "criteria": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "judgment",
+          "locator",
+          "score"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "A criterion id of the rubric"
+          },
+          "judgment": {
+            "type": "string",
+            "description": "Your judgment, with its reasons"
+          },
+          "locator": {
+            "type": "string",
+            "description": "Where in the submission you checked it: a section, a table, a figure, an appendix, a supplementary file"
+          },
+          "score": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "On the criterion's scale; null for a criterion judged in words"
+          }
+        }
+      },
+      "description": "One entry per criterion of the rubric"
+    },
+    "strengths": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "weaknesses": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "comments": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "key",
+          "kind",
+          "severity",
+          "location",
+          "grounds",
+          "affects",
+          "resolve"
+        ],
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "c1, c2…: unique in this review"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "question",
+              "problem",
+              "suggestion",
+              "unverifiable"
+            ],
+            "description": "unverifiable: a claim you could not verify"
+          },
+          "severity": {
+            "type": "string",
+            "enum": [
+              "major",
+              "minor"
+            ]
+          },
+          "location": {
+            "type": "string",
+            "description": "Where in the submission"
+          },
+          "grounds": {
+            "type": "string",
+            "description": "The specific argument, in the submission or a prior work you cite in related"
+          },
+          "affects": {
+            "type": "boolean",
+            "description": "It bears on your recommendation"
+          },
+          "resolve": {
+            "type": "string",
+            "description": "What would resolve it: for a question the answer that settles it; for an unverifiable claim the missing information"
+          }
+        }
+      }
+    },
+    "related": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "ident",
+          "title",
+          "connection"
+        ],
+        "properties": {
+          "ident": {
+            "type": "string",
+            "description": "An arXiv id, a DOI or a URL"
+          },
+          "title": {
+            "type": "string"
+          },
+          "connection": {
+            "type": "string",
+            "description": "How it bears on a claim of the paper"
+          }
+        }
+      }
+    },
+    "recommendation": {
+      "type": "integer",
+      "description": "One of the rubric's overall recommendation values"
+    },
+    "rationale": {
+      "type": "string",
+      "description": "The decisive reasons"
+    },
+    "decisive": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "The keys of the comments that decided the recommendation"
+    },
+    "confidence": {
+      "type": "integer",
+      "description": "On the rubric's confidence scale"
+    },
+    "confidence_reason": {
+      "type": "string",
+      "description": "What you actually checked, and the expertise behind it"
+    },
+    "limitations": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "ethics_concerns": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "concern",
+          "basis"
+        ],
+        "properties": {
+          "concern": {
+            "type": "string"
+          },
+          "basis": {
+            "type": "string",
+            "description": "What in the paper raises it"
+          }
+        }
+      },
+      "description": "Empty when there is none"
+    }
+  }
+}

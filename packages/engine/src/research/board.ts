@@ -31,6 +31,14 @@ export type ResearchJob =
   | { kind: "evidence_check"; member: string; unit: string }
   | { kind: "paper"; member: string; unit: string }
   | { kind: "paper_review"; member: string; unit: string }
+  /** The simulated conference review (paper/stage.ts; unit `P1.v2`): readings, the chair's note, the response, final readings, the meta-review. */
+  | { kind: "read"; member: string; unit: string }
+  | { kind: "chair_note"; member: string; unit: string }
+  | { kind: "response"; member: string; unit: string }
+  | { kind: "read_final"; member: string; unit: string }
+  | { kind: "meta_review"; member: string; unit: string }
+  /** After it: the internal critic sorts the feedback. */
+  | { kind: "triage"; member: string; unit: string }
   /** agentduo's own: waits for a run on this machine to end, and scores a run's outputs. */
   | { kind: "watch" }
   | { kind: "score"; unit: string }
@@ -90,6 +98,34 @@ export const rankable = (s: ResearchState): Idea[] => s.ideas.filter((i) => i.or
 export const ideasChecked = (s: ResearchState, scouts: readonly string[]): boolean =>
   s.ideaRounds > 0 && scouts.every((m) => s.proposals.includes(`${s.ideaRounds}:${m}`)) && s.ideas.filter((i) => i.origin === "team").every((i) => i.novelty !== null);
 
+/**
+ * The survey jobs of these topics (`taken`: members busy or given a job already, which it adds to): a scout's survey of an
+ * open topic it can search for, its turn to fix statements found unsupported, and a critic's check of the statements
+ * whose sources were looked up (on another CLI than the scout's).
+ */
+export function topicJobs(s: ResearchState, ctx: Pick<BoardContext, "members" | "running">, topics: readonly Topic[], taken: Set<string>): ResearchJob[] {
+  const jobs: ResearchJob[] = [];
+  const cliOf = (name: string): Cli => ctx.members.find((m) => m.name === name)?.backend ?? "claude";
+  for (const t of topics) {
+    if (t.status !== "open" || s.searchable[t.scout] === "no" || runningOn(ctx.running, "survey", t.id) || taken.has(t.scout)) continue;
+    jobs.push({ kind: "survey", member: t.scout, unit: t.id });
+    taken.add(t.scout);
+  }
+  for (const t of topics) {
+    if (t.status !== "surveyed" || !toFix(s, t).length || runningOn(ctx.running, "fix", t.id) || taken.has(t.scout)) continue;
+    jobs.push({ kind: "fix", member: t.scout, unit: t.id });
+    taken.add(t.scout);
+  }
+  for (const t of topics) {
+    if (!toCheck(s, t).length || runningOn(ctx.running, "support", t.id)) continue;
+    const chosen = chooseCritic(ctx.members, cliOf(t.scout), taken);
+    if (!chosen) continue;
+    jobs.push({ kind: "support", member: chosen.critic.name, unit: t.id });
+    taken.add(chosen.critic.name);
+  }
+  return jobs;
+}
+
 export function researchJobs(s: ResearchState, ctx: BoardContext): ResearchJob[] {
   if (s.approvedBrief === null || s.phase === "DONE" || s.phase === "ABORTED") return [];
   const jobs: ResearchJob[] = [];
@@ -102,16 +138,7 @@ export function researchJobs(s: ResearchState, ctx: BoardContext): ResearchJob[]
   }
   const cliOf = (name: string): Cli => ctx.members.find((m) => m.name === name)?.backend ?? "claude";
   const taken = new Set(ctx.busy);
-  for (const t of s.topics) {
-    if (t.status !== "open" || s.searchable[t.scout] === "no" || runningOn(ctx.running, "survey", t.id) || taken.has(t.scout)) continue;
-    jobs.push({ kind: "survey", member: t.scout, unit: t.id });
-    taken.add(t.scout);
-  }
-  for (const t of s.topics) {
-    if (t.status !== "surveyed" || !toFix(s, t).length || runningOn(ctx.running, "fix", t.id) || taken.has(t.scout)) continue;
-    jobs.push({ kind: "fix", member: t.scout, unit: t.id });
-    taken.add(t.scout);
-  }
+  jobs.push(...topicJobs(s, ctx, s.topics, taken));
   const pi = ctx.members.find((m) => m.role === "pi")!;
   const critic = (unit: string, kind: "support" | "gap_check" | "novelty" | "duel" | "critique", author: Cli): void => {
     if (runningOn(ctx.running, kind, unit)) return;
@@ -120,7 +147,6 @@ export function researchJobs(s: ResearchState, ctx: BoardContext): ResearchJob[]
     jobs.push({ kind, member: chosen.critic.name, unit });
     taken.add(chosen.critic.name);
   };
-  for (const t of s.topics) if (toCheck(s, t).length) critic(t.id, "support", cliOf(t.scout));
   if (s.phase === "GAPS") {
     if (!s.gaps.length) {
       if (!taken.has(pi.name) && !runningOn(ctx.running, "gaps", "")) jobs.push({ kind: "gaps", member: pi.name });

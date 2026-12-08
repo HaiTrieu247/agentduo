@@ -661,7 +661,11 @@
                 "pages",
                 "anonymous",
                 "compile",
-                "notes"
+                "notes",
+                "venue",
+                "proxy",
+                "contribution",
+                "supplements"
               ],
               "properties": {
                 "template": {
@@ -700,6 +704,36 @@
                     "string",
                     "null"
                   ]
+                },
+                "venue": {
+                  "type": "string",
+                  "enum": [
+                    "neurips-2026",
+                    "icml-2026",
+                    "iclr-2026"
+                  ],
+                  "description": "The review criteria: the venue the user named when it is one of these, else neurips-2026"
+                },
+                "proxy": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "The venue the user named when it has no preset (the rubric stands in for it); null: none"
+                },
+                "contribution": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "neurips-2026 only: General, Theory, Use-Inspired, Concept & Feasibility or Negative Results; null for the others"
+                },
+                "supplements": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Files of the dossier the reviewers get beside the paper (paths in the dossier's folder); empty: none"
                 }
               }
             }

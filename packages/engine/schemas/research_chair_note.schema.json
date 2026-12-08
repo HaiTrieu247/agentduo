@@ -1,0 +1,41 @@
+{
+  "title": "The area chair's initial meta-review, before the authors respond",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "note",
+    "decisive"
+  ],
+  "properties": {
+    "note": {
+      "type": "string",
+      "description": "A short note to the authors"
+    },
+    "decisive": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "why",
+          "change"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "An RC id"
+          },
+          "why": {
+            "type": "string",
+            "description": "Why it matters"
+          },
+          "change": {
+            "type": "string",
+            "description": "What could change the assessment"
+          }
+        }
+      }
+    }
+  }
+}

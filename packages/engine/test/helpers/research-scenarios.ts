@@ -20,7 +20,8 @@ export function decider(script: Record<string, Array<{ option: number | number[]
       const q = request.questions[0]!;
       const next = script[q.header]?.shift() ?? (q.options.length ? { option: q.header === "Next phase" ? q.options.length - 1 : 0 } : { option: [], text: "an answer" });
       next.first?.();
-      const picked = (Array.isArray(next.option) ? next.option : [next.option]).map((i) => q.options[i]!.id);
+      // An index from the end when negative (-2: a batch's "Send it back", before "Skip").
+      const picked = (Array.isArray(next.option) ? next.option : [next.option]).map((i) => q.options.at(i)!.id);
       return {
         kind: "answered", answers: request.questions.map((qq) => qq === q
           ? { questionId: qq.id, optionIds: picked, otherText: next.text ?? null }

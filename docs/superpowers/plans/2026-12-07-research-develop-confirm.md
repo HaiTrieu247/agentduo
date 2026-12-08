@@ -78,8 +78,12 @@ Tests: `npx vitest run packages/engine/test/research` after each step; `npm test
   it, and each exposure of a chosen idea named. EXPERIMENTS.md gains the development line, earlier verdicts, fills,
   missing measurements, the extended note, exposures, follow-ups and "The evidence for the brief";
   `experiments/ASSETS.md` is written at the freeze and at phase 2's end.
-- Known gap: a deviation confirm batch the user sends back leaves `e.deviating` null, so the next proposal is the
-  original method's confirmation and the deviation is lost; to fix later.
+- Fixed 2026-12-08 (was a known gap: a deviation confirm batch the user sent back left `e.deviating` null, so the next
+  proposal was the original method's confirmation and the deviation was lost). The batch carries its deviation
+  (`Batch.deviation`), and `Experiment.deviating` stays until that batch has run: sent back, its engineer proposes again
+  with the user's words; skipped, the experiment ends with no deviation recorded. The D (and X) is recorded by
+  `recordDeviation` once the batch's runs ran, before its verdict, never at the proposal, so a batch sent back, skipped,
+  asked again under a new run setup or whose environment failed leaves none.
 
 ## Part 1: comparisons, field protocol, assets
 

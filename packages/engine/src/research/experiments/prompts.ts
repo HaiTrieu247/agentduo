@@ -8,6 +8,7 @@ import type {
 import { frame, json, planBodyText, type ResearchParts } from "../prompts.js";
 import type { RoundLimit } from "../config.js";
 import { versionOf } from "../rounds.js";
+import { planIdea } from "../state.js";
 import { answerLine, ASSET_REVIEW, changesText, CONTRACT_PARTS, DEV_REVISION, EVALUATOR_CHECK, nextKey, reviewIssueLine, unitDiff, USER_REQUEST } from "../revisions.js";
 import { protocolPart, type FieldProtocol } from "../protocol.js";
 import { assetLine } from "./assets.js";
@@ -26,8 +27,24 @@ function folderSection(e: Experiment, dossier: string): string {
   return `## Your folder\nYou run in ${posix(e.dir)}, the experiment's folder in the user's workspace. The dossier is in ${posix(dossier)} ` +
     "(../../ from here: README.md, plans/). Inside this folder: eval/ is the PI's evaluator, code/ the engineer's code, runs/ agentduo's runs " +
     "(runs/R12/: run.json, stdout.log, stderr.log, exit.json, outputs/, metrics.json)" +
-    (e.flow ? "; data/ the protocol's datasets as the asset batch fetched them, frozen/ the SHA-256 of the files agentduo froze." : ".");
+    (e.flow ? "; data/ the protocol's datasets as the asset batch fetched them, frozen/ the SHA-256 of the files agentduo froze." : ".") + requestText(e);
 }
+
+/**
+ * What an experiment a simulated review added answers ("": one of the plans'): the reviewers' request, the comparison it
+ * makes and the claim it can settle, on its parent's plan; its protocol maps that comparison alone.
+ */
+function requestText(e: Experiment): string {
+  const r = e.review;
+  if (!r) return "";
+  return `\n\n## What this experiment answers (added after the simulated review)\n${r.request} (${r.work}, for ${r.feedback.join(", ")}). The ` +
+    `comparison it makes: ${r.comparison}. The claim it can settle: ${r.claim}. It follows ${r.parent}'s frozen plan, below, in a protocol of its own; ` +
+    `${r.parent}'s verdict stays as it was. Its contract maps this one comparison, as \`${reviewComparison(e)}\` (not the brief's comparisons), to the ` +
+    "core runs and metrics that settle it.";
+}
+
+/** The comparison an experiment a simulated review added makes, by the first feedback id it answers (RC5). */
+export const reviewComparison = (e: Experiment): string => e.review!.feedback[0] ?? e.review!.work;
 
 /** Where a batch runs, in an agent's words: this machine, the server (its host, what each run starts with), or elsewhere. */
 function placeWords(u: RunSetup, place: RunPlace): string {
@@ -64,8 +81,8 @@ export function contractPrompt(p: ResearchParts & {
     ...frame("contract", p, p.brief, "into eval/ of your folder"),
     protocolPart(p.protocol),
     folderSection(e, p.dossier),
-    { key: `plan:${e.idea}`, text: `## The frozen plan of ${e.idea}\n${planBodyText(frozenBody(p.plan))}` },
-    setupSection(p.setup, e.idea),
+    { key: `plan:${e.idea}`, text: `## The frozen plan of ${planIdea(e)}\n${planBodyText(frozenBody(p.plan))}` },
+    setupSection(p.setup, planIdea(e)),
     // A session that goes on has the latest version: its own last answer.
     last ? {
       key: `contract-version:${e.idea}`, digest: digest(contractText(last)),
@@ -143,7 +160,7 @@ export function contractCheckPrompt(p: ResearchParts & {
     ...frame("contract_check", p, p.brief),
     protocolPart(p.protocol),
     folderSection(e, p.dossier),
-    { key: `plan:${e.idea}`, text: `## The frozen plan of ${e.idea}\n${planBodyText(frozenBody(p.plan))}` },
+    { key: `plan:${e.idea}`, text: `## The frozen plan of ${planIdea(e)}\n${planBodyText(frozenBody(p.plan))}` },
     // The whole contract only to a session that was not given the version before; to one that was, only the changes below.
     {
       key: `contract-version:${e.idea}`, digest: digest(contractText(c)),
@@ -198,9 +215,9 @@ export function engineerPrompt(p: ResearchParts & {
     ...frame("code", p, p.brief, "into code/ of your folder"),
     protocolPart(p.protocol),
     folderSection(e, p.dossier),
-    { key: `plan:${e.idea}`, text: `## The frozen plan of ${e.idea}\n${planBodyText(frozenBody(p.plan))}` },
+    { key: `plan:${e.idea}`, text: `## The frozen plan of ${planIdea(e)}\n${planBodyText(frozenBody(p.plan))}` },
     { key: `contract:${e.idea}`, text: `## The contract (frozen; the evaluator in eval/ is not yours)\n${contractText(c)}` },
-    setupSection(p.setup, e.idea),
+    setupSection(p.setup, planIdea(e)),
     p.earlier.length ? `## Runs so far\n${p.earlier.map(runLine).join("\n")}` : "",
     fix ? `## The ${fix.kind === "pilot" ? "pilot review" : "audit"} of ${fix.batch} (fix), by ${fix.by}\n${fix.findings.map((f) => `- ${f.id} [${f.severity}] ${f.issue} (evidence: ${f.evidence})`).join("\n")}` +
       `${fix.note ? `\nNote: ${fix.note}` : ""}\nFix what it found, and answer every finding in \`answers\` (finding: its id): what you changed, or why not.` : "",
@@ -239,9 +256,9 @@ export function assetsPrompt(p: ResearchParts & {
     ...frame("assets", p, p.brief, "into code/ of your folder"),
     protocolPart(p.protocol),
     folderSection(e, p.dossier),
-    { key: `plan:${e.idea}`, text: `## The frozen plan of ${e.idea}\n${planBodyText(frozenBody(p.plan))}` },
+    { key: `plan:${e.idea}`, text: `## The frozen plan of ${planIdea(e)}\n${planBodyText(frozenBody(p.plan))}` },
     { key: `contract:${e.idea}:${e.contracts.length}`, text: `## The protocol (contract v${e.contracts.length}; checked, frozen once its assets pass; eval/ is the PI's)\n${contractText(c)}` },
-    setupSection(p.setup, e.idea),
+    setupSection(p.setup, planIdea(e)),
     p.earlier.length ? `## Asset runs so far\n${p.earlier.map(runLine).join("\n")}` : "",
     p.ledger.length ? `## The asset ledger, as your last asset batch left it\n${p.ledger.map(assetLine).join("\n")}` : "",
     fix ? `## The asset review of ${fix.batch} (fix), by ${fix.by}\n${fix.findings.map((f) => `- ${f.id} [${f.severity}] ${f.issue} (evidence: ${f.evidence})`).join("\n")}` +
@@ -288,7 +305,7 @@ export function runReviewPrompt(p: ResearchParts & {
     ...frame("run_review", p, p.brief),
     protocolPart(p.protocol),
     folderSection(e, p.dossier),
-    { key: `plan:${e.idea}`, text: `## The frozen plan of ${e.idea}\n${planBodyText(frozenBody(p.plan))}` },
+    { key: `plan:${e.idea}`, text: `## The frozen plan of ${planIdea(e)}\n${planBodyText(frozenBody(p.plan))}` },
     { key: `contract:${e.idea}`, text: `## The contract (frozen)\n${contractText(c)}` },
     `## ${p.batch.id}: the ${p.kind === "pilot" ? "pilot" : "full"} batch, as approved (${p.approved})\n${p.runs.map(runLine).join("\n")}`,
     p.verdict ? `## agentduo's verdict on ${p.batch.id}: ${p.verdict.result}\n${p.verdict.reasons.map((r) => `- ${r}`).join("\n")}\nThe rule: supported when ${c.supports.map(clauseText).join(" and ")}; refuted when ${c.refutes.map(clauseText).join(" and ")}.` : "",
@@ -312,7 +329,7 @@ function assetReviewPrompt(p: Parameters<typeof runReviewPrompt>[0], c: Contract
     ...frame("run_review", p, p.brief),
     protocolPart(p.protocol),
     folderSection(e, p.dossier),
-    { key: `plan:${e.idea}`, text: `## The frozen plan of ${e.idea}\n${planBodyText(frozenBody(p.plan))}` },
+    { key: `plan:${e.idea}`, text: `## The frozen plan of ${planIdea(e)}\n${planBodyText(frozenBody(p.plan))}` },
     { key: `contract:${e.idea}:${e.contracts.length}`, text: `## The protocol (contract v${e.contracts.length}, to be frozen with these assets)\n${contractText(c)}` },
     `## ${p.batch.id}: the asset batch, as the run setup approved it (${p.approved})\n${p.runs.map(runLine).join("\n")}`,
     `## The asset ledger: what its runs' assets.json reported\n${(p.ledger ?? []).map(assetLine).join("\n") || "(nothing)"}`,
@@ -358,7 +375,7 @@ export function devProposalPrompt(p: ResearchParts & {
     ...frame("dev", p, p.brief),
     protocolPart(p.protocol),
     folderSection(e, p.dossier),
-    { key: `plan:${e.idea}`, text: `## The frozen plan of ${e.idea}\n${planBodyText(frozenBody(p.plan))}` },
+    { key: `plan:${e.idea}`, text: `## The frozen plan of ${planIdea(e)}\n${planBodyText(frozenBody(p.plan))}` },
     { key: `contract:${e.idea}:${e.frozen?.version}`, text: `## The protocol (frozen)\n${contractText(c)}` },
     ledgerPart(e, p.ledger, p.exposures),
     roundsPart(e, c),
@@ -402,10 +419,10 @@ export function developCodePrompt(p: ResearchParts & {
     ...frame("code", p, p.brief, "into code/ of your folder"),
     protocolPart(p.protocol),
     folderSection(e, p.dossier),
-    { key: `plan:${e.idea}`, text: `## The frozen plan of ${e.idea}\n${planBodyText(frozenBody(p.plan))}` },
+    { key: `plan:${e.idea}`, text: `## The frozen plan of ${planIdea(e)}\n${planBodyText(frozenBody(p.plan))}` },
     { key: `contract:${e.idea}:${e.frozen?.version}`, text: `## The protocol (frozen; the evaluator in eval/ is not yours)\n${contractText(c)}` },
     ledgerPart(e, p.ledger, p.exposures),
-    setupSection(p.setup, e.idea),
+    setupSection(p.setup, planIdea(e)),
     roundsPart(e, c),
     r ? `## Round ${r.n}: ${r.version}\n` + (r.proposal
       ? `The PI's proposal: ${r.proposal.change}\nWhy: ${r.proposal.observation} (${r.proposal.evidence})\nWhat would show it helped: ${r.proposal.measure}`
@@ -457,7 +474,7 @@ function developReviewPrompt(p: Parameters<typeof runReviewPrompt>[0], c: Contra
     ...frame("run_review", p, p.brief),
     protocolPart(p.protocol),
     folderSection(e, p.dossier),
-    { key: `plan:${e.idea}`, text: `## The frozen plan of ${e.idea}\n${planBodyText(frozenBody(p.plan))}` },
+    { key: `plan:${e.idea}`, text: `## The frozen plan of ${planIdea(e)}\n${planBodyText(frozenBody(p.plan))}` },
     { key: `contract:${e.idea}:${e.frozen?.version}`, text: `## The protocol (frozen)\n${contractText(c)}` },
     ledgerPart(e, p.ledger ?? []),
     dev ? roundsPart(e, c) : "",

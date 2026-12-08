@@ -7,7 +7,11 @@ and one section at a time; the spec and plan review gates were skipped at the us
 the gate to the experiments, and runs batches on a server over SSH. Since 2026-12-07, a new experiment follows
 `2026-12-07-agentduo-research-develop-confirm-design.md` instead of this design's contract, pilot and full batch: the
 protocol and its assets are frozen first, the method is developed on dev, and the selected version is confirmed on
-test; an experiment started before keeps the flow described here.
+test; an experiment started before keeps the flow described here. Since 2026-12-07 too, when the approved paper setup
+names a venue and the team has a reviewer, phase 3 goes on after the paper's review rounds with a simulated conference
+review of the kept version (`2026-12-07-agentduo-research-reviewer-design.md`): outside readers, the authors' response,
+a meta-review, the critic's sorting, the work you approve (text, literature, a code correction, an added experiment) and
+one more rewrite; a setup without a venue, or a team with no reviewer, finishes as described here.
 
 ## Problem
 

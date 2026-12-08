@@ -22,6 +22,10 @@ describe("schemas", () => {
       research_contract: researchOut.contract(), research_contract_check: researchOut.contractCheck("revise"), research_engineer: researchOut.engineer(), research_assets: researchOut.assets(), research_dev_proposal: researchOut.devProposal(),
       research_evidence: researchOut.evidence(), research_evidence_check: researchOut.evidenceCheck("revise", [{}]),
       research_run_review: researchOut.runReview("fix"), research_paper: researchOut.paper(), research_paper_review: researchOut.paperReview(),
+      research_reader: researchOut.reader(), research_reader_final: researchOut.readerFinal([["RC1", "partly"]]), research_chair_note: researchOut.chairNote(),
+      research_author_response: researchOut.authorResponse([["RC1", "pointer", "Appendix A"], ["RC2", "future_work", null]]), research_meta_review: researchOut.metaReview(),
+      research_review_triage: researchOut.triage([["RC1", "action", "w1"], ["RC2", "settled", null]], [researchOut.textWork("w1")], [researchOut.verifiedError("e1", ["RC1"], "w1")]),
+      research_revision_review: researchOut.revisionReview(7, [["E1", "resolved"]]),
     } as const;
     for (const sample of [researchOut.advisor.runSetup(), researchOut.advisor.paperSetup()]) expect(validateOutput("research_advisor", sample)).toEqual([]);
     for (const name of SCHEMA_NAMES) expect(validateOutput(name, samples[name]), name).toEqual([]);

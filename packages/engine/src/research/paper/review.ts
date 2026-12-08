@@ -1,6 +1,8 @@
 // The paper's review rounds (pure): which version agentduo keeps (PaperOrchestra's rule: the overall score rises, or
 // stays equal with no axis lower), what a review must hold, REVIEW.md, the phase's last answer and its numbers.
 import type { IssueSeverity, Paper, PaperReview, ResearchState } from "../model.js";
+import { available, verdictLine } from "./panel.js";
+import { revisionDoc, revisionLine } from "./revision.js";
 
 export type PaperReviewOut = {
   scores: PaperReview["scores"];
@@ -37,26 +39,67 @@ const scoreLine = (r: PaperReview): string => `${r.overall}/10 (soundness ${r.sc
 
 export function reviewDoc(p: Paper): string {
   const out = ["# Review rounds", "", "_agentduo keeps a revision only when its overall score rises, or stays equal with no axis lower._", ""];
+  const start = p.rebuttal?.revisionStart ?? null;
   for (const r of p.reviews) {
+    if (start && r.version === start) out.push(`_From version ${start}: the revision of version ${p.rebuttal!.readVersion} after the simulated conference review (READER.md)._`, "");
     out.push(`## Version ${r.version}: ${scoreLine(r)}${p.best === r.version ? " — kept" : ""}`, "", `Reviewed by ${r.by}${r.sameCli ? " (on the PI's CLI)" : ""}, ${r.at.slice(0, 16).replace("T", " ")} UTC.`, "", r.summary.trim(), "");
     if (r.issues.length) out.push(...r.issues.map((x) => `- ${x.id} [${x.severity}] ${x.where}: ${x.issue}${x.evidence ? ` (evidence: ${x.evidence})` : ""}`), "");
     const answers = p.versions[r.version]?.answers ?? [];
     if (answers.length) out.push(`The PI's answers in version ${r.version + 1}:`, ...answers.map((a) => `- ${a.issue}: ${a.answer}`), "");
   }
   if (p.stopped) out.push(`**The rounds ended:** ${p.stopped}`, "");
+  if (p.rebuttal?.ended) out.push(`**The revision ended:** ${p.rebuttal.ended}`, "");
   return `${out.join("\n").trimEnd()}\n`;
 }
 
 const paperDir = (s: ResearchState): string => `${(s.written?.dir ?? "").replace(/\\/g, "/")}/paper`;
+
+/** The simulated conference review's sentence (empty when the run had none), with what the revision left. */
+function readerSentence(p: Paper, dir: string): string {
+  if (p.unreviewed) return ` No simulated conference review: ${p.unreviewed}.`;
+  const r = p.rebuttal;
+  if (!r || r.step !== "done") return "";
+  const line = revisionLine(p);
+  return ` The simulated conference review is in [READER.md](${dir}/READER.md): ${verdictLine(r)}.${line ? ` ${line}.` : ""}`;
+}
+
+/** What the advisor is told when the review is in: the panel's verdict, the chair's reasoning, the critic's sorting. */
+export function reviewInSection(s: ResearchState): string {
+  const p = s.paper!;
+  const r = p.rebuttal!;
+  return [
+    `## The simulated review\n${verdictLine(r)}.`,
+    available(r.meta) ? `The chair's reasoning: ${r.meta.reasoning}\nDecisive: ${r.meta.decisive.join(", ") || "none"}; unresolved: ${r.meta.unresolved.join(", ") || "none"}.` : "",
+    revisionDoc(p),
+  ].filter(Boolean).join("\n\n");
+}
+
+/** agentduo's own words for the review_in milestone, when the advisor's turn failed. */
+export function reviewInWords(s: ResearchState): string {
+  const r = s.paper!.rebuttal!;
+  return `The simulated review of version ${r.readVersion} is in: ${verdictLine(r)}.`;
+}
+
+/** What agentduo adds below the advisor's words when the review is in: READER.md, the work proposed, the errors. */
+export function reviewInFacts(s: ResearchState): string {
+  const p = s.paper!;
+  const r = p.rebuttal!;
+  const t = available(r.triage) ? r.triage : null;
+  return [
+    `The reviews, the discussion and the critic's sorting are in [READER.md](${paperDir(s)}/READER.md).`,
+    t?.work.length ? `The work the critic proposes:\n${t.work.map((w) => `- ${w.id} ${w.kind}: ${w.action} (${w.feedback.join(", ")})`).join("\n")}` : "The critic proposes no work.",
+    t?.errors.length ? `Verified errors affecting a claim:\n${t.errors.map((e) => `- ${e.id} (${e.feedback.join(", ")}): ${e.claim}; corrected by ${e.work}`).join("\n")}` : "",
+  ].filter(Boolean).join("\n\n");
+}
 
 /** What agentduo adds below the advisor's words at the run's end: the paper to read, and where the rest is. */
 export function paperFacts(s: ResearchState): string {
   const p = s.paper!;
   const dir = paperDir(s);
   const report = `${(s.written?.dir ?? "").replace(/\\/g, "/")}/REPORT.md`;
-  if (!p.best) return `What the PI wrote is in the run's own folder; the review rounds are in [REVIEW.md](${dir}/REVIEW.md).`;
+  if (!p.best) return `What the PI wrote is in the run's own folder; the review rounds are in [REVIEW.md](${dir}/REVIEW.md).${readerSentence(p, dir)}`;
   return `The paper: [${p.compiled ? "main.pdf" : "main.tex"}](${dir}/${p.compiled ? "main.pdf" : "main.tex"}). The review rounds are in ` +
-    `[REVIEW.md](${dir}/REVIEW.md), and what to check yourself in [REPORT.md](${report}).`;
+    `[REVIEW.md](${dir}/REVIEW.md), and what to check yourself in [REPORT.md](${report}).${readerSentence(p, dir)}`;
 }
 
 /** The run's last answer when the advisor's turn failed: agentduo's words alone. */
@@ -93,5 +136,7 @@ export function paperNumbers(s: ResearchState): string {
     p.reviews.length ? ["| Version | Overall | Soundness | Evidence | Honesty | Clarity | Issues |", "|---|---|---|---|---|---|---|",
       ...p.reviews.map((r) => `| ${r.version} | ${r.overall} | ${r.scores.soundness} | ${r.scores.evidence} | ${r.scores.honesty} | ${r.scores.clarity} | ${r.issues.length} |`)].join("\n") : "",
     p.stopped ? `The rounds ended: ${p.stopped}.` : "",
+    p.rebuttal?.step === "done" ? `Simulated conference review ([READER.md](paper/READER.md)): ${verdictLine(p.rebuttal)}.${revisionLine(p) ? ` ${revisionLine(p)}.` : ""}` : "",
+    p.unreviewed ? `No simulated conference review: ${p.unreviewed}.` : "",
   ].filter(Boolean).join("\n\n");
 }

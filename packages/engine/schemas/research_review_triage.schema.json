@@ -1,0 +1,247 @@
+{
+  "title": "The internal critic's sorting of a simulated review's feedback",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "feedback",
+    "work",
+    "errors",
+    "note"
+  ],
+  "properties": {
+    "feedback": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "disposition",
+          "reason",
+          "work"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "A feedback id of the reviews (RC1…)"
+          },
+          "disposition": {
+            "type": "string",
+            "enum": [
+              "settled",
+              "declined",
+              "action"
+            ],
+            "description": "settled: the response settled it; declined: no work, with the reason; action: it needs work"
+          },
+          "reason": {
+            "type": "string",
+            "description": "Why: what settled it, why it is declined (outside the brief, not an error…), or what it needs"
+          },
+          "work": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The key of the work item it leads to (an action's; a settled question may still lead to a small text clarification); null for none"
+          }
+        }
+      },
+      "description": "Every feedback id, once"
+    },
+    "work": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "key",
+          "kind",
+          "action",
+          "text",
+          "literature",
+          "code",
+          "experiment"
+        ],
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "Your own key (w1, w2…); several feedback ids that ask for one thing share one item"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "text",
+              "literature",
+              "code",
+              "experiment"
+            ]
+          },
+          "action": {
+            "type": "string",
+            "description": "What to do, in a line"
+          },
+          "text": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": false,
+            "required": [
+              "passage",
+              "convey"
+            ],
+            "properties": {
+              "passage": {
+                "type": "string",
+                "description": "The claim or passage to change"
+              },
+              "convey": {
+                "type": "string",
+                "description": "What a corrected passage must convey"
+              }
+            },
+            "description": "For text work, else null"
+          },
+          "literature": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": false,
+            "required": [
+              "ident",
+              "relevance",
+              "where"
+            ],
+            "properties": {
+              "ident": {
+                "type": "string",
+                "description": "The missing work's arXiv id, DOI or URL"
+              },
+              "relevance": {
+                "type": "string",
+                "description": "Why it bears on the paper"
+              },
+              "where": {
+                "type": "string",
+                "description": "Where the paper needs it"
+              }
+            },
+            "description": "For literature work, else null"
+          },
+          "code": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": false,
+            "required": [
+              "experiment",
+              "result",
+              "evidence"
+            ],
+            "properties": {
+              "experiment": {
+                "type": "string",
+                "description": "The experiment's id (I1)"
+              },
+              "result": {
+                "type": "string",
+                "description": "The result it affects"
+              },
+              "evidence": {
+                "type": "string",
+                "description": "The code or log that shows the fault"
+              }
+            },
+            "description": "For code work, else null"
+          },
+          "experiment": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": false,
+            "required": [
+              "parent",
+              "comparison",
+              "claim"
+            ],
+            "properties": {
+              "parent": {
+                "type": "string",
+                "description": "The idea or experiment it extends (I1)"
+              },
+              "comparison": {
+                "type": "string",
+                "description": "The comparison still needed"
+              },
+              "claim": {
+                "type": "string",
+                "description": "The claim of the brief's scope it can settle"
+              }
+            },
+            "description": "For experiment work, else null"
+          }
+        }
+      }
+    },
+    "errors": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "key",
+          "feedback",
+          "claim",
+          "evidence",
+          "location",
+          "check",
+          "work"
+        ],
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "Your own key (e1…)"
+          },
+          "feedback": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The feedback ids that raised it"
+          },
+          "claim": {
+            "type": "string",
+            "description": "The scientific claim the error affects"
+          },
+          "evidence": {
+            "type": "string",
+            "description": "What shows the error: the paper's table or section, a run, a ledger id"
+          },
+          "location": {
+            "type": "string",
+            "description": "Where it stands in the submission"
+          },
+          "check": {
+            "type": "string",
+            "description": "What a corrected version must show for the error to be resolved (deleting or narrowing the claim may)"
+          },
+          "work": {
+            "type": "string",
+            "description": "The key of the work item that corrects it"
+          }
+        }
+      },
+      "description": "Verified errors affecting a scientific claim (a reader's objection or a low rating alone is none)"
+    },
+    "note": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  }
+}

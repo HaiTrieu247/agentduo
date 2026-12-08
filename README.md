@@ -416,7 +416,7 @@ levels and groups) stays as the run started, and new runs take it. Team runs liv
 `/research <question>` in the chat (or `duo research "<question>"`, or **Research** in the composer's menu in VS Code and
 the desktop app) hands a research question to a team of agents, and from then on you talk to its advisor only. Phase 1
 ends with a dossier in your folder. Two more phases can follow, each only when you say so: experiments on the plans
-(phase 2) and a paper on their results (phase 3).
+(phase 2) and a paper on their results, which outside reviewers then review as a conference would (phase 3).
 
 - **The advisor** asks until the question, the scope, what counts as evidence and how to choose between ideas are
   clear, writes a brief, and asks you to approve it. The brief also names the contribution you are after and the
@@ -579,6 +579,24 @@ same, or the advisor's new version) before the PI writes it.
   process at hand, and agentduo keeps a revision only when its score rises. `paper/` (and `REVIEW.md`, the rounds) go
   into the dossier; agentduo never writes an author's name. The run ends with a short message: everything is done, read
   the paper (a link to it); the abstract, the files and what to check yourself are in `REPORT.md`.
+- **The simulated review**, after the paper's rounds, when the team has reviewers (two by default, one on each CLI; with
+  none, the paper ends as above): outsiders who know nothing of the run, each in a fresh session of its own, read the
+  kept version as submitted (the PDF if it compiled, else a reader's copy with the values filled in and the references
+  numbered, plus the supplements the paper setup names) and review it alone under the criteria of the setup's venue
+  (NeurIPS, ICML or ICLR 2026's main track, or NeurIPS standing in for another: a simulation, not the venue). Then as
+  at the venue: NeurIPS's chair writes an initial note, the PI answers every comment (`RC1`…), each reviewer reads the
+  answers and says what is resolved and whether its recommendation changed, and the chair weighs the discussion and
+  recommends accept or reject for that version. A critic on the other CLI sorts the feedback (settled, declined, or
+  work: a passage, a source to cite, a correction of an experiment's code, one more experiment) and marks the verified
+  errors (`E1`…); you approve the revision plan (all, chosen in pages, or skip; with the autopilot, it or you, as you
+  told it once). The work runs as in phases 1 and 2: a source counts only once agentduo looked it up and a critic found
+  it supports the statement; correcting code after its test results were seen is a deviation you allow or refuse; and a
+  result measured again on the test data the reviewers already saw, or by an experiment added after the review
+  (`I1-RC1`, on I1's plan), is exploratory: the paper says so, and the comparison stays unanswered. The PI rewrites from
+  the version the reviewers read. A version with a verified error still open is never exported, even if it scored
+  higher; skipped, or out of rounds with one open, the version read stays as "a draft with unresolved issues", named
+  so wherever it is linked. `paper/READER.md` holds the reviews, the discussion and what the team did after them;
+  `REPORT.md` and the last message give the simulated decision on the version read.
 
 ### The autopilot
 
@@ -664,8 +682,10 @@ call (the chat says which changed); who plays which role, on which CLI, stays as
 `.agentduo/research/roles/<role>/IDENTITY.md` (else the user config's `research/roles/…`, else agentduo's). Research runs
 live in `<runs>/research/<id>/` and need no git repository. The design is in
 [docs/superpowers/specs/2026-11-20-agentduo-research-design.md](docs/superpowers/specs/2026-11-20-agentduo-research-design.md),
-and phases 2 and 3 in
-[docs/superpowers/specs/2026-11-25-agentduo-research-experiments-paper-design.md](docs/superpowers/specs/2026-11-25-agentduo-research-experiments-paper-design.md).
+phases 2 and 3 in
+[docs/superpowers/specs/2026-11-25-agentduo-research-experiments-paper-design.md](docs/superpowers/specs/2026-11-25-agentduo-research-experiments-paper-design.md),
+and the simulated review in
+[docs/superpowers/specs/2026-12-07-agentduo-research-reviewer-design.md](docs/superpowers/specs/2026-12-07-agentduo-research-reviewer-design.md).
 
 ## VS Code extension
 

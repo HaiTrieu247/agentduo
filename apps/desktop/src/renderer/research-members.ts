@@ -1,6 +1,6 @@
 // Settings → Configuration → Research: who plays each research role (research.members). One row per entry of the list,
-// each with its role, CLI, level, model and effort (its own, else its level's: team.levels), how many (scouts, critics
-// and engineers) and a name of its own; the list is checked as you edit it with the engine's own check
+// each with its role, CLI, level, model and effort (its own, else its level's: team.levels), how many (scouts, critics,
+// engineers and reviewers) and a name of its own; the list is checked as you edit it with the engine's own check
 // (`researchConfigErrors`), and saved whole, into the user config or the project's file, through main, which checks it
 // again before it writes. The page's scope ("Apply changes to") says where; a session holds no list of its own.
 import { CLAUDE_EFFORTS, CLAUDE_MODELS, CODEX_EFFORTS, modelName, type ModelChoice } from "@agentduo/engine/chat/commands";
@@ -13,7 +13,7 @@ import { input, select } from "./form-controls.js";
 
 type Cli = ResearchMemberEntry["cli"];
 
-export const ROLE_WORD: Record<ResearchRole, string> = { advisor: "Advisor", pi: "PI", scout: "Scout", critic: "Critic", engineer: "Engineer" };
+export const ROLE_WORD: Record<ResearchRole, string> = { advisor: "Advisor", pi: "PI", scout: "Scout", critic: "Critic", engineer: "Engineer", reviewer: "Reviewer" };
 /** What each role does, in a line (the research design's table). */
 export const ROLE_DUTY: Record<ResearchRole, string> = {
   advisor: "Talks with you: the brief, the ideas to choose from, the summary. Exactly one.",
@@ -21,9 +21,10 @@ export const ROLE_DUTY: Record<ResearchRole, string> = {
   scout: "Surveys a topic and proposes ideas. At least one.",
   critic: "Checks claims against their sources, novelty and plans, on the other CLI than the author's. At least one.",
   engineer: "Writes an experiment's code (phase 2); without one, the scouts do.",
+  reviewer: "Reads the finished paper as an outside conference reviewer, told nothing of the run (phase 3); without one, the paper is not reviewed.",
 };
 /** The roles several members can play (scout-1, scout-2…): the others are one each. */
-const COUNTED: ReadonlySet<ResearchRole> = new Set(["scout", "critic", "engineer"]);
+const COUNTED: ReadonlySet<ResearchRole> = new Set(["scout", "critic", "engineer", "reviewer"]);
 const CLI_WORD: Record<Cli, string> = { claude: "Claude", codex: "Codex" };
 const SCOPE_WORD = { global: "every project (your user config)", project: "this project (.agentduo/config.yaml)" } as const;
 /** The model menu's "Other model…": never a model name, which has no control characters. */

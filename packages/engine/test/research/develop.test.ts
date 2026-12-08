@@ -393,6 +393,70 @@ describe("the develop flow: development on dev, confirmation on test", () => {
     expect(e).toMatchObject({ step: "done", testLooks: 2, verdict: { result: "supported", batch: "B5" }, deviating: null });
   });
 
+  it("a fix of the confirmation sent back goes to its engineer again, with your words; the deviation is recorded once, for the batch that ran", async () => {
+    fake.setScenario(developStart({
+      research_code: [
+        build({ idea: 0.8 }, { idea: 0.8 }),
+        { ...build({ idea: 0.8 }, { idea: 0.78 }), output: researchOut.engineer(DEV_RUNS(), { answers: [{ finding: "f1", answer: "Each seed now draws its own shuffle" }] }) },
+        build({ idea: 0.8 }, { idea: 0.79 }, {}, { "code/SHUFFLE.md": "Each seed's shuffle is drawn from the seed itself." }),
+      ],
+      research_advisor_development: told(),
+      research_run_review: [
+        { output: researchOut.runReview("good") }, { output: researchOut.runReview("good") },
+        { output: researchOut.runReview("fix", [{ key: "f1", severity: "high", protocol: "seeds", issue: "Seed 2 reuses seed 1's shuffle", evidence: "confirm-B4/run.mjs:2" }]) },
+        { output: researchOut.runReview("good") },
+      ],
+    }));
+    const d = decider({
+      Ideas: [{ option: [0] }], "Next phase": [{ option: [0] }], Fixes: [{ option: [0], text: "Fix the shuffle" }],
+      "Batch B5": [{ option: -2, text: "Draw each shuffle from the seed itself" }],
+    });
+    const run = researchRun({ decider: d });
+    stopWhen(run, (e) => e.step === "done" && e.testLooks === 2);
+    expect(await run.run()).toBe("stopped");
+    const s = run.state;
+    const e = s.experiments[0]!;
+    expect(d.asked.map(header).slice(5)).toEqual(["I1 development", "Batch B4", "Fixes", "Batch B5", "Batch B6"]);
+    expect(d.asked[8]!.questions[0]!.options.at(-2)).toMatchObject({ id: "back", label: "Send it back to engineer-1" });
+    // Sent back, B5 ran nothing; its engineer proposed again from code/ as it left it, with your words and the deviation's.
+    expect(s.batches.slice(3).map((b) => [b.id, b.kind, b.by, b.decision])).toEqual([
+      ["B4", "confirm", "agentduo", "local"], ["B5", "confirm", "engineer-1", "skip"], ["B6", "confirm", "engineer-1", "local"],
+    ]);
+    expect(s.runs.filter((r) => r.batch === "B5").every((r) => r.state === "skipped")).toBe(true);
+    const again = fake.calls("research_code")[2]!.prompt;
+    expect(again).toContain("## The user sent the last batch back\nDraw each shuffle from the seed itself");
+    expect(again).toContain("## What the user said, allowing the deviation\nFix the shuffle");
+    // One deviation and one exposure, for the batch that ran: B6, with the audit's finding and every file changed from v1.
+    expect(s.deviations).toEqual([expect.objectContaining({ id: "D1", idea: "I1" })]);
+    expect(s.deviations[0]!.text).toContain("the audit's findings f1; files changed from v1: SHUFFLE.md, scores.json; the verdict before it: supported (B4); B6 runs it");
+    expect(s.exposures).toEqual([expect.objectContaining({ id: "X1", by: "the deviation you allowed (D1)" })]);
+    expect(s.batches.find((b) => b.id === "B6")!.deviation).toMatchObject({ why: "audit", words: "Fix the shuffle", recorded: true });
+    expect(e).toMatchObject({ step: "done", testLooks: 2, verdict: { result: "supported", batch: "B6" }, deviating: null });
+  });
+
+  it("a fix of the confirmation skipped records no deviation: the experiment ends with none, and nothing is left to fix", async () => {
+    fake.setScenario(developStart({
+      research_code: [
+        build({ idea: 0.8 }, { idea: 0.8 }),
+        { ...build({ idea: 0.8 }, { idea: 0.78 }), output: researchOut.engineer(DEV_RUNS(), { answers: [{ finding: "f1", answer: "Each seed now draws its own shuffle" }] }) },
+      ],
+      research_advisor_development: told(),
+      research_run_review: [
+        { output: researchOut.runReview("good") }, { output: researchOut.runReview("good") },
+        { output: researchOut.runReview("fix", [{ key: "f1", severity: "high", protocol: "seeds", issue: "Seed 2 reuses seed 1's shuffle", evidence: "confirm-B4/run.mjs:2" }]) },
+      ],
+    }));
+    const d = decider({ Ideas: [{ option: [0] }], "Next phase": [{ option: [0] }], Fixes: [{ option: [0], text: "Fix the shuffle" }], "Batch B5": [{ option: -1 }] });
+    const run = researchRun({ decider: d });
+    stopWhen(run, (e) => e.step === "done" && run.state.batches.some((b) => b.id === "B5" && b.decision === "skip"));
+    expect(await run.run()).toBe("stopped");
+    const s = run.state;
+    expect(s.deviations).toEqual([]);
+    expect(s.exposures ?? []).toEqual([]);
+    expect(s.experiments[0]).toMatchObject({ step: "done", deviating: null, verdict: null, ended: "you skipped B5" });
+    expect(fake.calls("research_code")).toHaveLength(2);
+  });
+
   it("stops a confirmation whose saved copy changed until the run resumes with it whole", async () => {
     fake.setScenario(developStart({ research_code: [build({ idea: 0.8 }, { idea: 0.8 })], research_advisor_development: told() }));
     let original = "";

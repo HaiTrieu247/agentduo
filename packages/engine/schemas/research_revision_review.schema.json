@@ -1,0 +1,119 @@
+{
+  "title": "A critic's review of a revision after the simulated conference review",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "scores",
+    "overall",
+    "issues",
+    "summary",
+    "errors"
+  ],
+  "properties": {
+    "scores": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "soundness",
+        "evidence",
+        "honesty",
+        "clarity"
+      ],
+      "properties": {
+        "soundness": {
+          "type": "integer",
+          "description": "1 to 10"
+        },
+        "evidence": {
+          "type": "integer",
+          "description": "1 to 10"
+        },
+        "honesty": {
+          "type": "integer",
+          "description": "1 to 10"
+        },
+        "clarity": {
+          "type": "integer",
+          "description": "1 to 10"
+        }
+      }
+    },
+    "overall": {
+      "type": "integer",
+      "description": "1 to 10"
+    },
+    "issues": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "key",
+          "severity",
+          "issue",
+          "where",
+          "evidence"
+        ],
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "Your own key"
+          },
+          "severity": {
+            "type": "string",
+            "enum": [
+              "critical",
+              "high",
+              "medium",
+              "low"
+            ]
+          },
+          "issue": {
+            "type": "string"
+          },
+          "where": {
+            "type": "string",
+            "description": "The section, or the sentence's first words"
+          },
+          "evidence": {
+            "type": "string",
+            "description": "What shows it: a file, a run, a ledger id, or the paper's words"
+          }
+        }
+      }
+    },
+    "summary": {
+      "type": "string"
+    },
+    "errors": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "status",
+          "grounds"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "A verified error's id (E1…)"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "resolved",
+              "open"
+            ]
+          },
+          "grounds": {
+            "type": "string",
+            "description": "What this version's text, tables and cited evidence show"
+          }
+        }
+      },
+      "description": "Every verified error, once: its status in this version"
+    }
+  }
+}

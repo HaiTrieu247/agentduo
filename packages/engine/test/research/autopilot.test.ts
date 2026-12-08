@@ -53,7 +53,8 @@ describe("the autopilot's form", () => {
   });
 
   it("turns the answers into the autopilot, or says what is missing", () => {
-    expect(parseForm(form(), AT)).toEqual(autopilot());
+    // Who approves a simulated review's revision plan is not asked yet (null); an older autopilot has no such field.
+    expect(parseForm(form(), AT)).toEqual(autopilot({ revisions: null }));
     expect(parseForm(form({ where: answer("where", ["remote"], "gpu1:runs; source venv/bin/activate"), compute: answer("compute", ["h12"], "20 h, 2 at once") }), AT))
       .toMatchObject({ place: "remote", remote: { host: "gpu1", dir: "runs", setup: "source venv/bin/activate" }, hours: 20, runMinutes: 120, parallel: 2 });
     expect(parseForm(form({ budget: answer("budget", [], "$30"), paper: answer("paper", ["anon"], "Vietnamese, 8 pages") }), AT))

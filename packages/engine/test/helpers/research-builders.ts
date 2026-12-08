@@ -89,7 +89,8 @@ export const researchOut = {
       data: "Downloaded into data/ of each experiment", max_run_minutes: 10, max_compute_hours: null, notes: null, ...over,
     } } }),
     paperSetup: (over: Record<string, unknown> = {}) => ({ message: "Here is how the paper would be written.", action: { kind: "paper_setup" as const, paper_setup: {
-      template: null, documentclass: null, language: "English", pages: null, anonymous: true, compile: false, notes: null, ...over,
+      template: null, documentclass: null, language: "English", pages: null, anonymous: true, compile: false, notes: null,
+      venue: "neurips-2026", proxy: null, contribution: "General", supplements: [], ...over,
     } } }),
   },
   /** An experiment's contract: accuracy (higher is better) of `idea` against `baseline`, two seeds; the evaluator is score.mjs. */
@@ -157,6 +158,56 @@ export const researchOut = {
       { kind: "conclusion", title: "Conclusion", latex: "The hypothesis is \\res{I1.verdict} \\ev{R3}." },
     ],
     answers: [], note: null, ...over,
+  }),
+  /** A reviewer's first reading under NeurIPS 2026: every criterion 3, one decisive problem (c1) and a question (c2). */
+  reader: (over: Record<string, unknown> = {}) => ({
+    summary: "The paper asks whether a streaming predictor can keep less in memory at the same quality, and finds it can on one stream.",
+    criteria: ["quality", "clarity", "significance", "originality"].map((id) => ({ id, judgment: `The ${id} is adequate.`, locator: "Section Results", score: 3 })),
+    strengths: ["A clear question"], weaknesses: ["One stream only"],
+    comments: [
+      { key: "c1", kind: "problem", severity: "major", location: "Section Results", grounds: "Only one stream is measured", affects: true, resolve: "Results on a second stream" },
+      { key: "c2", kind: "question", severity: "minor", location: "Section Setup", grounds: "", affects: false, resolve: "Whether both runs used the same seeds" },
+    ],
+    related: [], recommendation: 4, rationale: "Sound but narrow", decisive: ["c1"], confidence: 3, confidence_reason: "I read every section", limitations: [], ethics_concerns: [],
+    ...over,
+  }),
+  /** A reviewer's final reading: each of `points` with its status. */
+  readerFinal: (points: Array<[string, "resolved" | "partly" | "open"]>, over: Record<string, unknown> = {}) => ({
+    points: points.map(([id, status]) => ({ id, status, grounds: `As the submission shows (${id})` })), recommendation: 4, confidence: 3, confidence_reason: "I reread the results",
+    changed: "The response did not change the evidence", ...over,
+  }),
+  chairNote: (ids: string[] = ["RC1"]) => ({ note: "The decisive question is the breadth of the evidence.", decisive: ids.map((id) => ({ id, why: "It bounds the claim", change: "A second stream" })) }),
+  /** The PI's response: each of `answers` as [id, kind, location]. */
+  authorResponse: (answers: Array<[string, "pointer" | "clarification" | "error" | "future_work" | "rebuttal", string | null]>) => ({
+    answers: answers.map(([id, kind, location]) => ({ id, kind, answer: `Our answer to ${id}`, location })), note: null,
+  }),
+  metaReview: (over: Record<string, unknown> = {}) => ({
+    agreement: "Both find the question clear.", disagreements: [], decisive: ["RC1"], unresolved: [], recommendation: "reject", reasoning: "The evidence is narrower than the claim.", ...over,
+  }),
+  /** The critic's sorting: each feedback id with its disposition and the work key it leads to. */
+  triage: (feedback: Array<[string, "settled" | "declined" | "action", string | null]>, work: Array<Record<string, unknown>> = [], errors: Array<Record<string, unknown>> = []) => ({
+    feedback: feedback.map(([id, disposition, w]) => ({ id, disposition, reason: `As the discussion shows for ${id}`, work: w })), work, errors, note: null,
+  }),
+  textWork: (key: string, action = "Correct the abstract's claim") => ({
+    key, kind: "text", action, text: { passage: "The abstract's claim of every stream", convey: "The loss on one stream that Table 2 shows" }, literature: null, code: null, experiment: null,
+  }),
+  literatureWork: (key: string, ident: string, action = "Cite the work the reviewer named") => ({
+    key, kind: "literature", action, text: null, literature: { ident, relevance: "It measures the same bias", where: "Related work" }, code: null, experiment: null,
+  }),
+  codeWork: (key: string, experiment = "I1", action = "Correct the scoring of the idea's runs") => ({
+    key, kind: "code", action, text: null, literature: null, code: { experiment, result: "The idea's accuracy", evidence: "code/run.mjs adds the seed to the score" }, experiment: null,
+  }),
+  experimentWork: (key: string, parent = "I1", action = "Run the ablation the reviewer asked for") => ({
+    key, kind: "experiment", action, text: null, literature: null, code: null,
+    experiment: { parent, comparison: "The idea against the baseline with one swap only", claim: "Swapping twice is what removes the bias" },
+  }),
+  verifiedError: (key: string, feedback: string[], work: string) => ({
+    key, feedback, claim: "The method preserves quality on every stream", evidence: "Table 2 shows a loss on blocks", location: "Abstract", check: "The abstract states the loss on blocks", work,
+  }),
+  /** A review of a revision: the usual review, and each verified error's status in it. */
+  revisionReview: (overall = 6, errors: Array<[string, "resolved" | "open"]> = [], over: Record<string, unknown> = {}) => ({
+    scores: { soundness: overall, evidence: overall, honesty: overall, clarity: overall }, overall, issues: [], summary: "The revision reads well.",
+    errors: errors.map(([id, status]) => ({ id, status, grounds: `What this version shows for ${id}` })), ...over,
   }),
   paperReview: (overall = 6, over: Record<string, unknown> = {}) => ({
     scores: { soundness: overall, evidence: overall, honesty: overall, clarity: overall }, overall,

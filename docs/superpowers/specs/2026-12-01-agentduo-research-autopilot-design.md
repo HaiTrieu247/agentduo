@@ -6,7 +6,10 @@ review gates were skipped at the user's request. Amended 2026-12-07 by
 `2026-12-07-agentduo-research-develop-confirm-design.md`: in the develop flow the run setup approves the evaluator
 check, the asset batch and every development batch; the autopilot answers the confirm, extended and follow-up batches as
 a full batch, and development's question by its rule (the dev target met: Confirm; stalled: Change direction the first
-time, Confirm the second). It never grants a confirmation's fix, which is a deviation.
+time, Confirm the second). It never grants a confirmation's fix, which is a deviation. Amended 2026-12-07 again by
+`2026-12-07-agentduo-research-reviewer-design.md`: when a reviewer is in the team, it asks once (after its form and the
+SSH key) whether it or you approve a simulated review's revision plan (`revisions`); it approves all only when you let
+it, and never answers the correction of an experiment's code after its test results were seen (a deviation, yours).
 
 ## Problem
 

@@ -1,0 +1,57 @@
+{
+  "title": "The authors' response to the reviews",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "answers",
+    "note"
+  ],
+  "properties": {
+    "answers": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "kind",
+          "answer",
+          "location"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The RC id answered"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "pointer",
+              "clarification",
+              "error",
+              "future_work",
+              "rebuttal"
+            ],
+            "description": "pointer: the submission already shows it (give its location); clarification; error: you acknowledge it; future_work: a promise (no measured outcome); rebuttal: you disagree, with reasons"
+          },
+          "answer": {
+            "type": "string"
+          },
+          "location": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Where in the submission as submitted (a section title, an appendix, a table, a supplementary file); null: none"
+          }
+        }
+      }
+    },
+    "note": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  }
+}

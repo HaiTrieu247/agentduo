@@ -141,15 +141,20 @@ export interface PaperComparison {
  * The brief's comparisons for a paper on the chosen experiments, from the latest evidence: answered when every
  * experiment its answer rests on is chosen; open otherwise (missing, open, or resting on an experiment left out).
  */
-export function paperComparisons(s: { evidence?: EvidenceVersion[]; followups?: Followup[] }, comparisons: readonly BriefComparison[], ideas: readonly string[]): PaperComparison[] {
+export function paperComparisons(s: { evidence?: EvidenceVersion[]; followups?: Followup[]; experiments?: Experiment[] }, comparisons: readonly BriefComparison[], ideas: readonly string[]): PaperComparison[] {
   const last = s.evidence?.at(-1);
   if (!last) return [];
+  // An answer resting on an exploratory verdict (test information informed what ran on the same held-out data, as a
+  // correction after the results were seen) leaves the independent comparison unanswered.
+  const exploratory = (i: string) => s.experiments?.find((e) => e.idea === i)?.verdict?.exploratory;
   return comparisons.map((q) => {
     const x = last.entries.find((y) => y.comparison === q.id);
     const base = { id: q.id, question: q.question, experiments: x?.experiments ?? [], runs: x?.runs ?? [], result: x?.result ?? null };
-    if (x?.status === "answered" && x.experiments.every((i) => ideas.includes(i))) return { ...base, status: "answered" as const, text: x.text };
+    const seen = x?.experiments.filter((i) => exploratory(i)) ?? [];
+    if (x?.status === "answered" && !seen.length && x.experiments.every((i) => ideas.includes(i))) return { ...base, status: "answered" as const, text: x.text };
     const left = x?.experiments.filter((i) => !ideas.includes(i)) ?? [];
     const why = !x ? "no experiment answered it"
+      : x.status === "answered" && seen.length ? `${seen.join(", ")}'s verdict is exploratory (${seen.map((i) => exploratory(i)).join("; ")}): the independent comparison stays unanswered`
       : x.status === "answered" ? `the experiments that answer it (${left.join(", ")}) are left out of this paper`
       : x.status === "missing" ? `a measurement it needs is missing (${x.missing.map((m) => `${m.experiment} ${m.run} ${m.metric}`).join("; ")}${(s.followups ?? []).filter((f) => f.items.some((i) => x.missing.some((m) => itemKey(m) === itemKey(i)))).map((f) => `; ${f.id} ${f.state}${f.outcome ? `: ${f.outcome}` : ""}`).join("")})`
       : x.text;

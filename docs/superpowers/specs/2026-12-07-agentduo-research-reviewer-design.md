@@ -1,6 +1,9 @@
 # agentduo: Simulated conference review of a research paper
 
-Status: proposed, not implemented. Builds on the [experiments and paper design](2026-11-25-agentduo-research-experiments-paper-design.md),
+Status: implemented 2026-12-07 (the plan, `docs/superpowers/plans/2026-12-07-research-reviewer.md`, records the
+decisions taken while building it: feedback ids are `RC1`, `RC2`… rather than `F…`, which develop–confirm's follow-ups
+already own, so a review experiment is `I1-RC5`; it keeps `e.idea` as its own id and reaches its parent's plan through
+`planIdea`). Builds on the [experiments and paper design](2026-11-25-agentduo-research-experiments-paper-design.md),
 [autopilot](2026-12-01-agentduo-research-autopilot-design.md) and [develop then confirm](2026-12-07-agentduo-research-develop-confirm-design.md)
 (implemented 2026-12-07: a `code` item after the confirmation is a deviation, an `experiment` item a new experiment
 through that flow, and the submission's results carry their origin from `resultEntries`).

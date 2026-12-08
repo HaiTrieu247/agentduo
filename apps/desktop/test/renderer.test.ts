@@ -172,7 +172,7 @@ describe("settings editors", () => {
   });
   it("names the research members as a run does, and says in words what stops research from starting", () => {
     const levels = structuredClone(TEAM_DEFAULTS.levels);
-    expect(researchNames(RESEARCH_DEFAULTS.members)).toEqual([["advisor"], ["pi"], ["scout-1"], ["scout-2"], ["critic-1"], ["critic-2"], ["engineer-1"], ["engineer-2"]]);
+    expect(researchNames(RESEARCH_DEFAULTS.members)).toEqual([["advisor"], ["pi"], ["scout-1"], ["scout-2"], ["critic-1"], ["critic-2"], ["engineer-1"], ["engineer-2"], ["reviewer-1"], ["reviewer-2"]]);
     expect(researchNames([{ role: "scout", level: "mid", cli: "claude", count: 2 }, { role: "scout", level: "mid", cli: "codex", name: "reader" }, { role: "scout", level: "mid", cli: "codex" }]))
       .toEqual([["scout-1", "scout-2"], ["reader"], ["scout-3"]]);
     expect(researchReadiness(RESEARCH_DEFAULTS.members, levels)).toEqual({ messages: [], rows: new Map() });

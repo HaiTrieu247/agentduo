@@ -3,7 +3,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { atomicWrite, slugify, stamp } from "../workflow/state.js";
-import type { ResearchBrief, ResearchState } from "./model.js";
+import type { Experiment, IdeaPlan, ResearchBrief, ResearchState } from "./model.js";
 
 export const RESEARCH_STATE_VERSION = 1;
 
@@ -35,6 +35,11 @@ export const nextSeq = (state: ResearchState): number => ++state.seq;
 
 export const latestBrief = (state: ResearchState): ResearchBrief | null => state.briefs.at(-1) ?? null;
 export const approvedBrief = (state: ResearchState): ResearchBrief | null => state.briefs.find((b) => b.version === state.approvedBrief) ?? null;
+
+/** The idea whose plan an experiment follows: its own, or, for one a simulated review added (I1-RC5), its parent's. */
+export const planIdea = (e: Pick<Experiment, "idea" | "review">): string => e.review?.parent ?? e.idea;
+/** An experiment's plan (its parent's, for one a simulated review added). */
+export const planOf = (state: ResearchState, e: Pick<Experiment, "idea" | "review">): IdeaPlan | undefined => state.plans.find((p) => p.idea === planIdea(e));
 
 export class ResearchStore {
   readonly dir: string;
@@ -121,4 +126,16 @@ export class ResearchStore {
       atomicWrite(path, text);
     }
   }
+}
+
+/**
+ * An experiment the approved work of a simulated review reopened or added, while that work goes on (phase 3): phase 2's
+ * steps run for it, and for no other experiment.
+ */
+export function reworking(s: ResearchState, e: Pick<Experiment, "idea">): boolean {
+  const r = s.paper?.rebuttal;
+  const t = r?.triage;
+  if (s.stage !== 3 || r?.step !== "working" || !t || "unavailable" in t || !r.approved) return false;
+  const approved = new Set(r.approved.work);
+  return t.work.some((w) => approved.has(w.id) && w.outcome === null && w.links?.experiment === e.idea);
 }

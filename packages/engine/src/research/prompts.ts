@@ -20,6 +20,7 @@ export interface ResearchParts extends SessionPrompt {
 const ROLE_WORDS = {
   advisor: "talks with the user", pi: "plans the survey, writes the gaps, the plans, the contracts and the paper", scout: "surveys topics and proposes ideas",
   critic: "checks the others' work", engineer: "writes the experiments' code and proposes their runs",
+  reviewer: "reads the finished paper as an outside conference reviewer, told nothing of the run",
 } as const;
 
 const header = (kind: string, m: ResearchMember) => `[orchestrator-role: research_${kind}]\n[agentduo-member: ${m.name}]\n`;
@@ -120,11 +121,13 @@ export type AdvisorOccasion = { kind: "conversation" } | { kind: "ideas" } | { k
   | { kind: "report" } | { kind: "run_setup" } | { kind: "paper_setup" }
   /** A milestone to tell you about: batches handed over (`batches`: their ids, as `Batch.handover` holds them), a phase's end. */
   | { kind: "handover"; batches: string } | { kind: "experiments_done" } | { kind: "paper_done" }
+  /** The simulated review of the paper is in, and the critic sorted its feedback: you are asked the revision plan once it is told. */
+  | { kind: "review_in" }
   /** Development of an experiment reached a stop (the dev target met, or stalled): you are asked what next once it is told. */
   | { kind: "development"; idea: string };
 
 /** The occasions on which the advisor tells you of a milestone: its message is required, and agentduo adds the facts and links below it. */
-export const MILESTONES = ["handover", "experiments_done", "paper_done", "development"] as const;
+export const MILESTONES = ["handover", "experiments_done", "paper_done", "development", "review_in"] as const;
 export const isMilestone = (o: AdvisorOccasion): o is Extract<AdvisorOccasion, { kind: (typeof MILESTONES)[number] }> =>
   (MILESTONES as readonly string[]).includes(o.kind);
 
@@ -184,13 +187,21 @@ const AUTO_SETUP = "The user went on to the experiments with the autopilot (its 
   "before the runs) and where the data comes from, as the user said or as a careful researcher " +
   "would choose; the code's form: scripts. agentduo approves it as you write it.";
 
+const REVIEW_VENUES = "neurips-2026 (NeurIPS 2026 Main Track), icml-2026 (ICML 2026 Main Track), iclr-2026 (ICLR 2026 Conference)";
+
 const AUTO_PAPER = "The autopilot drives (its section below): ask nothing. Write the paper setup now (action paper_setup) from what the user " +
   "said of the paper: LaTeX's article unless they named a template; the language they asked for, else English; their page limit, else none; " +
-  "anonymous when they said so; compiled here with latexmk when this machine has it. agentduo approves it as you write it.";
+  "anonymous when they said so; compiled here with latexmk when this machine has it; reviewed under the criteria of the venue they named when it " +
+  `is one of agentduo's (${REVIEW_VENUES}), else neurips-2026 (with the venue they named as its proxy), and for neurips-2026 the contribution ` +
+  "type the paper claims; no supplements unless they named some. agentduo approves it as you write it.";
 
 const PAPER_HOW = "Ask (action questions) what you need to know first, unless the user's words already say it: a venue's template (a folder " +
   "or a .cls file of theirs), else LaTeX's article; the language; the page limit; anonymous authors or none written (agentduo never writes a name); " +
-  "and whether agentduo compiles it here with latexmk. Then write the paper setup (action paper_setup); agentduo asks the user to approve it.";
+  "and whether agentduo compiles it here with latexmk. When the team has reviewers, a simulated conference review reads the kept version under " +
+  `one venue's criteria (venue: ${REVIEW_VENUES}): the venue the user named, else neurips-2026; a venue without a preset is named as the ` +
+  "proxy the rubric stands in for. For neurips-2026, the contribution type the paper claims (General, Theory, Use-Inspired, Concept & " +
+  "Feasibility, Negative Results: a refuted hypothesis is Negative Results). Supplements: files of the dossier the reviewers get beside the " +
+  "paper, only those the user designates. Then write the paper setup (action paper_setup); agentduo asks the user to approve it.";
 
 const OCCASION_TASK: { [K in AdvisorOccasion["kind"]]: (s: ResearchState, o: Extract<AdvisorOccasion, { kind: K }>) => string } = {
   run_setup: (s) => (autopiloted(s) ? AUTO_SETUP : `The user chose to go on to the experiments (above). Find out how and where to run them. ${SETUP_HOW}`),
@@ -253,6 +264,10 @@ const OCCASION_TASK: { [K in AdvisorOccasion["kind"]]: (s: ResearchState, o: Ext
     "what came of each experiment: its verdict as agentduo computed it, the numbers it rests on, and what that means for the research question and " +
     "for a paper. The verdicts are agentduo's: never change one or give another. agentduo adds its verdict lines and the links below your words, " +
     "then asks whether to go on to the paper.",
+  review_in: () => "The simulated conference review of the paper is in, and the critic sorted its feedback (above). Tell the user (message), in their " +
+    "language and briefly: what the reviewers and the chair concluded (a simulation of the venue's criteria, not the venue), the concerns that decided " +
+    "it, and the work the critic proposes with the feedback it answers (by id), saying which correct a verified error. agentduo adds the link to " +
+    "READER.md below your words and then asks the user which work to do: do not choose for them, and promise no result.",
   paper_done: (s) => (s.paper?.best
     ? "The paper is written (above), and the run is done. Tell the user (message), in their language and in a sentence or two, that everything is " +
       "done and that they should read the paper. agentduo adds the link below your words: do not repeat the abstract or the review rounds."
@@ -316,7 +331,10 @@ export function surveyPrompt(p: ResearchParts & { brief: ResearchBrief; topic: T
   return render([
     ...frame(fixing ? "fix" : "survey", p, p.brief),
     sourcesPart(s.sources),
-    `## Your topic: ${t.id} · ${t.title}${t.gap ? ` (a survey again, for gap ${t.gap})` : ""}\nQuestions:\n${t.questions.map((q) => `- ${q}`).join("\n")}`,
+    `## Your topic: ${t.id} · ${t.title}${t.gap ? ` (a survey again, for gap ${t.gap})` : ""}\nQuestions:\n${t.questions.map((q) => `- ${q}`).join("\n")}` +
+      (t.review ? `\nThe reviewers of the paper asked for this work (${t.review.feedback.join(", ")}). Find it by its identifier and give it as a source ` +
+        "with that identifier; report what it says that bears on the paper, each statement citing it, and say so plainly when you cannot find it or it " +
+        "does not say what the reviewers expect. agentduo looks it up and a critic checks your statements before the paper may cite it." : ""),
     fixing
       ? `## Statements to fix\nA critic, or agentduo's own check, found these unsupported:\n${fixing.map((c) => `${claimLine(c)}${c.check.note ? `\n  why: ${c.check.note}` : ""}`).join("\n")}\n` +
         "Correct each one (a statement with replaces: its id, citing what really supports it) or withdraw it (withdrawn). Report nothing else; " +

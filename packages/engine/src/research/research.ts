@@ -25,7 +25,7 @@ import { configLimits, describeLimit, reachedLimits, type BudgetUsage } from "..
 import { attachmentLines } from "../workflow/prompts.js";
 import { slugify } from "../workflow/state.js";
 import { gapsDone, ideasChecked, liveIdea, rankable, researchJobKey, researchJobs, surveyDone, toCheck, toFix, type ResearchJob } from "./board.js";
-import { addClaims, recheckClaims, rewriteMarkers } from "./claims.js";
+import { addClaims, recheckClaims, refuteMechanical, rewriteMarkers } from "./claims.js";
 import { keptIssue, PLAN_PARTS, reviewContext } from "./revisions.js";
 import { researchConfigErrors, researchMembers, researchProfile, UNTIL_AGREED, type ResearchMember } from "./config.js";
 import { ROLE_IDENTITIES } from "./defaults.js";
@@ -37,20 +37,21 @@ import type { Cli, Gap, Idea, IdeaPlan, PlanIssue, ResearchBrief, ResearchJobRec
 import { RESEARCH_ROLES } from "./config.js";
 import { aggregate } from "./ranking.js";
 import {
-  advisorActions, advisorPrompt, autopiloted, briefSection, critiquePrompt, dossierSection, frozenPlansSection, gapCheckPrompt, gapsPrompt, ideasPrompt, isMilestone, noveltyPrompt,
+  advisorActions, advisorPrompt, autopiloted, briefSection, critiquePrompt, dossierSection, frozenPlansSection, gapCheckPrompt, gapsPrompt, ideasPrompt, isMilestone, MILESTONES, noveltyPrompt,
   planPrompt, rankedSection, rankingPrompt, searchSection, supportPrompt, surveyPrompt, topicsPrompt, type AdvisorOccasion, type JobFailure, type ResearchParts,
 } from "./prompts.js";
 import { batchRuns, stoppedAtFixes } from "./experiments/contract.js";
 import { awayText, batchLines, envLines, experimentsAnswer, experimentsFacts, verdictsSection } from "./experiments/render.js";
-import { paperAnswer, paperFacts } from "./paper/review.js";
+import { paperAnswer, paperFacts, reviewInFacts, reviewInSection, reviewInWords } from "./paper/review.js";
 import { approvedSetup, contractContested, Experiments, handoverKey, killRuns, latestSetup, stepLine, thisMachine, type StageHost } from "./experiments/stage.js";
-import { latestPaperSetup, PaperStage } from "./paper/stage.js";
+import { latestPaperSetup, PaperStage, reviewInKey } from "./paper/stage.js";
+import { ReviewWork } from "./paper/work.js";
 import { outOfRounds } from "./rounds.js";
 import { addSources, resolveSources } from "./sources.js";
 import { approvedBrief, latestBrief, nextSeq, nowIso, ResearchStore } from "./state.js";
 import {
   AUTOPILOT, autopilotAnswers, autopilotOption, autopilotSection, autopilotSetup, autopilotText, awaitsServer, formQuestions, guideSystem, KEY_GUIDE, KEY_LOCAL,
-  KEY_OFF, keyQuestion, parseForm, parseRemote, placeText, RETRY_MINUTES, sshGuide,
+  KEY_OFF, keyQuestion, OWNER_AUTOPILOT, parseForm, parseRemote, placeText, RETRY_MINUTES, revisionsQuestion, sshGuide,
 } from "./autopilot.js";
 import {
   advisorProblems, critiqueProblems, gapCheckProblems, gapsProblems, ideasProblems, noveltyProblems, PITCH_MAX, planProblems, rankingProblems, revisedPlan, supportProblems, surveyProblems,
@@ -125,6 +126,9 @@ export function waitingText(kind: ResearchWaiting["kind"]): string {
     case "paper_setup": return "approval of the paper setup";
     case "autopilot": return "answers to the autopilot's form";
     case "ssh_key": return "answer about the SSH key to the autopilot's server";
+    case "revision": return "decision on the revision plan after the simulated review";
+    case "revision_owner": return "answer about who approves the revision plan";
+    case "correction": return "decision on correcting an experiment's code after its test results were seen";
   }
 }
 
@@ -162,6 +166,8 @@ export class ResearchRun {
   private readonly env: NodeJS.ProcessEnv;
   private readonly experiments: Experiments;
   private readonly paper: PaperStage;
+  /** The work a simulated review's revision plan approved, beyond text (phase 3). */
+  private readonly work: ReviewWork;
 
   constructor(private readonly o: ResearchRunOptions) {
     this.env = o.env ?? process.env;
@@ -181,6 +187,7 @@ export class ResearchRun {
     const host = this.stageHost();
     this.experiments = new Experiments(host);
     this.paper = new PaperStage(host, o.latexmk ? { latexmk: o.latexmk } : {});
+    this.work = new ReviewWork(host, this.experiments);
   }
 
   /** What phases 2 and 3 get of the run. */
@@ -571,13 +578,7 @@ export class ResearchRun {
     if (s.approvedBrief === null) return false;
     // A statement whose pointers agentduo's own check refutes (a source that does not exist, another work) is unsupported
     // without a critic: its author gets its turn to fix it.
-    let refuted = false;
-    for (const c of s.claims) {
-      if (c.withdrawn || c.check.status !== "unchecked" || !c.mechanical.length || !c.sources.every((r) => s.sources.find((x) => x.id === r.source)?.check.at != null)) continue;
-      c.check = { status: "unsupported", basis: "none", by: "agentduo", sameCli: false, note: c.mechanical.join("; ") };
-      refuted = true;
-    }
-    if (refuted) {
+    if (refuteMechanical(s.claims, s.sources)) {
       this.save();
       this.ledger();
       return true;
@@ -628,6 +629,13 @@ export class ResearchRun {
         return true;
       }
       return s.answered.includes(2) && s.told.includes("phase 2") && !s.waiting ? this.gateOrDone(2) : false;
+    }
+    // A simulated review's approved work: its items start, the experiments it reopened or added take phase 2's steps, and
+    // each item's outcome is recorded once its work ended (the rewrite starts after the last).
+    if (this.work.active()) {
+      if (this.work.start()) return true;
+      if (this.experiments.advance(advisorBusy)) return true;
+      if (this.work.settle(new Set(this.loop.running.keys()))) return true;
     }
     // Your words not yet read by the advisor (at the gate, or on the setup) may change the paper setup: it is asked after them.
     const unread = s.messages.length > s.advisorSeen && s.messages.at(-1)!.from === "user";
@@ -1082,6 +1090,9 @@ export class ResearchRun {
     else if (kind === "develop") this.experiments.developDecided(subject, a);
     else if (kind === "run_setup" || kind === "batch" || kind === "upload") this.experiments.decide(kind, subject, a);
     else if (kind === "paper_setup") this.paper.decide(kind, a);
+    else if (kind === "revision") this.paper.revisionDecided(response.answers, this.autoIds.has(request.id));
+    else if (kind === "revision_owner") this.revisionOwnerAnswered(a);
+    else if (kind === "correction") this.work.decide(subject, response.answers);
     else if (kind === "dossier") {
       if (approve) {
         this.writeIntoWorkspace();
@@ -1181,6 +1192,22 @@ export class ResearchRun {
   }
 
   /** The SSH key question is owed: the autopilot waits for its server, the key is not said ready, and nothing else waits. */
+  /** Who approves a simulated review's revision plan is owed: the form (and the SSH key) settled, a reviewer in the team, nothing waiting. */
+  private ownerOwed(): boolean {
+    const s = this.state;
+    const ap = s.autopilot;
+    return !!ap?.on && ap.revisions === null && !awaitsServer(s) && !s.waiting && this.members.some((m) => m.role === "reviewer");
+  }
+
+  /** Your answer: you approve the revision plan, or the autopilot does (Approve all). */
+  private revisionOwnerAnswered(a: ClarificationAnswer): void {
+    const ap = this.state.autopilot;
+    if (!ap) return;
+    ap.revisions = a.optionIds[0] === OWNER_AUTOPILOT ? "autopilot" : "user";
+    this.state.decisions.push({ kind: "autopilot", at: nowIso(), text: ap.revisions === "autopilot" ? "let the autopilot approve the revision plan" : "kept the revision plan yours to approve" });
+    if (a.otherText?.trim()) this.userWords(`(about the revision plan's approval) ${a.otherText.trim()}`);
+  }
+
   private keyOwed(): boolean {
     const s = this.state;
     return awaitsServer(s) && !s.autopilot!.held && !s.autopilot!.keyReady && !s.waiting;
@@ -1404,6 +1431,15 @@ export class ResearchRun {
     }
     if (s.stage === 3) {
       if (s.answered.includes(3) && !s.told.includes("phase 3")) return { kind: "paper_done" };
+      // The experiments a simulated review's work reopened or added have phase 2's milestones.
+      if (this.work.active()) {
+        const handed = this.experiments.untold();
+        if (handed) return { kind: "handover", batches: handed };
+        const developed = this.experiments.untoldDevelopment();
+        if (developed) return { kind: "development", idea: developed };
+      }
+      const r = s.paper?.rebuttal;
+      if (r?.step === "deciding" && !s.told.includes(reviewInKey(r))) return { kind: "review_in" };
       return !s.paperSetups.length && !s.waiting ? { kind: "paper_setup" } : null;
     }
     if (s.phase === "IDEAS" && s.chosen === null && !s.ideasIntroduced && rankable(s).length && ideasChecked(s, this.members.filter((m) => m.role === "scout").map((m) => m.name)) &&
@@ -1430,6 +1466,7 @@ export class ResearchRun {
     }
     // The autopilot waits for its server: the SSH key question comes before anything else is asked.
     if (this.keyOwed()) this.askKey();
+    else if (this.ownerOwed()) this.ask("revision_owner", revisionsQuestion());
     if (!this.loop.busy.has(this.advisor.name)) {
       const occasion = this.advisorOccasion();
       if (occasion) this.loop.start({ kind: "advisor", occasion }, () => this.advisorTurn(occasion));
@@ -1439,7 +1476,8 @@ export class ResearchRun {
     const agents = () => [...this.loop.running.keys()].filter((k) => !OWN_JOB.test(k)).length;
     const running = new Set(this.loop.running.keys());
     const s = this.state;
-    const jobs = s.stage === 2 ? this.experiments.jobs(this.loop.busy, running) : s.stage === 3 ? this.paper.jobs(this.loop.busy, running)
+    const jobs = s.stage === 2 ? this.experiments.jobs(this.loop.busy, running)
+      : s.stage === 3 ? [...this.paper.jobs(this.loop.busy, running), ...(this.work.active() ? [...this.work.jobs(this.loop.busy, running), ...this.experiments.jobs(this.loop.busy, running)] : [])]
       : researchJobs(s, this.boardContext(this.loop.busy, running));
     for (const job of jobs) {
       if (this.loop.failuresOf(jobKey(job)) >= 2) continue;
@@ -1475,7 +1513,7 @@ export class ResearchRun {
       });
       case "contract": case "contract_check": case "code": case "assets": case "dev": case "run_review": case "evidence": case "evidence_check": case "watch": case "score": case "server":
       case "remote": return this.experiments.execute(job);
-      case "paper": case "paper_review": return this.paper.execute(job);
+      case "paper": case "paper_review": case "read": case "chair_note": case "response": case "read_final": case "meta_review": case "triage": return this.paper.execute(job);
     }
   }
 
@@ -1535,7 +1573,7 @@ export class ResearchRun {
    * and what came of it, in agentduo's words (`title`: what it was asked, else `jobTitle`).
    */
   private async call<T>(m: ResearchMember, kind: string, schemaName: SchemaName, build: (session: SessionPrompt) => string,
-    o: { unit: string | null; check?: (data: T) => string[]; onActivity?: (a: Activity) => void; purpose?: string; title?: string; cwd?: string }): Promise<T> {
+    o: { unit: string | null; check?: (data: T) => string[]; onActivity?: (a: Activity) => void; purpose?: string; title?: string; cwd?: string; fresh?: boolean; identity?: string }): Promise<T> {
     const s = this.state;
     const before = { ...(s.usage.byMember[m.name] ?? { calls: 0, costUsd: 0, tokens: 0 }) };
     const unpriced = s.usage.unpricedCalls;
@@ -1570,7 +1608,7 @@ export class ResearchRun {
       const { data } = await callMember<T>(this.crewHost(stop ? AbortSignal.any([this.loop.signal, stop.signal]) : this.loop.signal), {
         member: { name: m.name, backend: m.backend, profile: researchProfile(m) }, kind, schemaName, task: o.unit,
         sessionKey: o.unit ? `${m.name}@${o.unit}${o.purpose ? `:${o.purpose}` : ""}` : m.name, cwd: o.cwd ?? this.o.workspace,
-        identity: this.identities!.roles[m.role].text, build, ...(o.check ? { check: o.check } : {}), crew: "research",
+        identity: o.identity ?? this.identities!.roles[m.role].text, build, ...(o.check ? { check: o.check } : {}), crew: "research", ...(o.fresh ? { persist: false as const } : {}),
         onActivity: (a) => {
           o.onActivity?.(a);
           if (job && countActivity(job, a, seen)) emit();
@@ -1631,6 +1669,7 @@ export class ResearchRun {
           : occasion.kind === "handover" ? this.experiments.handoverSection(occasion.batches)
             : occasion.kind === "development" ? [this.experimentsSection(), this.experiments.developmentSection(occasion.idea)].join("\n\n")
             : occasion.kind === "experiments_done" ? [this.experimentsSection(), verdictsSection(s)].join("\n\n")
+            : occasion.kind === "review_in" ? reviewInSection(s)
               : s.stage === 2 ? this.experimentsSection() : s.stage === 3 ? this.paperSection() : "";
     const ap = s.autopilot;
     const extraAll = ap?.on && !ap.held && s.stage >= 2 ? [extra, autopilotSection(ap)].filter(Boolean).join("\n\n") : extra;
@@ -1707,9 +1746,13 @@ export class ResearchRun {
    * A milestone told: the advisor's words (agentduo's own when its turn failed), then agentduo's facts and links below
    * them, in one message; then what waited for it goes on (the outputs asked for, the gate, the run done).
    */
-  private tell(occasion: Extract<AdvisorOccasion, { kind: "handover" | "experiments_done" | "paper_done" | "development" }>, words: string | null): void {
+  private tell(occasion: Extract<AdvisorOccasion, { kind: (typeof MILESTONES)[number] }>, words: string | null): void {
     const s = this.state;
-    if (occasion.kind === "development") {
+    if (occasion.kind === "review_in") {
+      const r = s.paper!.rebuttal!;
+      this.say([words ?? reviewInWords(s), reviewInFacts(s)].join("\n\n"));
+      s.told.push(reviewInKey(r));
+    } else if (occasion.kind === "development") {
       this.say([words ?? this.experiments.developmentWords(occasion.idea), this.experiments.developmentFacts(occasion.idea)].join("\n\n"));
       s.told.push(this.experiments.developmentKeyOf(occasion.idea));
     } else if (occasion.kind === "handover") {

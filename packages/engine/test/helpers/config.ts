@@ -27,6 +27,8 @@ export function testConfig(fake: FakeClis, overrides: ConfigOverrides = {}): Con
   cfg.limits.agent_timeout_sec = 60;
   cfg.limits.gate_timeout_sec = 60;
   cfg.gates = [CHECK_GATE];
+  // No outside reviewers of a research paper unless a test adds them: the paper ends as it did before the simulated review.
+  cfg.research.members = cfg.research.members.filter((m) => m.role !== "reviewer");
   const target = cfg as unknown as Record<string, unknown>;
   for (const [key, value] of Object.entries(overrides)) {
     if (Array.isArray(value)) target[key] = value;

@@ -46,6 +46,10 @@ export interface ValueOrigin {
   runs: string[];
   /** core: the runs the verdict rests on; extended: run after it; dev: a development round's; verdict: the verdict and its counts. */
   tier: "core" | "extended" | "dev" | "verdict";
+  /** An experiment a simulated review's work added: the work item (its values are "added after review"). */
+  added?: string;
+  /** The verdict it belongs to is exploratory (test information informed what ran on the same held-out observations). */
+  exploratory?: boolean;
 }
 
 /**
@@ -64,6 +68,7 @@ export function resultEntries(s: ResearchState, ideas: readonly string[]): Recor
     const batches = e.verdict.batch ? [e.verdict.batch, ...(e.verdict.fills ?? []).map((f) => f.batch)] : [];
     const at = (tier: ValueOrigin["tier"], rs: readonly { id: string }[], bs: string[], split: ValueOrigin["split"]): ValueOrigin => ({
       experiment: idea, method: e.method?.version ?? null, protocol: e.method?.contract ?? e.frozen?.version ?? null, split, batches: bs, runs: rs.map((r) => r.id), tier,
+      ...(e.review ? { added: e.review.work } : {}), ...(e.verdict?.exploratory && tier !== "dev" ? { exploratory: true } : {}),
     });
     const split = e.flow ? "test" : null;
     out[`${idea}.verdict`] = { value: e.verdict.result, origin: at("verdict", runs, batches, split) };

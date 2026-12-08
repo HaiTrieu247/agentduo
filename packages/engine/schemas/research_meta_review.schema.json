@@ -1,0 +1,72 @@
+{
+  "title": "The area chair's meta-review",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "agreement",
+    "disagreements",
+    "decisive",
+    "unresolved",
+    "recommendation",
+    "reasoning"
+  ],
+  "properties": {
+    "agreement": {
+      "type": "string",
+      "description": "Where the reviewers agree"
+    },
+    "disagreements": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "ids",
+          "about",
+          "weight"
+        ],
+        "properties": {
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "about": {
+            "type": "string"
+          },
+          "weight": {
+            "type": "string",
+            "description": "The weight you give each side"
+          }
+        }
+      }
+    },
+    "decisive": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "RC ids of the evidence that decides it"
+    },
+    "unresolved": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "RC ids of the concerns left unresolved"
+    },
+    "recommendation": {
+      "type": "string",
+      "enum": [
+        "accept",
+        "reject"
+      ],
+      "description": "For the version the reviewers read"
+    },
+    "reasoning": {
+      "type": "string",
+      "description": "The weight of the arguments, especially where you depart from the reviewers' recommendations"
+    }
+  }
+}

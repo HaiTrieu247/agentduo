@@ -1,6 +1,7 @@
 // What a research run holds (docs/superpowers/specs/2026-11-20-agentduo-research-design.md): the brief, the two ledgers
 // of evidence (sources and statements), the topics, gaps, ideas, rankings and plans, and the user's decisions. Types
 // only, no Node: the ledgers, the board, the ranking and the dossier are pure functions of it.
+import type { Rubric, RubricId } from "./paper/rubrics.js";
 import type { UsageByCli } from "../events.js";
 import type { ClarificationEntry } from "../clarification/clarification.js";
 import type { Attachment } from "../inputs/attachment-types.js";
@@ -11,7 +12,8 @@ import type { RevisionAnswer } from "./revisions.js";
 import type { CrewProfiles } from "../crew/profiles.js";
 
 export type ResearchPhase = "BRIEF" | "SURVEY" | "GAPS" | "IDEAS" | "PLAN" | "DOSSIER" | "EXPERIMENTS" | "PAPER" | "DONE" | "ABORTED";
-export type ResearchRole = "advisor" | "pi" | "scout" | "critic" | "engineer";
+/** `reviewer`: an outside reader of the finished paper (the simulated conference review), never told of the run. */
+export type ResearchRole = "advisor" | "pi" | "scout" | "critic" | "engineer" | "reviewer";
 export type Cli = "codex" | "claude";
 export type Resolver = "arxiv" | "crossref" | "openalex";
 
@@ -147,6 +149,8 @@ export interface Topic {
   status: "open" | "surveyed";
   summary: string | null;
   queries: string[];
+  /** A topic of phase 3: the literature a simulated review asked for (its work item and the feedback it answers). */
+  review?: { work: string; feedback: string[] };
 }
 
 export type GapKind = "limitation" | "unexplored" | "contradiction" | "evaluation";
@@ -270,7 +274,8 @@ export interface IdeaPlan {
 
 /** A decision of the user's, for the dossier and the report. */
 export interface Decision {
-  kind: "brief" | "ideas" | "dossier" | "plans" | "drop_plans" | "contracts" | "fixes" | "develop" | "gate" | "run_setup" | "batch" | "paper_setup" | "deviation" | "autopilot";
+  kind: "brief" | "ideas" | "dossier" | "plans" | "drop_plans" | "contracts" | "fixes" | "develop" | "gate" | "run_setup" | "batch" | "paper_setup" | "deviation" | "autopilot"
+    | "revision";
   at: string;
   text: string;
   /** Taken by the autopilot, by its rules, on the user's behalf (absent: the user's own). */
@@ -302,7 +307,8 @@ export interface ResearchMessage {
  * server is set up.
  */
 export interface ResearchWaiting {
-  kind: "brief" | "ideas" | "dossier" | "plans" | "drop_plans" | "contracts" | "fixes" | "develop" | "questions" | "gate" | "run_setup" | "batch" | "upload" | "paper_setup" | "autopilot" | "ssh_key";
+  kind: "brief" | "ideas" | "dossier" | "plans" | "drop_plans" | "contracts" | "fixes" | "develop" | "questions" | "gate" | "run_setup" | "batch" | "upload" | "paper_setup"
+    | "autopilot" | "ssh_key" | "revision" | "revision_owner" | "correction";
   requestId: string;
   /** What it is about: a batch (B3) for `batch` and `upload`, the stage a gate leads to ("2", "3"). */
   subject?: string;
@@ -417,6 +423,11 @@ export interface Autopilot {
   serverProblem: string | null;
   /** The SSH guide was shown: the question then offers to check again, to run on this machine, or to turn the autopilot off. */
   guided: boolean;
+  /**
+   * Who approves a simulated review's revision plan: you, or the autopilot (Approve all). null: not asked yet (asked once
+   * the form and the SSH key are settled, when the team has a reviewer); absent: an older autopilot, which leaves it to you.
+   */
+  revisions?: "user" | "autopilot" | null;
 }
 
 /** How and where the experiments run, as the advisor wrote it and the user approved it (by version). */
@@ -597,6 +608,11 @@ export interface Verdict {
    * values replace the earlier ones for every run and seed they measured, so each measurement counts once.
    */
   fills?: Array<{ batch: string; metrics: string[] }>;
+  /**
+   * Why it is exploratory: the held-out observations it rests on were seen before (exposures, by id), and no fresh,
+   * disjoint ones confirmed it (absent: an independent result).
+   */
+  exploratory?: string;
 }
 
 /** A core measurement a confirmation lacks: its run, seed and metric. */
@@ -793,7 +809,8 @@ export interface Experiment {
   /**
    * The engineer changes the confirmation's code: the audit asked for a fix and you allowed it (a deviation, after test
    * results), or its environment could not be readied before any run was scored (a deviation only if code changed).
-   * Null once the new confirm batch is proposed.
+   * Kept while the confirm batch of the changed code waits, is sent back or does not get to run, so the engineer proposes
+   * again with it; null once that batch ran (its deviation recorded then, `Batch.deviation`) or was skipped.
    */
   deviating?: { why: "audit" | "environment"; review: string | null; words: string | null } | null;
   /** Scored test batches (confirm, extended, follow-ups): each a look at test. */
@@ -825,6 +842,28 @@ export interface Experiment {
   fixAsked?: number;
   /** Your words, given when you let the fixes go on, for its engineer's next turn (null once that turn ran). */
   fixNote?: string | null;
+  /**
+   * An experiment the revision after a simulated review added (`I1-RC5`): the idea whose plan it follows, the work item,
+   * the feedback, and the comparison it makes for the claim it can settle.
+   */
+  review?: { parent: string; work: string; feedback: string[]; request: string; comparison: string; claim: string };
+  /** Each time a simulated review's work reopened it to correct its code: what it was before, kept on record. */
+  reopens?: Reopen[];
+  /** The fault the simulated review found in its code, for its engineer's next turn (null once that turn ran). */
+  reviewFault?: string | null;
+}
+
+/** An experiment reopened by a simulated review's work: its audited verdict and how it was reached, as they were. */
+export interface Reopen {
+  work: string;
+  feedback: string[];
+  at: string;
+  step: ExperimentStep;
+  verdict: Verdict | null;
+  ended: string | null;
+  method: Experiment["method"] | null;
+  /** The protocol (contract) version the verdict was reached under. */
+  contract: number | null;
 }
 
 export type ExpRunState = "proposed" | "queued" | "running" | "waiting" | "done" | "failed" | "lost" | "timed_out" | "skipped";
@@ -929,6 +968,12 @@ export interface Batch {
   sums?: string;
   /** The run of that check (an `env` run of the ledger, outside `runs`). */
   filesRun?: string;
+  /**
+   * A confirm batch of changed code (`Experiment.deviating` when it was proposed) and the files that differ from the
+   * selected version's copy. Its deviation (D, and X after test results) is recorded once its runs ran (`recorded`),
+   * never for a batch sent back, skipped or whose environment failed.
+   */
+  deviation?: { why: "audit" | "environment"; review: string | null; words: string | null; changed: string[]; recorded: boolean };
 }
 
 /** A measurement the evidence names as missing: the run, the seeds and the metric of an experiment's core runs. */
@@ -1018,6 +1063,17 @@ export interface PaperSetup {
   /** agentduo compiles it here with latexmk. */
   compile: boolean;
   notes: string | null;
+  /**
+   * The criteria the simulated conference review applies (research/paper/rubrics.ts); absent: an older setup, whose
+   * paper is not reviewed.
+   */
+  venue?: RubricId;
+  /** The venue the user named when it has no preset: the rubric stands in for it, said so (null: none). */
+  proxy?: string | null;
+  /** The contribution the paper declares (the rubric's types, NeurIPS's); null: the rubric has none. */
+  contribution?: string | null;
+  /** Files of the dossier the reviewers get beside the paper (paths in the dossier's folder). */
+  supplements?: string[];
 }
 
 export type SectionKind = "introduction" | "related_work" | "method" | "setup" | "results" | "discussion" | "limitations" | "conclusion" | "other";
@@ -1060,6 +1116,225 @@ export interface Paper {
   compiled: boolean;
   /** Why agentduo does not compile it (no latexmk on this machine; the setup said not to: null). */
   compileNote: string | null;
+  /** The simulated conference review of the kept version (absent or null: none, as in an older run). */
+  rebuttal?: Rebuttal | null;
+  /** Why a setup that asked for a review got none (no version was kept: no submission to review). */
+  unreviewed?: string | null;
+}
+
+// ------------------------------------------------------------------ phase 3: the simulated conference review
+
+/** A piece of the review that is missing: a call that failed after its retries, and why. */
+export interface Unavailable {
+  unavailable: string;
+}
+
+/** A reviewer's comment, with the id agentduo gave it (RC1…) and the key the reviewer wrote. */
+export interface ReaderComment {
+  id: string;
+  key: string;
+  kind: "question" | "problem" | "suggestion" | "unverifiable";
+  severity: "major" | "minor";
+  location: string;
+  grounds: string;
+  /** It bears on the reviewer's recommendation. */
+  affects: boolean;
+  /** What would resolve it: for a question the answer that settles it, for a claim it could not verify what was missing. */
+  resolve: string;
+}
+
+/** A reviewer's first reading of the submission, as it wrote it (its comments with RC ids). */
+export interface ReaderReview {
+  member: string;
+  cli: Cli;
+  at: string;
+  summary: string;
+  criteria: Array<{ id: string; judgment: string; locator: string; score: number | null }>;
+  strengths: string[];
+  weaknesses: string[];
+  comments: ReaderComment[];
+  /** Prior work it cites: an identifier, a title and how it bears on a claim. */
+  related: Array<{ ident: string; title: string; connection: string }>;
+  recommendation: number;
+  rationale: string;
+  /** The comments (RC ids) that decided its recommendation. */
+  decisive: string[];
+  confidence: number;
+  confidenceReason: string;
+  limitations: string[];
+  ethics: Array<{ concern: string; basis: string }>;
+}
+
+/** A reviewer's final judgment, after the authors' response. */
+export interface FinalReading {
+  member: string;
+  at: string;
+  /** Each point the authors owed it: resolved, partly resolved or open, with grounds. */
+  points: Array<{ id: string; status: "resolved" | "partly" | "open"; grounds: string }>;
+  recommendation: number;
+  confidence: number;
+  confidenceReason: string;
+  /** What kept or changed its recommendation. */
+  changed: string;
+}
+
+/** The PI's answer to a comment: where the submission already shows it, a clarification, an error it acknowledges, future work, or a disagreement. */
+export interface AuthorAnswer {
+  id: string;
+  kind: "pointer" | "clarification" | "error" | "future_work" | "rebuttal";
+  answer: string;
+  /** Where in the submission (a section, an appendix, a table, a supplementary file); null: no place. */
+  location: string | null;
+}
+
+export interface AuthorResponse {
+  at: string;
+  answers: AuthorAnswer[];
+  note: string | null;
+}
+
+/** The chair's short initial meta-review, before the authors respond (NeurIPS). */
+export interface ChairNote {
+  by: string;
+  at: string;
+  note: string;
+  decisive: Array<{ id: string; why: string; change: string }>;
+}
+
+export interface MetaReview {
+  by: string;
+  sameCli: boolean;
+  at: string;
+  agreement: string;
+  disagreements: Array<{ ids: string[]; about: string; weight: string }>;
+  decisive: string[];
+  unresolved: string[];
+  /** The simulated recommendation for the version the reviewers read. */
+  recommendation: "accept" | "reject";
+  reasoning: string;
+}
+
+/** What the reviewers were given: the kept version's paper and the supplements the setup named, each with its SHA-256. */
+export interface ReviewPacket {
+  version: number;
+  /** paper.pdf (the compiled version), or paper.md (agentduo's reader copy of the LaTeX). */
+  form: "pdf" | "text";
+  files: Array<{ path: string; sha256: string; kind: "paper" | "supplement"; from: string | null }>;
+  /** The SHA-256 of the list. */
+  digest: string;
+  /** What the reader copy could not render (a figure…), said to the reviewers. */
+  unrendered: string[];
+}
+
+/** The critic's sorting of a simulated review's feedback, with agentduo's ids (W1 work, E1 errors). */
+export interface Triage {
+  by: string;
+  sameCli: boolean;
+  at: string;
+  /** Every feedback id once: settled by the response, declined (with its reason), or needing action. */
+  feedback: Array<{ id: string; disposition: "settled" | "declined" | "action"; reason: string; work: string | null }>;
+  work: WorkItem[];
+  errors: VerifiedError[];
+  note: string | null;
+}
+
+/** One action the critic proposes, shared by every feedback id that asks for it. */
+export interface WorkItem {
+  id: string;
+  kind: "text" | "literature" | "code" | "experiment";
+  action: string;
+  /** The feedback ids it answers. */
+  feedback: string[];
+  text: { passage: string; convey: string } | null;
+  literature: { ident: string; relevance: string; where: string } | null;
+  code: { experiment: string; result: string; evidence: string } | null;
+  experiment: { parent: string; comparison: string; claim: string } | null;
+  /** What came of it once done (the rewrite's answer for text; a topic's, an experiment's outcome); null: not yet. */
+  outcome: string | null;
+  /** What it started: a review topic, an experiment reopened or added, a batch. */
+  links?: { topic?: string; experiment?: string; batch?: string };
+  /**
+   * Code: a correction after test results were seen is a deviation, which only you allow; asked, then your answer
+   * (absent: none was needed, or not asked yet).
+   */
+  correction?: "asked" | "allowed" | "refused";
+}
+
+/** An error the critic verified that affects a scientific claim, and its status in each version of the rewrite. */
+export interface VerifiedError {
+  id: string;
+  feedback: string[];
+  claim: string;
+  evidence: string;
+  location: string;
+  /** What a corrected version must show. */
+  check: string;
+  /** The work item that corrects it. */
+  work: string;
+  /** By version: what the critic found in that version's text, tables and cited evidence. */
+  checks: Record<string, { status: "resolved" | "open"; grounds: string; by: string }>;
+}
+
+export interface RevisionApproval {
+  at: string;
+  /** agentduo: nothing was proposed, so nothing was asked. */
+  by: "user" | "autopilot" | "agentduo";
+  /** The work approved, and the work left out. */
+  work: string[];
+  omitted: string[];
+  /** The feedback ids the approved work answers. */
+  feedback: string[];
+  /** You skipped the revision (or approved nothing): the submitted version is kept. */
+  skipped: boolean;
+  /** No work was proposed: nothing was asked. */
+  nothing: boolean;
+  note: string | null;
+}
+
+export type RebuttalStep = "reading" | "chair_note" | "responding" | "final" | "meta" | "triage" | "deciding" | "working" | "rewriting" | "done";
+
+/** The simulated conference review of one paper's kept version, and what the team did with it. */
+export interface Rebuttal {
+  /** The paper (P1, P2 after /research continue set the first aside). */
+  paper: string;
+  /** The version the reviewers read. */
+  readVersion: number;
+  /** The rubric as it was when the review started (a copy: an update of agentduo never changes it). */
+  rubric: Rubric;
+  contribution: string | null;
+  proxy: string | null;
+  packet: ReviewPacket;
+  /** The version read, as the PI's rewrite starts from it. */
+  source: PaperBody;
+  reviewers: string[];
+  /** The critic that chairs it, once chosen. */
+  chair: { member: string; sameCli: boolean } | null;
+  step: RebuttalStep;
+  started: string;
+  /** Each reviewer's first reading, by member (a reading that failed after its retries: why). */
+  initial: Record<string, ReaderReview | Unavailable>;
+  /** The next RC number. */
+  nextId: number;
+  chairNote: ChairNote | Unavailable | null;
+  response: AuthorResponse | Unavailable | null;
+  finals: Record<string, FinalReading | Unavailable>;
+  meta: MetaReview | Unavailable | null;
+  /** Why the review ended without its discussion ("review unavailable"); null: it went on. */
+  outcome: string | null;
+  /** The internal critic's sorting of the feedback (absent until then; a sorting that failed: why). */
+  triage?: Triage | Unavailable | null;
+  /** The pages of the revision plan answered so far (the work ids chosen, your words for the advisor). */
+  selection?: { page: number; chosen: string[]; notes: string[] } | null;
+  /** The revision plan decided: the work approved, the work left out, by whom (null: not yet). */
+  approved?: RevisionApproval | null;
+  /** The first version of the rewrite (null: no rewrite yet). */
+  revisionStart?: number | null;
+  /** The version exported after the revision (null: none is eligible, or no rewrite: the submitted one is kept). */
+  exported?: number | null;
+  /** Why the rewrite ended. */
+  ended?: string | null;
+  /** The verified errors still open in the version kept (its exact version is `Paper.best`): a draft with unresolved issues. */
+  unresolved?: string[];
 }
 
 /** Whether a member can search: seen in one of its turns ("yes"), refused ("no"), or not known yet (absent). */

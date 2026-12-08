@@ -1,10 +1,10 @@
-// Research mode's configuration (`research:` in config.yaml): who plays the five roles, on which CLI and level (levels
+// Research mode's configuration (`research:` in config.yaml): who plays the six roles, on which CLI and level (levels
 // are `team.levels`), how many calls run at once, the run's limits, and which services agentduo looks sources up in.
 import { CLAUDE_EFFORTS, CODEX_EFFORTS } from "../chat/commands.js";
 import type { CallProfile, TeamConfig } from "../team/config.js";
 import type { Cli, Resolver, ResearchRole } from "./model.js";
 
-export const RESEARCH_ROLES: readonly ResearchRole[] = ["advisor", "pi", "scout", "critic", "engineer"];
+export const RESEARCH_ROLES: readonly ResearchRole[] = ["advisor", "pi", "scout", "critic", "engineer", "reviewer"];
 export const RESOLVERS: readonly Resolver[] = ["arxiv", "crossref", "openalex"];
 
 export interface ResearchMemberEntry {
@@ -80,6 +80,9 @@ export const RESEARCH_DEFAULTS: ResearchConfig = {
     // Senior: the experiments' code is where research runs failed (2026-12-07-agentduo-research-develop-confirm-design.md).
     { role: "engineer", level: "senior", cli: "claude" },
     { role: "engineer", level: "senior", cli: "codex" },
+    // Two outside readings of the finished paper, one per CLI (2026-12-07-agentduo-research-reviewer-design.md).
+    { role: "reviewer", level: "senior", cli: "codex" },
+    { role: "reviewer", level: "senior", cli: "claude" },
   ],
   max_parallel: 3,
   limits: {

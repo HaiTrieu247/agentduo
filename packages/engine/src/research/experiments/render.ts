@@ -4,6 +4,7 @@ import type { Batch, ContractBody, Experiment, ExpRun, ResearchState, RunSetup }
 import { aggregated, batchRuns, clauseText, stoppedAtFixes } from "./contract.js";
 import { coreContract, verdictRuns } from "./develop.js";
 import { evidenceText, verdictContract } from "./evidence.js";
+import { planIdea } from "../state.js";
 
 const PLACE = { local: "this machine", elsewhere: "elsewhere", remote: "the server" } as const;
 const posix = (p: string): string => p.replace(/\\/g, "/");
@@ -99,16 +100,38 @@ const stateWord = (r: ExpRun): string => {
 
 const metricsText = (r: ExpRun): string => (r.metrics ? Object.entries(r.metrics).map(([k, v]) => `${k} ${num(v)}`).join(", ") : r.scoreError ? `not scored: ${r.scoreError}` : "—");
 
-const resultWord = (e: Experiment): string => (e.verdict ? `${e.verdict.result}${e.verdict.pilot ? " (on the pilot)" : ""}` : e.ended ? `no verdict (${e.ended})` : "running");
+const resultWord = (e: Experiment): string =>
+  (e.verdict ? `${e.verdict.result}${e.verdict.pilot ? " (on the pilot)" : ""}${e.verdict.exploratory ? " (exploratory)" : ""}` : e.ended ? `no verdict (${e.ended})` : "running");
+
+/**
+ * What a simulated review did to an experiment: added it (I1-RC5, its parent's verdict left as it was), or reopened it
+ * to correct its code (each time, the verdict, method and protocol it had, kept on record); and why its verdict is
+ * exploratory.
+ */
+export function reviewLines(e: Experiment): string[] {
+  const out: string[] = [];
+  if (e.review) {
+    out.push(`Added after the simulated review (${e.review.work}, for ${e.review.feedback.join(", ")}): ${e.review.comparison}, for the claim: ${e.review.claim}. ` +
+      `It follows ${e.review.parent}'s plan; ${e.review.parent}'s own verdict stays as it was.`);
+  }
+  for (const r of e.reopens ?? []) {
+    const before = r.verdict ? `${r.verdict.result} (${r.verdict.batch ?? "no batch"})` : `no verdict${r.ended ? ` (${r.ended})` : ""}`;
+    out.push(`Reopened after the simulated review (${r.work}, for ${r.feedback.join(", ")}) to correct its code; before: ${before}` +
+      `${r.method ? `, method ${r.method.version}` : ""}${r.contract ? `, protocol v${r.contract}` : ""}, kept on record.`);
+  }
+  if (e.verdict?.exploratory) out.push(`Exploratory: ${e.verdict.exploratory}.`);
+  return out;
+}
 
 /** EXPERIMENTS.md: every experiment, its contract, batches and runs, and agentduo's verdict with its reasons. */
 export function experimentsDoc(s: ResearchState): string {
   const out = ["# Experiments", "", "_agentduo's record of every batch and run; the verdicts are agentduo's, computed by each contract's rule._", ""];
   for (const e of s.experiments) {
-    const idea = s.ideas.find((i) => i.id === e.idea);
+    const idea = s.ideas.find((i) => i.id === planIdea(e));
     const c = e.frozen ? e.contracts[e.frozen.version - 1] : e.contracts.at(-1);
     out.push(`## ${e.idea}${idea ? ` · ${idea.title}` : ""}`, "", `**Verdict:** ${resultWord(e)}`, "");
     if (e.verdict) out.push(...e.verdict.reasons.map((r) => `- ${r}`), "");
+    if (reviewLines(e).length) out.push(...reviewLines(e), "");
     out.push(`Folder: ${posix(e.dir)} (code/, eval/, runs/). Engineer: ${e.engineer}.`);
     if (e.frozen) out.push(`Contract v${e.frozen.version}, frozen ${e.frozen.at.slice(0, 16).replace("T", " ")} UTC (digest ${e.frozen.digest}; evaluator ${e.frozen.evalDigest}).`);
     if (e.flow) {
@@ -188,7 +211,7 @@ export function evidenceSection(s: ResearchState): string {
 
 export function verdictsSection(s: ResearchState): string {
   return ["## The experiments' verdicts (agentduo's)", ...s.experiments.map((e) => {
-    const idea = s.ideas.find((i) => i.id === e.idea);
+    const idea = s.ideas.find((i) => i.id === planIdea(e));
     const c = verdictContract(e);
     const values = c && e.verdict?.batch ? aggregated(e.flow ? coreContract(c) : c, verdictRuns(e.verdict, (id) => batchRuns(s, id))) : {};
     const rows = Object.entries(values).flatMap(([run, ms]) => Object.entries(ms).map(([m, v]) => `- ${run}, ${m}: ${num(v.value)} (SD ${num(v.sd)}, n ${v.n})`));
@@ -197,6 +220,7 @@ export function verdictsSection(s: ResearchState): string {
       idea ? `Hypothesis: ${idea.hypothesis}` : "",
       `Verdict: ${resultWord(e)}`,
       ...(e.verdict?.reasons ?? []).map((r) => `- ${r}`),
+      ...reviewLines(e),
       c ? `Metrics: ${c.metrics.map((m) => `${m.key} (${m.better} is better)`).join(", ")}` : "",
       rows.length ? `Aggregated (${c!.aggregate} over seeds, ${e.verdict!.batch}${e.verdict!.fills?.length ? ` filled by ${e.verdict!.fills.map((f) => f.batch).join(", ")}` : ""}):\n${rows.join("\n")}` : "",
       e.method ? `The method confirmed: ${e.method.version} (development round ${e.method.round}); looks at test: ${e.testLooks ?? 0}` : "",

@@ -15,7 +15,7 @@ import { chooseCritic, researchJobKey, type ResearchJob } from "../board.js";
 import { engineersOf, NO_ENGINEER, UNTIL_AGREED, type ResearchMember, type RoundLimit } from "../config.js";
 import type {
   Asset, Batch, BatchEnvironment, BriefComparison, ContractBody, DevRound, EvidenceCheck, EvidenceEntry, EvidenceVersion, Experiment, Exposure, ExpRun, Followup, Handover, MissingItem, RemoteHost, RequiredRun, ResearchState, ResearchWaiting, RunPlace, RunReview, RunSetup,
-  SavedCopy, Verdict,
+  SavedCopy, Verdict, WorkItem,
 } from "../model.js";
 import { autopilotSetup, awaitsServer, fitsAutopilot, placeText, UNREACHABLE_MS } from "../autopilot.js";
 import { autopiloted, type ResearchParts } from "../prompts.js";
@@ -23,19 +23,19 @@ import { ASSET_REVIEW, DEV_REVISION, EVALUATOR_CHECK, filesDiff, keptIssue, USER
 import { outOfRounds, stalled } from "../rounds.js";
 import { researchIdentityDirs } from "../identity.js";
 import { protocolRefProblems, readProtocol, type FieldProtocol } from "../protocol.js";
-import { approvedBrief, nowIso } from "../state.js";
+import { approvedBrief, nowIso, planIdea, planOf, reworking } from "../state.js";
 import {
   answersProblems, batchProblems, batchRuns, contractCheckProblems, contractProblems, contractReview, contractRevisionProblems, environmentProblems, evalCheckProblems, runReviewProblems, stoppedAtFixes, verdictOf,
   type ContractCheckOut, type ContractOut, type EngineerOut, type RunReviewOut,
 } from "./contract.js";
-import { alive, copyTree, fileDigests, filesChanged, filesUnder, killRun, textFiles, launchRun, readExit, readMetrics, runCommand, evalCommand, saveCode, score, treeDigest } from "./procs.js";
+import { alive, copyTree, fileDigests, filesChanged, filesUnder, killRun, notCode, textFiles, launchRun, readExit, readMetrics, runCommand, evalCommand, saveCode, score, treeDigest } from "./procs.js";
 import { assetsDoc, assetsProblems, checkSums, frozenSums, ledgerEntries, ledgerProblems, parseSums, sumsCommand, sumsText, type AssetsOut } from "./assets.js";
 import {
   beats, classOf, coreContract, devBatchProblems, developmentDoc, devProposalProblems, devSeeds, fmt, ideaRuns, isCore, laterBatchProblems, latestAttempts, measuresOf, minGain, missingMeasures,
   missingText, roundLine, seeded, testSeeds, unmet, valuesOn, verdictRuns,
   type DevProposalOut, type Measures,
 } from "./develop.js";
-import { assetsPrompt, contractCheckPrompt, contractPrompt, developCodePrompt, devProposalPrompt, engineerPrompt, evidenceCheckPrompt, evidencePrompt, runReviewPrompt } from "./prompts.js";
+import { assetsPrompt, contractCheckPrompt, contractPrompt, developCodePrompt, devProposalPrompt, engineerPrompt, evidenceCheckPrompt, evidencePrompt, reviewComparison, runReviewPrompt } from "./prompts.js";
 import { answerProblems, entryResult, evidenceCheckProblems, evidenceText, itemKey, type EvidenceCheckOut, type EvidenceOut } from "./evidence.js";
 import { checkServer, fetch as fetchRun, launch, poll as pollServer, push, reasonOf, remoteRoot, serverTools, stopRemote, transferOf, unreachable } from "./remote.js";
 import { awayText, batchLines, batchText, envLines, experimentsDoc, runsHere, setupText, stopsText } from "./render.js";
@@ -46,6 +46,10 @@ export interface CallOptions<T> {
   check?: (data: T) => string[];
   purpose?: string;
   title?: string;
+  /** A fresh session that nobody continues (a reader of the paper, the area chair): no session kept, none resumed. */
+  fresh?: boolean;
+  /** The identity the call runs with instead of its role's (the area chair's, a critic's call). */
+  identity?: string;
 }
 
 /** What ResearchRun lends a later phase: its state, members and configuration, its member calls, approvals and words. */
@@ -164,9 +168,15 @@ export const developmentKey = (e: Experiment): string => `development:${e.idea}:
 
 /** Where a batch runs by a setup: an evaluator check here, else its idea's development (pilot) or full place. */
 export const placeOf = (u: RunSetup | null, b: Pick<Batch, "idea" | "kind">): RunPlace =>
-  b.kind === "eval" ? "local" : u?.ideas.find((x) => x.idea === b.idea)?.[DEVELOPMENT.has(b.kind) ? "pilot" : "full"] ?? "local";
+  b.kind === "eval" ? "local" : (u?.ideas.find((x) => x.idea === b.idea) ?? u?.ideas.find((x) => b.idea.startsWith(`${x.idea}-`)))?.[DEVELOPMENT.has(b.kind) ? "pilot" : "full"] ?? "local";
 
 const andList = (xs: readonly string[]): string => (xs.length < 2 ? xs.join("") : `${xs.slice(0, -1).join(", ")} and ${xs.at(-1)}`);
+
+/** The fault a simulated review found in an experiment's code, for its engineer's turn that corrects it ("": none). */
+const faultPart = (e: Experiment): string => (e.reviewFault
+  ? `\n\n## The fault the simulated review found, to correct\n${e.reviewFault}\nCorrect that fault only, in code/ (it holds the method as it was ` +
+    "evaluated), and change nothing else of the method: what you change is recorded against it, and the paper states it."
+  : "");
 
 /** Each run's latest attempt (a confirm run retried once leaves its first attempt in the ledger). */
 /** A run as a development round gives it: one command per core run, agentduo filling in {seed}, {split} and {out}. */
@@ -239,7 +249,7 @@ export function stepLine(s: ResearchState, e: Experiment): string {
       if (r && r.state !== "closed") return `${e.idea}: development round ${r.n} (${r.version})${r.state === "review" ? ", in review" : r.state === "running" ? count : ""}`;
       return `${e.idea}: developing${e.devDue ? (e.devDue.why === "target" ? ", the dev target met" : ", stalled") : ""}`;
     }
-    case "confirm": return e.confirmPending ? `${e.idea}: confirmation pending` : e.followup ? `${e.idea}: follow-up ${e.followup}${count}` : e.deviating ? `${e.idea}: fixing the confirmation` : `${e.idea}: confirmation${count}`;
+    case "confirm": return e.confirmPending ? `${e.idea}: confirmation pending` : e.followup ? `${e.idea}: follow-up ${e.followup}${count}` : e.deviating && !e.batch ? `${e.idea}: fixing the confirmation` : `${e.idea}: confirmation${count}`;
     case "confirm_review": return `${e.idea}: audit of the ${e.followup ? `follow-up ${e.followup}` : "confirmation"}`;
     case "extended_review": return `${e.idea}: review of the extended runs`;
     case "extended": return `${e.idea}: extended runs${count}`;
@@ -261,6 +271,11 @@ export class Experiments {
 
   private abs(rel: string): string {
     return isAbsolute(rel) ? rel : join(this.h.workspace, rel);
+  }
+
+  /** Phase 2's experiments; in phase 3, only those a simulated review's approved work reopened or added, while it goes on. */
+  private live(e: Experiment): boolean {
+    return this.s.stage === 2 || reworking(this.s, e);
   }
 
   private exp(idea: string): Experiment {
@@ -389,6 +404,7 @@ export class Experiments {
     if (this.poll()) return true;
     if (this.prepare()) return true;
     for (const e of s.experiments) {
+      if (!this.live(e)) continue;
       if (e.step === "eval" && !e.batch) {
         this.proposeEvalCheck(e);
         return true;
@@ -402,7 +418,7 @@ export class Experiments {
         if (this.remeasureDue(e) && this.remeasure(e)) return true;
       }
       if (e.step === "confirm" && !e.batch && !e.deviating && !e.followup && this.proposeConfirm(e)) return true;
-      if (this.openFollowups()) return true;
+      if (s.stage === 2 && this.openFollowups()) return true;
     }
     if (!s.waiting) {
       // A contract its checks did not pass: you decide whether the PI revises it (a version more, or until the critic agrees).
@@ -416,7 +432,7 @@ export class Experiments {
         return true;
       }
       // Development reached a stop (the target met, or stalled), and the advisor told you: what next.
-      const due = s.experiments.find((e) => e.step === "develop" && e.devDue && s.told.includes(developmentKey(e)));
+      const due = s.experiments.find((e) => this.live(e) && e.step === "develop" && e.devDue && s.told.includes(developmentKey(e)));
       if (due) {
         this.h.ask("develop", this.developQuestion(due), due.idea);
         return true;
@@ -446,7 +462,7 @@ export class Experiments {
       }
     }
     if (this.startQueued()) return true;
-    for (const e of s.experiments) if (e.batch && this.settle(e)) return true;
+    for (const e of s.experiments) if (this.live(e) && e.batch && this.settle(e)) return true;
     return false;
   }
 
@@ -467,6 +483,13 @@ export class Experiments {
     this.h.refreshReport();
     this.progress();
     return true;
+  }
+
+  /** EXPERIMENTS.md (and ASSETS.md) again, once a simulated review's work reopened or added an experiment and it ended. */
+  refreshDocs(): void {
+    const s = this.s;
+    this.h.writeDossierFile("EXPERIMENTS.md", experimentsDoc(s));
+    if (s.assets?.length) this.h.writeDossierFile("experiments/ASSETS.md", assetsDoc(s));
   }
 
   /** Runs on this machine that ended since the last look (their exit record), or whose wrapper is gone without one. */
@@ -792,7 +815,8 @@ export class Experiments {
     // A development round goes back to its engineer within the round; a confirmation's engineer mends its environment.
     const round = this.currentRound(e);
     if (e.step === "develop" && round) round.state = "proposed";
-    if (e.step === "confirm" && !e.followup) e.deviating = { why: "environment", review: null, words: null };
+    // (A batch of changed code whose environment failed keeps its deviation: the next proposal carries it.)
+    if (e.step === "confirm" && !e.followup) e.deviating ??= { why: "environment", review: null, words: null };
     const log = `${posix(last.dir)}/stderr.log`;
     this.h.warn(`${b.id} (${b.idea}, ${b.kind}): its environment was not ready ${place} (${why}; ${log}). Its runs did not start; ${e.engineer} mends the environment and proposes the batch again.`);
     if (autopiloted(this.s) && e.envRounds >= ENV_TRIES) {
@@ -866,6 +890,7 @@ export class Experiments {
     const s = this.s;
     for (const b of s.batches) {
       if (b.decision !== "elsewhere" || !b.handover || s.told.includes(handoverKey(b.handover))) continue;
+      if (!s.experiments.some((e) => e.idea === b.idea && this.live(e))) continue;
       if (this.handedWith(b).some((x) => this.runsOf(x).some((r) => r.state === "waiting"))) return b.handover;
     }
     return null;
@@ -1215,6 +1240,8 @@ export class Experiments {
    * extended batch leaves its values out; any other ends the experiment.
    */
   private skipped(e: Experiment, b: Batch, why: string): void {
+    // A batch of changed code skipped: its deviation never ran, and none is recorded.
+    if (b.deviation && !b.deviation.recorded) e.deviating = null;
     const f = b.followup ? this.followup(b.followup) : undefined;
     if (f) {
       f.state = "closed";
@@ -1264,7 +1291,7 @@ export class Experiments {
 
   /** The experiments whose contract stayed contested and you were not asked about at its latest version. */
   contestedToAsk(): Experiment[] {
-    return this.s.experiments.filter((e) => contractContested(e) && e.roundsAsked !== e.contracts.length);
+    return this.s.experiments.filter((e) => this.live(e) && contractContested(e) && e.roundsAsked !== e.contracts.length);
   }
 
   /** Contested contracts whose dossier is in your folder, before any gate let the run go on to the paper: /research continue revises them. */
@@ -1386,7 +1413,7 @@ export class Experiments {
 
   /** The experiments stopped at the fix limit that you were not asked about since. */
   fixesToAsk(): Experiment[] {
-    return this.s.experiments.filter((e) => stoppedAtFixes(e) && e.fixAsked !== e.fixRounds);
+    return this.s.experiments.filter((e) => this.live(e) && stoppedAtFixes(e) && e.fixAsked !== e.fixRounds);
   }
 
   /** Experiments stopped at the fix limit, whose dossier is in your folder: /research continue asks again about them, also once the paper is written. */
@@ -1530,6 +1557,8 @@ export class Experiments {
       e.step = "pilot_review";
     } else if (e.step === "full") {
       e.verdict = verdictOf(this.frozenContract(e)!, runs, { batch: b, pilot: false, at: nowIso() });
+      const exploratory = this.exploratoryOf(e);
+      if (exploratory) e.verdict.exploratory = exploratory;
       e.step = "audit";
     } else if (e.step === "develop") {
       // A round's last batch: a promising candidate runs on the check seeds too; then the critic reviews the round.
@@ -1543,6 +1572,8 @@ export class Experiments {
         this.progress();
         return true;
       }
+      // A batch of changed code ran: its deviation is on record (and its exposure) before the verdict reads them.
+      this.recordDeviation(e, b);
       const f = b.followup ? this.followup(b.followup) : undefined;
       if (f && e.verdict?.batch) {
         // A follow-up: for the metrics it names, its values replace the confirmation's for every run and seed it measured;
@@ -1579,6 +1610,8 @@ export class Experiments {
     const missing = missingMeasures(c, runs, testSeeds(c));
     e.missing = missing;
     if (fills.length) v.fills = fills;
+    const exploratory = this.exploratoryOf(e);
+    if (exploratory) v.exploratory = exploratory;
     if (!missing.length) return v;
     return { ...v, result: "inconclusive", reasons: [`measurements missing: ${missingText(missing)}`, ...v.reasons.filter((x) => !/: holds \(/.test(x))] };
   }
@@ -1928,6 +1961,18 @@ export class Experiments {
     return (this.s.exposures ?? []).filter((x) => x.idea === e.idea || x.files.some((f) => mine.has(f.sha256)));
   }
 
+  /**
+   * Why a verdict on these held-out observations is exploratory: test information about them informed what runs on them
+   * (an exposure on the same files, or, for an experiment without a split, its own); null: none, or fresh disjoint data.
+   */
+  private exploratoryOf(e: Experiment): string | null {
+    const mine = new Set(this.testFiles(e).map((f) => f.sha256));
+    const seen = this.exposuresOf(e).filter((x) => (x.files.length ? x.files.some((f) => mine.has(f.sha256)) : x.idea === e.idea));
+    return seen.length
+      ? `the held-out observations it rests on were seen before (${seen.map((x) => `${x.id}: ${x.what}`).join("; ")}), and no fresh disjoint ones confirmed it`
+      : null;
+  }
+
   private addExposure(e: Experiment, what: string, by: string): void {
     const xs = (this.s.exposures ??= []);
     const id = `X${xs.length + 1}`;
@@ -1935,11 +1980,92 @@ export class Experiments {
     this.h.warn(`${e.idea}: test information reached development (${what}). agentduo recorded it as ${id}: a confirmation on the same held-out data is exploratory.`);
   }
 
+  // ------------------------------------------------------------------ the work a simulated review asked for (phase 3)
+
+  /**
+   * An experiment a simulated review's approved work adds (I1-RC5): the develop flow from its own protocol, on its parent's
+   * plan, by its parent's engineer. The parent's results on test were in the paper the reviewers read, and the request came
+   * from them: an exposure of those observations, so a confirmation on the same files is exploratory (on fresh disjoint
+   * data it is not). The parent's verdict stays as it was.
+   */
+  addReview(w: WorkItem, paper: string): string {
+    const s = this.s;
+    const x = w.experiment!;
+    const parent = s.experiments.find((e) => e.idea === x.parent);
+    const idea = parent ? planIdea(parent) : x.parent;
+    let id = `${idea}-${w.feedback[0] ?? w.id}`;
+    if (s.experiments.some((e) => e.idea === id)) id = `${id}-${w.id}`;
+    const dir = join(s.written!.dir, "experiments", id);
+    mkdirSync(this.abs(dir), { recursive: true });
+    const engineer = parent?.engineer ?? engineersOf(this.h.members)[0]!.name;
+    s.experiments.push({
+      idea: id, ...(this.h.flow === "develop" ? { flow: "develop" as const } : {}), dir, engineer, step: "contract", contracts: [], checks: [], evalFailure: null,
+      frozen: null, fixRounds: 0, batch: null, reviews: [], verdict: null, ended: null, notes: null,
+      review: { parent: idea, work: w.id, feedback: [...w.feedback], request: w.action, comparison: x.comparison, claim: x.claim },
+    });
+    if (parent?.verdict) {
+      const xs = (s.exposures ??= []);
+      const batches = [parent.verdict.batch, ...(parent.verdict.fills ?? []).map((f) => f.batch)].filter(Boolean).join(", ");
+      xs.push({
+        id: `X${xs.length + 1}`, idea: id, files: this.testFiles(parent), at: nowIso(), by: `the simulated review of ${paper} (${w.id})`,
+        what: `${parent.idea}'s results on test (${batches || "its verdict"}) were in the paper the reviewers read, and their request (${w.feedback.join(", ")}) came from them`,
+      });
+    }
+    this.progress();
+    return id;
+  }
+
+  /**
+   * A simulated review's approved correction of an experiment's code: its audited verdict, method and protocol kept on
+   * record (`reopens`, `verdicts`), and the experiment back at the step that corrects it. In the develop flow from the
+   * saved method actually evaluated, as a deviation you allowed (its confirmation's test results were seen); an older
+   * experiment goes back to its full batch, the exposure of its results recorded.
+   */
+  reopenFor(e: Experiment, w: WorkItem, words: string | null): void {
+    const s = this.s;
+    const before = e.verdict;
+    (e.reopens ??= []).push({
+      work: w.id, feedback: [...w.feedback], at: nowIso(), step: e.step, verdict: before ? structuredClone(before) : null, ended: e.ended,
+      method: e.method ? structuredClone(e.method) : null, contract: e.method?.contract ?? e.frozen?.version ?? null,
+    });
+    if (before) (e.verdicts ??= []).push(before);
+    const fault = `${w.action}: ${w.code!.result} (${w.code!.evidence})`;
+    e.verdict = null;
+    e.ended = null;
+    e.batch = null;
+    delete e.fixStopped;
+    if (e.flow) {
+      const copy = e.method?.copy ?? null;
+      const problem = this.copyProblem(copy);
+      if (!problem) this.restoreCode(e, copy!);
+      e.reviewFault = problem ? `${fault}. Its saved method could not be restored (${problem}): start from code/ as it is, and say so` : fault;
+      e.step = "confirm";
+      e.deviating = { why: "audit", review: before?.batch ?? null, words };
+    } else {
+      e.reviewFault = fault;
+      e.step = "full";
+      const xs = (s.exposures ??= []);
+      xs.push({
+        id: `X${xs.length + 1}`, idea: e.idea, files: this.testFiles(e), at: nowIso(), by: `the simulated review (${w.id})`,
+        what: `${e.idea}'s results (${before?.batch ?? "its batches"}) were in the paper the reviewers read, and the correction (${w.feedback.join(", ")}) came from them`,
+      });
+    }
+    this.progress();
+  }
+
+  /** code/ as a saved copy has it: its files put back, the code files it lacks removed (environments and caches stay). */
+  private restoreCode(e: Experiment, copy: SavedCopy): void {
+    const code = this.abs(join(e.dir, "code"));
+    const keep = new Set(copy.files.map((f) => f.path));
+    if (existsSync(code)) for (const rel of filesUnder(code, notCode)) if (!keep.has(rel)) rmSync(join(code, ...rel.split("/")), { force: true });
+    copyTree(copy.path, code);
+  }
+
   // ------------------------------------------------------------------ the stop of development, and your answer
 
   /** An experiment whose development stop the advisor has not told you about yet. */
   untoldDevelopment(): string | null {
-    return this.s.experiments.find((e) => e.step === "develop" && e.devDue && !this.s.told.includes(developmentKey(e)))?.idea ?? null;
+    return this.s.experiments.find((e) => this.live(e) && e.step === "develop" && e.devDue && !this.s.told.includes(developmentKey(e)))?.idea ?? null;
   }
 
   /** The key of the development stop the advisor tells (`ResearchState.told`). */
@@ -2077,7 +2203,7 @@ export class Experiments {
     const m = e.method;
     return ` It runs ${m ? `${m.version}'s saved copy (round ${m.round}, digest ${b.code?.digest ?? m.copy.digest})` : "the saved copy"} on test: every core run on every ` +
       "seed of the protocol. agentduo computes the verdict by the frozen rule; a run that crashes runs once more, as it was." +
-      (b.code && m && b.code.digest !== m.copy.digest ? " Its code differs from the version selected on dev: a deviation, on record." : "");
+      (b.code && m && b.code.digest !== m.copy.digest ? " Its code differs from the version selected on dev: a deviation, recorded once it runs." : "");
   }
 
   /** A confirm run that crashed, was lost or ran out of time, once more as it was (attempt 2), in the same batch; true when any was. */
@@ -2123,7 +2249,7 @@ export class Experiments {
     // the first batch, that it cannot be reached.
     const ap = s.autopilot;
     if (awaitsServer(s) && !ap!.held && ap!.keyReady && !running.has(researchJobKey({ kind: "server" }))) jobs.push({ kind: "server" });
-    if (s.stage !== 2 || s.approvedRunSetup === null) return jobs;
+    if (s.approvedRunSetup === null || !s.experiments.some((e) => this.live(e))) return jobs;
     const runningOn = (kind: string, unit: string) => [...running].some((k) => k.startsWith(`${kind}:`) && k.endsWith(`:${unit}`));
     const cliOf = (name: string) => this.h.members.find((m) => m.name === name)?.backend ?? "claude";
     const taken = new Set(busy);
@@ -2133,6 +2259,7 @@ export class Experiments {
       return c?.critic.name ?? null;
     };
     for (const e of s.experiments) {
+      if (!this.live(e)) continue;
       if (e.step === "contract" && !runningOn("contract", e.idea) && !taken.has(this.pi.name)) {
         jobs.push({ kind: "contract", member: this.pi.name, unit: e.idea });
         taken.add(this.pi.name);
@@ -2165,7 +2292,8 @@ export class Experiments {
         if (by) jobs.push({ kind: "run_review", member: by, unit: e.idea });
       }
     }
-    const next = this.evidenceNext();
+    // The evidence for the brief ends phase 2; a simulated review's experiments answer their own request.
+    const next = s.stage === 2 ? this.evidenceNext() : null;
     if (next?.kind === "write" && !runningOn("evidence", "evidence") && !taken.has(this.pi.name)) {
       jobs.push({ kind: "evidence", member: this.pi.name, unit: "evidence" });
       taken.add(this.pi.name);
@@ -2612,7 +2740,7 @@ export class Experiments {
     const s = this.s;
     const e = this.exp(idea);
     const pi = this.pi;
-    const plan = s.plans.find((p) => p.idea === idea)!;
+    const plan = planOf(s, e)!;
     const n = e.contracts.length;
     const check = e.checks.at(-1);
     // A revision answers the check's issues, your words (user) and a failed evaluator check (evaluator_check), and changes nothing else.
@@ -2622,7 +2750,7 @@ export class Experiments {
       ...(n && e.devRevision ? [DEV_REVISION] : []),
     ];
     // The develop flow's protocol maps the approved brief's comparisons (an older brief has none: the PI derives them).
-    const develop = e.flow ? { comparisons: (approvedBrief(s)?.comparisons ?? []).map((x) => x.id) } : null;
+    const develop = e.flow ? { comparisons: e.review ? [reviewComparison(e)] : (approvedBrief(s)?.comparisons ?? []).map((x) => x.id) } : null;
     const dir = this.abs(e.dir);
     const previous = e.contracts.at(-1) ?? null;
     const evalBefore = fileDigests(join(dir, "eval"));
@@ -2665,7 +2793,7 @@ export class Experiments {
     const s = this.s;
     const e = this.exp(idea);
     const m = this.member(name);
-    const plan = s.plans.find((p) => p.idea === idea)!;
+    const plan = planOf(s, e)!;
     const blocking = this.h.cfg.quality_gates.blocking_severities;
     const version = e.contracts.length;
     const dir = this.abs(e.dir);
@@ -2689,7 +2817,7 @@ export class Experiments {
     const s = this.s;
     const e = this.exp(idea);
     const m = this.member(e.engineer);
-    const plan = s.plans.find((p) => p.idea === idea)!;
+    const plan = planOf(s, e)!;
     const kind = e.step === "full" ? "full" : "pilot";
     const step = e.step;
     const c = this.frozenContract(e)!;
@@ -2698,7 +2826,7 @@ export class Experiments {
     const owed = review && !review.answered ? review.findings.map((f) => f.id) : [];
     const dir = this.abs(e.dir);
     const asked = (e.asked ? `\n\n## You asked for changes to the last batch\n${e.asked}` : "") +
-      (e.fixNote ? `\n\n## What the user said, letting the fixes go on\n${e.fixNote}` : "");
+      (e.fixNote ? `\n\n## What the user said, letting the fixes go on\n${e.fixNote}` : "") + faultPart(e);
     const protocol = this.protocol();
     const out = await this.h.call<EngineerOut>(m, "code", "research_engineer", (session) => engineerPrompt({
       ...this.h.parts(m), ...session, brief: approvedBrief(s)!, plan, exp: e, dossier: this.dossier(), setup: approvedSetup(s), kind, review: owed.length ? review : null,
@@ -2716,6 +2844,7 @@ export class Experiments {
     e.notes = out.note;
     e.asked = null;
     e.fixNote = null;
+    e.reviewFault = null;
     e.envFailure = null;
     const b = this.newBatch(e, kind, m.name);
     const env = out.environment;
@@ -2739,7 +2868,7 @@ export class Experiments {
     const s = this.s;
     const e = this.exp(idea);
     const pi = this.pi;
-    const plan = s.plans.find((p) => p.idea === idea)!;
+    const plan = planOf(s, e)!;
     const n = e.rounds?.length ?? 0;
     const last = e.rounds?.at(-1);
     if (!last) return;
@@ -2783,7 +2912,7 @@ export class Experiments {
     const s = this.s;
     const e = this.exp(idea);
     const m = this.member(e.engineer);
-    const plan = s.plans.find((p) => p.idea === idea)!;
+    const plan = planOf(s, e)!;
     const c = this.frozenContract(e)!;
     const step = e.step;
     const extended = step === "extended";
@@ -2808,7 +2937,7 @@ export class Experiments {
     const out = await this.h.call<EngineerOut>(m, "code", "research_engineer", (session) => developCodePrompt({
       ...this.h.parts(m), ...session, brief: approvedBrief(s)!, plan, exp: e, dossier: this.dossier(), setup: approvedSetup(s), review, protocol, ledger: this.ledgerOf(e),
       exposures: this.exposuresOf(e), round: r, reusable, earlier: s.runs.filter((x) => x.idea === idea && x.kind !== "eval" && x.kind !== "env" && x.kind !== "asset"), later,
-    }) + (e.asked ? `\n\n## The user sent the last batch back\n${e.asked}` : "") + (e.fixNote ? `\n\n## What the user said, letting the fixes go on\n${e.fixNote}` : "") + (deviation?.words ? `\n\n## What the user said, allowing the deviation\n${deviation.words}` : ""), {
+    }) + (e.asked ? `\n\n## The user sent the last batch back\n${e.asked}` : "") + (e.fixNote ? `\n\n## What the user said, letting the fixes go on\n${e.fixNote}` : "") + (deviation?.words ? `\n\n## What the user said, allowing the deviation\n${deviation.words}` : "") + faultPart(e), {
       unit: idea, purpose: "code", cwd: dir,
       title: extended ? `Build ${idea}'s extended runs` : f ? `Measure what ${idea}'s confirmation lacks (${f.id})` : confirm ? `Fix ${idea}'s confirmation` : `Build ${idea}'s ${r!.version} (round ${r!.n})`,
       check: (d) => [
@@ -2825,13 +2954,14 @@ export class Experiments {
     e.notes = out.note;
     e.asked = null;
     e.fixNote = null;
+    e.reviewFault = null;
     e.envFailure = null;
     const templates: RunTemplate[] = out.batch.runs.map((x) => ({ name: x.name.trim(), kind: x.kind, purpose: x.purpose, template: x.command, minutes: x.minutes }));
     const env: BatchEnvironment | undefined = out.environment
       ? { files: out.environment.files.map((f) => f.trim().replace(/\\/g, "/")).filter(Boolean), check: out.environment.check.trim(), install: out.environment.install.trim(), runs: [] }
       : undefined;
     if (later) this.proposeLater(e, m.name, templates, env ?? (mb?.env ? { ...mb.env, runs: [] } : undefined), f);
-    else if (confirm) this.proposeDeviation(e, m.name, templates, env, review);
+    else if (confirm) this.proposeDeviation(e, m.name, templates, env);
     else {
       const b = this.newBatch(e, "dev", m.name);
       b.round = r!.n;
@@ -2853,11 +2983,10 @@ export class Experiments {
 
   /**
    * A confirmation's code changed (the audit's fix you allowed, or its environment mended): a new confirm batch from the
-   * code as it is now, asked about as a batch; a deviation recorded when the code differs from the selected version's
-   * (and an exposure, when test results informed it).
+   * code as it is now, asked about as a batch. The deviation goes with it, recorded once its runs ran (`recordDeviation`):
+   * sent back, the engineer proposes again with it (`Experiment.deviating` stays until then).
    */
-  private proposeDeviation(e: Experiment, by: string, templates: readonly RunTemplate[], env: BatchEnvironment | undefined, review: RunReview | null): void {
-    const s = this.s;
+  private proposeDeviation(e: Experiment, by: string, templates: readonly RunTemplate[], env: BatchEnvironment | undefined): void {
     const d = e.deviating!;
     const c = this.methodContract(e);
     const b = this.newBatch(e, "confirm", by);
@@ -2870,19 +2999,34 @@ export class Experiments {
     const before = new Map(m.copy.files.map((f) => [f.path, f.sha256]));
     const now = new Map(b.code.files.map((f) => [f.path, f.sha256]));
     const changed = [...new Set([...before.keys(), ...now.keys()])].filter((p) => before.get(p) !== now.get(p)).sort();
-    if (d.why === "audit" || changed.length) {
-      const earlier = d.review ? s.batches.find((x) => x.id === d.review) : undefined;
-      const verdict = earlier ? verdictOf(coreContract(c), latestAttempts(this.runsOf(earlier)), { batch: earlier, pilot: false, at: nowIso() }) : null;
-      const files = changed.length ? `files changed from ${m.version}: ${changed.join(", ")}` : `no file of ${m.version}'s code changed`;
-      const text = d.why === "audit"
-        ? `the code of ${m.version}'s confirmation changed after its test results (${d.review}) were seen, as the user allowed${d.words ? ` ("${d.words}")` : ""}: ` +
-          `${review ? `the audit's findings ${review.findings.map((f) => f.id).join(", ")}; ` : ""}${files}; the verdict before it: ${verdict ? `${verdict.result} (${d.review})` : "none"}; ${b.id} runs it`
-        : `the confirmation's environment could not be readied, and its engineer changed ${m.version}'s code before any confirm run was scored (${files}); ${b.id} runs it`;
-      s.deviations.push({ id: `D${s.deviations.length + 1}`, idea: e.idea, text, at: nowIso() });
-      if (d.why === "audit") this.addExposure(e, `${m.version}'s code was corrected after the confirmation's test results (${d.review}) were seen`, `the deviation you allowed (D${s.deviations.length})`);
-    }
-    e.deviating = null;
+    b.deviation = { ...d, changed, recorded: false };
     this.batchDoc(b, `${e.idea}'s confirmation on test, its code changed`);
+  }
+
+  /**
+   * A confirm batch of changed code ran: its deviation recorded when the code differs from the selected version's (and
+   * an exposure, when test results informed it), before its verdict; the experiment's deviation is then settled.
+   */
+  private recordDeviation(e: Experiment, b: Batch): void {
+    const d = b.deviation;
+    if (!d || d.recorded) return;
+    d.recorded = true;
+    e.deviating = null;
+    if (d.why !== "audit" && !d.changed.length) return;
+    const s = this.s;
+    const m = e.method!;
+    const earlier = d.review ? s.batches.find((x) => x.id === d.review) : undefined;
+    const verdict = earlier ? verdictOf(coreContract(this.methodContract(e)), latestAttempts(this.runsOf(earlier)), { batch: earlier, pilot: false, at: nowIso() }) : null;
+    // The audit's findings the fix answers: those of its review of that confirmation (a proposal sent back answers none again).
+    const audit = d.review ? [...e.reviews].reverse().find((r) => r.kind === "confirm" && r.batch === d.review && r.verdict === "fix") : undefined;
+    const findings = audit?.findings.map((f) => f.id) ?? [];
+    const files = d.changed.length ? `files changed from ${m.version}: ${d.changed.join(", ")}` : `no file of ${m.version}'s code changed`;
+    const text = d.why === "audit"
+      ? `the code of ${m.version}'s confirmation changed after its test results (${d.review}) were seen, as the user allowed${d.words ? ` ("${d.words}")` : ""}: ` +
+        `${findings.length ? `the audit's findings ${findings.join(", ")}; ` : ""}${files}; the verdict before it: ${verdict ? `${verdict.result} (${d.review})` : "none"}; ${b.id} runs it`
+      : `the confirmation's environment could not be readied, and its engineer changed ${m.version}'s code before any confirm run was scored (${files}); ${b.id} runs it`;
+    s.deviations.push({ id: `D${s.deviations.length + 1}`, idea: e.idea, text, at: nowIso() });
+    if (d.why === "audit") this.addExposure(e, `${m.version}'s code was corrected after the confirmation's test results (${d.review}) were seen`, `the deviation you allowed (D${s.deviations.length})`);
   }
 
   /**
@@ -2913,7 +3057,7 @@ export class Experiments {
     const s = this.s;
     const e = this.exp(idea);
     const m = this.member(e.engineer);
-    const plan = s.plans.find((p) => p.idea === idea)!;
+    const plan = planOf(s, e)!;
     const c = e.contracts.at(-1)!;
     const version = e.contracts.length;
     const last = e.reviews.at(-1);
@@ -2961,7 +3105,7 @@ export class Experiments {
     const s = this.s;
     const e = this.exp(idea);
     const m = this.member(name);
-    const plan = s.plans.find((p) => p.idea === idea)!;
+    const plan = planOf(s, e)!;
     const kind: RunReview["kind"] = e.step === "audit" ? "audit" : e.step === "asset_review" ? "assets" : e.step === "develop" ? "dev" : e.step === "confirm_review" ? "confirm"
       : e.step === "extended_review" ? "extended" : "pilot";
     const step = e.step;

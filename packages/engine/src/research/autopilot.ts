@@ -133,7 +133,26 @@ export function parseForm(answers: readonly ClarificationAnswer[], at: string): 
   return {
     on: true, at, place: remote ? "remote" : "local", remote, hours, runMinutes: given.runMinutes ?? preset?.runMinutes ?? null, parallel: given.parallel,
     budget: budget ?? { tokens: tokens!, cost: null }, paper: [paperChoice, words("paper")].filter(Boolean).join(": ") || "As the plans suggest",
-    retries: 0, held: null, checked: null, keyReady: false, serverProblem: null, guided: false,
+    retries: 0, held: null, checked: null, keyReady: false, serverProblem: null, guided: false, revisions: null,
+  };
+}
+
+export const OWNER_USER = "user";
+export const OWNER_AUTOPILOT = "autopilot";
+
+/**
+ * Who approves the revision plan of a simulated review (asked after the form and the SSH key, when the team has a
+ * reviewer): you, or the autopilot, which then approves every item the critic proposes.
+ */
+export function revisionsQuestion(): ClarificationQuestion {
+  return {
+    id: "revisions", header: "Revision plan", multiSelect: false,
+    question: "The team has outside reviewers: once the paper is written, a simulated conference review reads it and the critic proposes work to revise " +
+      "it (text, literature, code, experiments). Who approves that revision plan?",
+    options: [
+      { id: OWNER_USER, label: "I will approve the revision plan", description: "The run waits for you there; everything else stays the autopilot's" },
+      { id: OWNER_AUTOPILOT, label: "Let autopilot approve", description: "It approves every item the critic proposes (Approve all); a deviation stays yours" },
+    ],
   };
 }
 
@@ -413,6 +432,12 @@ export function autopilotAnswers(s: ResearchState, w: ResearchWaiting, request: 
       }
       return answers;
     }
+    case "revision":
+      // Approve all, when you let it (an older autopilot, or "I will approve", leaves the plan to you); never a page of the choice.
+      return ap.revisions === OWNER_AUTOPILOT && first?.id === "decision" && offers(first, "all") ? [one(first.id, "all")] : null;
+    case "correction":
+      // Correcting an experiment's code after its test results were seen is a deviation: only the user allows it.
+      return null;
     case "gate": {
       // To the paper with every experiment that has a verdict; the gate to phase 2 is where the user turned it on.
       if (w.subject !== "3" || !first) return null;

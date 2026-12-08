@@ -1,0 +1,57 @@
+{
+  "title": "A reviewer's final judgment after the authors' response",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "points",
+    "recommendation",
+    "confidence",
+    "confidence_reason",
+    "changed"
+  ],
+  "properties": {
+    "points": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "status",
+          "grounds"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "RC id of your own point the authors owed an answer"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "resolved",
+              "partly",
+              "open"
+            ]
+          },
+          "grounds": {
+            "type": "string",
+            "description": "Why, in the submission as submitted (a promise can acknowledge a problem while the submitted claim stays open)"
+          }
+        }
+      }
+    },
+    "recommendation": {
+      "type": "integer"
+    },
+    "confidence": {
+      "type": "integer"
+    },
+    "confidence_reason": {
+      "type": "string"
+    },
+    "changed": {
+      "type": "string",
+      "description": "What kept or changed your recommendation"
+    }
+  }
+}

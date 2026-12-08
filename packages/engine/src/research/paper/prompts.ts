@@ -1,7 +1,8 @@
 // The prompts of phase 3: the PI writes the paper (or revises it after a review), a critic on another CLI reviews each
 // version in a fresh session, with the process at hand. Both run in the dossier's folder.
 import { render } from "../../crew/parts.js";
-import { contractText } from "../experiments/render.js";
+import { contractText, reviewLines } from "../experiments/render.js";
+import { planIdea } from "../state.js";
 import { verdictContract, type PaperComparison } from "../experiments/evidence.js";
 import type { PaperBody, PaperReview, PaperSetup, ResearchBrief } from "../model.js";
 import type { ValueOrigin } from "./latex.js";
@@ -11,18 +12,21 @@ import { versionOf } from "../rounds.js";
 
 const posix = (p: string): string => p.replace(/\\/g, "/");
 
-function experimentsSection(p: ResearchParts, ideas: readonly string[]): string {
+export function experimentsSection(p: Pick<ResearchParts, "state">, ideas: readonly string[]): string {
   const s = p.state;
   const out = ["## The experiments the paper reports"];
   for (const idea of ideas) {
     const e = s.experiments.find((x) => x.idea === idea);
-    const i = s.ideas.find((x) => x.id === idea);
     if (!e) continue;
+    const i = s.ideas.find((x) => x.id === planIdea(e));
     const c = verdictContract(e);
     out.push(`### ${idea}${i ? ` · ${i.title}` : ""}: ${e.verdict ? `${e.verdict.result}${e.verdict.pilot ? " (on the pilot only)" : ""}` : "no verdict"}` +
       `${e.flow ? "" : s.experiments.some((x) => x.flow) ? " (the older flow: contract, pilot, full batch; say so)" : ""}`);
     if (i) out.push(`Hypothesis: ${i.hypothesis}`);
     if (e.verdict) out.push(...e.verdict.reasons.map((r) => `- ${r}`));
+    const review = reviewLines(e);
+    if (review.length) out.push(...review, ...(e.review ? ["Say that it was added after the review wherever its results are given."] : []),
+      ...(e.verdict?.exploratory ? ["Its result is exploratory: say so wherever it is given, and draw no independent conclusion from it."] : []));
     if (e.verdicts?.length) out.push(`Its verdicts before: ${e.verdicts.map((v) => `${v.result} (${v.batch})`).join(", ")}; the latest is the one to report, and the change is said.`);
     if (e.method) {
       out.push(`The method: ${e.method.version}, selected in development round ${e.method.round} under protocol version ${e.method.contract} of ${e.contracts.length}; ` +
@@ -43,7 +47,11 @@ const TIER: Record<ValueOrigin["tier"], string> = {
 };
 
 const valuesSection = (values: Record<string, string>, origins?: Record<string, ValueOrigin>) =>
-  `## The numbers you may give (results.tex: \\res{<key>})\n${Object.entries(values).map(([k, v]) => `- ${k} = ${v}${origins?.[k] ? ` (${TIER[origins[k]!.tier]})` : ""}`).join("\n") || "(none)"}`;
+  `## The numbers you may give (results.tex: \\res{<key>})\n${Object.entries(values).map(([k, v]) => `- ${k} = ${v}${origins?.[k] ? ` (${originText(origins[k]!)})` : ""}`).join("\n") || "(none)"}`;
+
+/** A value's origin in words: its tier, and whether a simulated review's work added it or its verdict is exploratory. */
+const originText = (o: ValueOrigin): string =>
+  [TIER[o.tier], o.added ? `added after the simulated review (${o.added})` : "", o.exploratory ? "exploratory" : ""].filter(Boolean).join("; ");
 
 /** The brief's comparisons as this paper can give them: each to address with \ev{Q1}. */
 const comparisonsSection = (qs: readonly PaperComparison[]) => qs.length
@@ -66,6 +74,8 @@ export function paperPrompt(p: ResearchParts & {
   brief: ResearchBrief; ideas: readonly string[]; values: Record<string, string>; setup: PaperSetup; documentclass: string; dossier: string;
   last: PaperBody | null; review: PaperReview | null; compileErrors: string | null; maxRounds: RoundLimit; version: number;
   origins?: Record<string, ValueOrigin>; comparisons?: readonly PaperComparison[];
+  /** The rewrite after a simulated review: the discussion, the sorting, the work approved (its part), and the version it starts from. */
+  revision?: { text: string; from: number; first: boolean } | null;
 }): string {
   const s = p.state;
   const supported = s.claims.filter((c) => !c.withdrawn && (c.check.status === "supported" || c.check.status === "partly"));
@@ -85,11 +95,16 @@ export function paperPrompt(p: ResearchParts & {
       : "",
     (s.assets ?? []).some((a) => p.ideas.includes(a.idea)) ? "## The assets\nThe datasets, baselines and metrics with their versions are in experiments/ASSETS.md; point to one with \\ev{A3}." : "",
     setupLine(p.setup, p.documentclass),
-    p.last ? `## Your paper, version ${p.version - 1}\n${bodyText(p.last)}` : "",
+    p.last ? `## Your paper, version ${p.revision ? p.revision.from : p.version - 1}${p.revision?.first ? " (the version the reviewers read)" : ""}\n${bodyText(p.last)}` : "",
+    p.revision ? { key: "revision", text: p.revision.text } : "",
     p.review ? `## The review of version ${p.review.version} (${p.review.overall}/10), by ${p.review.by}\n${p.review.summary}\n${p.review.issues.map(issueLine).join("\n")}\n` +
       "Answer every issue in `answers` (issue: its id): what you changed, or why not." : "",
     p.compileErrors ? `## Your last draft did not compile\n${p.compileErrors}` : "",
-    "## What to do now\n" + (p.last ? `Revise the paper (${versionOf(p.version, p.maxRounds)}). agentduo keeps the revision only if the review scores it higher. ` :
+    "## What to do now\n" + (p.revision
+      ? `Revise version ${p.revision.from} after the simulated review (${versionOf(p.version, p.maxRounds)} of the revision): do the approved work above, and ` +
+        "answer in `answers` every feedback id it answers (issue: its id), and every issue of the review above if there is one: the passage, source or " +
+        "measurement you changed, or the limitation that stays. agentduo exports a version only once every verified error is resolved in it. "
+      : p.last ? `Revise the paper (${versionOf(p.version, p.maxRounds)}). agentduo keeps the revision only if the review scores it higher. ` :
       "Write the paper on the experiments above. ") +
       "Give a title, an abstract and the sections (each with its kind and its LaTeX body; agentduo writes \\documentclass, the preamble, \\author, \\maketitle and " +
       "the bibliography around them). The rules agentduo checks before any agent reads it:\n" +
@@ -113,9 +128,12 @@ export function paperPrompt(p: ResearchParts & {
 export function paperReviewPrompt(p: ResearchParts & {
   brief: ResearchBrief; ideas: readonly string[]; values: Record<string, string>; body: PaperBody; version: number; dossier: string; draft: string; pdf: string | null;
   blocking: readonly string[]; origins?: Record<string, ValueOrigin>; comparisons?: readonly PaperComparison[];
+  /** A version of the rewrite after a simulated review (research_revision_review), and the verified errors to check in it. */
+  revision?: boolean;
+  errors?: string | null;
 }): string {
   return render([
-    ...frame("paper_review", p, p.brief),
+    ...frame(p.revision ? "revision_review" : "paper_review", p, p.brief),
     `## Your folder\nYou run in ${posix(p.dossier)}, the dossier's folder. The process is at hand: README.md and plans/ (the frozen plans), EXPERIMENTS.md (every ` +
       "batch, command, run and verdict), experiments/<idea>/ (eval/, code/, runs/R…/ with their logs, outputs and metrics). " +
       `The draft's files are in ${posix(p.draft)} (main.tex, results.tex, refs.bib)${p.pdf ? `; its PDF is ${posix(p.pdf)}` : ""}.`,
@@ -124,6 +142,7 @@ export function paperReviewPrompt(p: ResearchParts & {
     comparisonsSection(p.comparisons ?? []),
     valuesSection(p.values, p.origins),
     `## The paper, version ${p.version}\n${bodyText(p.body)}`,
+    p.errors ?? "",
     "## What to do now\nReview the paper against the evidence it points to, not against how well it is written: open the runs, the code and the sources it " +
       "cites, and check that each claim is as strong as its evidence and no stronger, that each verdict is reported as agentduo computed it, and that " +
       "nothing the process shows (a failed run, a fix round, a pilot-only verdict) is left out. " +

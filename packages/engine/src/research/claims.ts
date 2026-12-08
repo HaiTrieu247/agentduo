@@ -186,3 +186,17 @@ export function recheckClaims(claims: Claim[], sources: readonly Source[]): void
     c.mechanical = problems;
   }
 }
+
+/**
+ * A statement whose pointers agentduo's own check refutes (a source that does not exist, another work), once its sources
+ * were looked up, is unsupported without a critic: its author gets its turn to fix it. True when it found one.
+ */
+export function refuteMechanical(claims: Claim[], sources: readonly Source[]): boolean {
+  let refuted = false;
+  for (const c of claims) {
+    if (c.withdrawn || c.check.status !== "unchecked" || !c.mechanical.length || !c.sources.every((r) => sources.find((x) => x.id === r.source)?.check.at != null)) continue;
+    c.check = { status: "unsupported", basis: "none", by: "agentduo", sameCli: false, note: c.mechanical.join("; ") };
+    refuted = true;
+  }
+  return refuted;
+}

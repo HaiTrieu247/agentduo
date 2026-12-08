@@ -76,6 +76,11 @@ export interface CrewCall<T> {
   /** The call's id (its logs' prefix), as it starts. */
   onStart?(callId: string): void;
   skipGitRepoCheck?: boolean;
+  /**
+   * false: a call nobody continues (an outside reader of a paper): no session is resumed or kept, whatever the member's
+   * args, so the runner passes the CLI's flag that keeps it off disk.
+   */
+  persist?: false;
 }
 
 /** The answer of one member call (thrown: Interrupted for Esc or a budget reached, an Error for a call that failed). */
@@ -83,7 +88,7 @@ export async function callMember<T>(host: CrewHost, c: CrewCall<T>): Promise<{ d
   const s = host.state;
   const m = c.member;
   const backend = host.runner.backends[m.backend];
-  const keep = backend.keepsSessions(undefined, m.profile.args);
+  const keep = c.persist !== false && backend.keepsSessions(undefined, m.profile.args);
   const session = s.sessions[c.sessionKey];
   const continued = keep && session && session.backend === m.backend ? session : null;
   // A session the CLI compacted holds a summary of its earlier turns: it goes on, given the whole prompt again.

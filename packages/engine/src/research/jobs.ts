@@ -52,6 +52,7 @@ export const ADVISOR_TITLE: Record<string, string> = {
   handover: "Tell you what the runbook holds",
   experiments_done: "Tell you what the experiments found",
   development: "Tell you how development went",
+  review_in: "Tell you what the reviewers said",
   paper_done: "Tell you the paper is done",
 };
 
@@ -147,6 +148,31 @@ export function jobResult(kind: string, data: unknown): string {
     case "paper_review": {
       const d = data as { overall: number; issues: unknown[] };
       return `${d.overall}/10, ${plural(d.issues.length, "issue")}`;
+    }
+    case "read": {
+      const d = data as { recommendation: number; confidence: number; comments: unknown[] };
+      return `recommends ${d.recommendation}, confidence ${d.confidence}; ${plural(d.comments.length, "comment")}`;
+    }
+    case "chair_note": {
+      const d = data as { decisive: unknown[] };
+      return `an initial note naming ${plural(d.decisive.length, "decisive point")}`;
+    }
+    case "response": {
+      const d = data as { answers: unknown[] };
+      return plural(d.answers.length, "answer");
+    }
+    case "read_final": {
+      const d = data as { recommendation: number; points: Array<{ status: string }> };
+      const n = (st: string) => d.points.filter((x) => x.status === st).length;
+      return `recommends ${d.recommendation}; ${n("resolved")} resolved, ${n("partly")} partly, ${n("open")} open`;
+    }
+    case "triage": {
+      const d = data as { feedback: Array<{ disposition: string }>; work: unknown[]; errors: unknown[] };
+      return `${plural(d.work.length, "item")} of work, ${plural(d.errors.length, "verified error")}; ${d.feedback.filter((x) => x.disposition === "declined").length} declined`;
+    }
+    case "meta_review": {
+      const d = data as { recommendation: string; unresolved: unknown[] };
+      return `${d.recommendation} (simulated); ${plural(d.unresolved.length, "concern")} unresolved`;
     }
     default: return "done";
   }
