@@ -354,7 +354,7 @@ async function runChecks({ page, app, base }) {
   });
 
   await check("the workflow figure's dot runs the pipeline in order, pauses, and keeps still with reduced motion", async () => {
-    const cycle = ["1", "2", "back", "1", "2", "3", "handoff", "4", "5", "6", "back", "4", "5", "6", "done"];
+    const cycle = ["1", "2", "back", "1", "3", "handoff", "4", "5", "6", "back", "4", "5", "6", "done"];
     // What the dot lights, in order: a step by its number, else the way back, the handoff or the done line.
     const record = () =>
       page.evaluate(() => {

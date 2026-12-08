@@ -1,6 +1,6 @@
 export default ({ c, link, code, ex, p, ul, table, note, h3 }) => ({
   title: "Configuration",
-  description: "Where AgentDuo's configuration lives, the order in which files override each other, changing settings from the chat or the desktop app, and when a change applies.",
+  description: "Where AgentDuo's configuration lives, how files override each other, changing settings from the chat or the desktop app, and when a change applies, for team and research runs too.",
   lead: p("AgentDuo reads YAML files: built-in defaults, your user config for every workspace, and a project config for one workspace. The chat, the desktop app’s Settings and VS Code change the same files, and each change says when it reaches work that is already going."),
   sections: [
     {
@@ -31,8 +31,9 @@ ${p("“This session” is a change made in the chat without " + c("--save") + "
 ${h3("merge-rules", "How layers merge")}
 ${ul([
   `<strong>Mappings</strong> merge key by key: a project file that sets only ${c("claude.model")} keeps the rest of ${c("claude")} from the user config.`,
-  `<strong>${c("role_args")}</strong> merge role by role, so a user-level ${c("implementer")} entry survives a project’s ${c("plan_reviewer")} entry.`,
-  `<strong>Lists</strong> (${c("args")}, ${c("gates")}, ${c("blocking_severities")}) replace the earlier value. ${c("claude.args: [--strict-mcp-config]")} drops the default ${c("--no-session-persistence")} unless you list it too.`,
+  `<strong>${c("role_args")}</strong>, ${c("role_models")} and ${c("role_efforts")} merge step by step, so a user-level ${c("implementer")} entry survives a project’s ${c("planner")} entry.`,
+  `<strong>Lists</strong> (${c("args")}, ${c("gates")}, ${c("blocking_severities")}, ${c("team.members")}, ${c("research.members")}) replace the earlier value: a project’s ${c("claude.args: [--strict-mcp-config]")} drops the flags the user config lists there, and a project’s ${c("team.members")} is the whole team.`,
+  `${c("team.levels")} and ${c("team.roles")} merge level by level and role by role. A layer’s ${c("team.roles.<role>: null")} drops that role, also one of AgentDuo’s own.`,
   `A key with no body (${c("codex:")} or ${c("gates:")} alone) keeps the earlier value.`,
   `${c("null")} is a value of its own: ${c("model: null")} in a project file means “the CLI decides” and hides a model set in the user config. To inherit, leave the key out.`,
 ])}
@@ -45,7 +46,7 @@ claude:
 claude:
   model: opus
   role_args:
-    plan_reviewer: [--permission-mode, plan]
+    planner: [--permission-mode, plan]
 
 # in effect: model opus, and both role_args entries`, { lang: "yaml", label: "Two layers" })}`,
     },
@@ -57,7 +58,7 @@ ${table({
   caption: "Chat settings commands",
   head: ["Command", "What it changes in the config"],
   rows: [
-    ["Shift+Tab, " + c("/mode manual|acceptEdits|auto"), c("--permission-mode") + " in " + c("claude.role_args.implementer") + " (Claude in the chat and as the pipeline’s implementer)"],
+    ["Shift+Tab, " + c("/mode manual|acceptEdits|auto"), c("--permission-mode") + " in " + c("claude.role_args.implementer") + " (Claude in the chat and in the pipeline’s implementation step)"],
     [c("/claude model <name|default>"), c("claude.model")],
     [c("/claude effort low|medium|high|xhigh|max|default"), c("--effort") + " in " + c("claude.args")],
     [c("/claude permissions [allow|deny|remove <rule>]"), c("--allowedTools") + " / " + c("--disallowedTools") + " in " + c("claude.args")],
@@ -86,11 +87,25 @@ ${table({
   caption: "When settings apply",
   head: ["Kind", "Settings", "Reaches"],
   rows: [
-    ["Next call", "model, effort, permission mode, allow and deny rules, " + c("add_dirs") + " (" + c("--add-dir") + "), " + c("args") + ", " + c("role_args") + ", " + c("bin") + ", " + c("max_budget_usd") + ", " + c("permission_prompts"), "The agent’s next call, including the next step of a run that is going; the run’s saved " + c("config.json") + " is updated, so a resume keeps it"],
-    ["Next run", c("agents.*") + " (who plays which role) and every " + c("limits.*"), "Only work started after the change: the next run, question or discussion. A run that is going, a discussion under way and a resumed run keep the values they started with"],
+    ["Next call", "model, effort, permission mode, allow and deny rules, " + c("add_dirs") + " (" + c("--add-dir") + "), " + c("args") + ", " + c("role_args") + ", " + c("role_models") + ", " + c("role_efforts") + ", " + c("bin") + ", " + c("max_budget_usd") + ", " + c("permission_prompts") + ", " + c("clarification.enabled") + ", " + c("display.usage_summary") + "; and a team or research member’s model, effort and args (" + link("docs/configuration#crew", "below") + ")", "The agent’s next call, including the next step of a run that is going; the run’s saved " + c("config.json") + " is updated, so a resume keeps it"],
+    ["Next run", c("agents.*") + " (who builds and who verifies), every " + c("pipeline.*") + " (the mode, plan approval, each mode’s rounds), every " + c("limits.*") + " (the run budget included), " + c("research.max_parallel") + ", every " + c("research.limits.*") + " and " + c("research.sources.*") + "; and a team’s or research team’s makeup (" + c("team.*") + ", " + c("research.members") + ")", "Only work started after the change: the next run, question or discussion. A run that is going, a discussion under way and a resumed run keep the values they started with"],
   ],
 })}
-${p("A run never changes agents or limits halfway. When the chat resumes a stopped run, it starts from the run’s own " + c("config.json") + " and replays the chat’s next-call changes on top; next-run changes are never replayed onto it.")}
+${p("A run never changes its agents, its mode or its limits because of a setting: its mode goes up only on the run’s own signals. When the chat resumes a stopped run, it starts from the run’s own " + c("config.json") + " and replays the chat’s next-call changes on top; next-run changes are never replayed onto it. Keys no setting changes, such as " + c("gates") + " and " + c("quality_gates") + ", also stay as the run started.")}
+${h3("crew", "Team and research runs")}
+${ul([
+  "A team or research run keeps its makeup as it started: who plays which role, on which CLI, at which level and in which group, and the team’s roles, limits and other keys. A change to them reaches new runs only.",
+  "Each member’s model, effort and args follow the configuration in force, from that member’s next call: its own values in " + c("team.members") + " or " + c("research.members") + ", else its level’s in " + c("team.levels") + ". This holds for a member with the same name, role and CLI in both; the chat says what the run takes and what it keeps (a member added, removed, or moved to another role or CLI waits for a new run). The run records what it took, so a resume keeps it.",
+  "A change saved in the desktop app’s Settings reaches a run that is going at once; a change made in the file is taken when the run next starts or resumes in a chat.",
+  c("research.members") + " is edited whole, as one list: in the file, or in the desktop app’s Settings → Configuration → Research (<em>Reset</em> removes the list from that file, so the other file’s, or AgentDuo’s own, holds again). A list that could not start a research run is refused and nothing is written. Settings → Team does the same for the team.",
+  "The other " + c("research.*") + " keys (" + c("max_parallel") + ", " + c("limits.*") + ", " + c("sources.*") + ") are next run: a research run that is going or resumed keeps its own.",
+])}
+${p("Every key and its type: " + link("docs/config-reference#team", "team") + " and " + link("docs/config-reference#research", "research") + " in the reference; how the modes work: " + link("docs/team", "Team mode") + ", " + link("docs/research", "Research mode") + ".")}
+${h3("questions-usage", "Questions and the usage summary")}
+${ul([
+  c("clarification.enabled") + " (default " + c("true") + ") is next call: turned off, the agents stop asking you questions from their next call, also in a run that is going. It is separate from " + c("claude.permission_prompts") + ". More in " + link("docs/questions", "Questions from the agents") + ".",
+  c("display.usage_summary") + " (default " + c("false") + ") is next call: turned on, the chat adds a line of what each CLI used when a pipeline run finishes or stops, a " + c("/discuss") + " ends, or a team or research run stops. In the desktop app it is under Settings → General → Token usage, saved for all projects.",
+])}
 ${h3("resume-config", "Config files and duo resume")}
 ${p(c("duo resume") + " in the terminal continues a run with the config it started with, so an edit to " + c("config.yaml") + " has no effect on it. Pass " + c("--reload-config") + " to use the current files instead. Changes to Claude Code’s or Codex’s own settings apply either way. More in " + link("docs/decisions-resume", "Decisions and resume") + ".")}`,
     },
@@ -102,12 +117,14 @@ ${table({
   caption: "Configuration tabs",
   head: ["Tab", "Keys", "Applies"],
   rows: [
-    ["Claude Code", c("claude.model") + ", " + c("claude.permission_prompts") + ", " + c("claude.max_budget_usd") + ", " + c("claude.args") + "; under <em>Advanced</em>, " + c("claude.bin") + " and each role’s " + c("role_args"), "Next call"],
-    ["Codex", c("codex.model") + ", " + c("codex.args") + "; under <em>Advanced</em>, " + c("codex.bin") + " and each role’s " + c("role_args"), "Next call"],
-    ["Workflow roles", c("agents.*"), "Next run"],
-    ["Rounds & limits", "Every " + c("limits.*") + ", grouped as Rounds, Time and Size", "Next run"],
+    ["Claude Code", c("claude.model") + ", " + c("claude.permission_prompts") + ", " + c("claude.max_budget_usd") + ", " + c("claude.args") + "; under <em>Advanced</em>, " + c("claude.bin") + " and each step’s " + c("role_args"), "Next call"],
+    ["Codex", c("codex.model") + ", " + c("codex.args") + "; under <em>Advanced</em>, " + c("codex.bin") + " and each step’s " + c("role_args"), "Next call"],
+    ["Workflow roles", "<em>Pipeline mode</em> and <em>Plan approval</em> (" + c("pipeline.mode") + ", " + c("pipeline.plan_approval") + "), and " + c("clarification.enabled") + "; <em>Rounds per mode</em> (" + c("pipeline.modes.*") + "); under <em>Builder and verifier</em>, who plays each side (" + c("agents.*") + ") and each of its steps’ model and effort (<em>Planning: model</em>, <em>Plan check: effort</em>…: " + c("role_models") + ", " + c("role_efforts") + ")", "Next run; a step’s model and effort, and " + c("clarification.enabled") + ": next call"],
+    ["Rounds & limits", "Every " + c("limits.*") + ", grouped as Rounds, Time, Size and Budget per pipeline run (" + c("limits.max_run_*") + ")", "Next run"],
+    ["Research", "Who plays each research role (" + c("research.members") + ", edited and saved whole), " + c("research.max_parallel") + ", every " + c("research.limits.*") + " (Rounds, Experiments, Paper) and " + c("research.sources.*"), "Next run; a member’s model, effort and args: next call"],
   ],
 })}
+${p("Two more places edit the configuration: Settings → Team (the team’s members, roles, levels and " + c("team.max_parallel") + ", saved whole; " + link("docs/team", "Team mode") + "), and Settings → General → Token usage (" + c("display.usage_summary") + ", for all projects).")}
 ${p("At the top, <em>Apply changes to</em> picks where a change is saved. It saves at once.")}
 ${table({
   caption: "Settings scopes",

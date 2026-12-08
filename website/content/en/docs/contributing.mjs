@@ -40,7 +40,7 @@ ${p("To develop it, open the repository in VS Code and press " + c("F5") + " (<e
     {
       id: "desktop",
       title: "The desktop app",
-      html: `${p("The desktop package builds from the checkout with the root toolchain, so install the root first, then the desktop’s own development dependencies (Electron, electron-builder, @electron/fuses, electron-updater, Playwright):")}
+      html: `${p("The desktop package builds from the checkout with the root toolchain, so install the root first, then the desktop’s own development dependencies (Electron, electron-builder, @electron/fuses, electron-updater, the Monaco editor for the code editor’s page, Playwright):")}
 ${code("npm ci\nnpm ci --prefix apps/desktop", { lang: "sh", label: "Terminal" })}
 ${table({
   caption: "Desktop scripts (npm --prefix apps/desktop run …)",

@@ -1,6 +1,6 @@
-export default ({ c, kbd, link, p, ul, table, note, h3 }) => ({
+export default ({ c, kbd, link, code, p, ul, table, note, h3 }) => ({
   title: "Tài khoản và mức sử dụng",
-  description: "Cách AgentDuo cho biết Claude Code và Codex dùng tài khoản nào và đã dùng bao nhiêu hạn mức của gói: /usage, các khung Account & Usage, và số liệu lấy từ đâu.",
+  description: "Claude Code và Codex dùng tài khoản nào, đã dùng bao nhiêu hạn mức của gói (/usage, Account & Usage), các lần gọi của mỗi CLI đã dùng bao nhiêu, và bản tóm tắt sau một lượt chạy.",
   lead: p("AgentDuo dùng chính phiên đăng nhập Claude Code và Codex của bạn. " + c("/usage") + " và các khung Account & Usage cho biết tài khoản của từng agent và đã dùng bao nhiêu hạn mức của gói, đọc trực tiếp từ các CLI, không gọi model."),
   sections: [
     {
@@ -38,6 +38,33 @@ ${p("Bảng mở ngay và phần của từng agent được điền khi agent �
 ${note(p(c("/status") + " của Codex chỉ có trong giao diện terminal của nó, còn " + c('codex exec "/status"') + " sẽ gửi chữ đó cho model, nên AgentDuo hỏi app server thay vào đó."))}`,
     },
     {
+      id: "by-cli",
+      title: "Mỗi CLI đã dùng bao nhiêu",
+      html: `${p("Hạn mức của các gói là một phía. Phía kia là công việc của bạn đã dùng bao nhiêu, AgentDuo tính từ báo cáo của từng lần gọi và luôn tách riêng theo CLI, để một tổng số không bao giờ che mất CLI nào đã tiêu:")}
+${ul([
+  "Mỗi bước pipeline và mỗi câu trả lời trong chat hiển thị token và chi phí của CLI tương ứng: " + c("Claude 41k tok ($0.21)") + ", " + c("Codex 31k tok") + ".",
+  "Màn hình trực tiếp của terminal và chat trong VS Code cùng ứng dụng desktop giữ một tổng cộng dồn cho mỗi CLI: " + c("Claude 700k tok ($1.20) · Codex 300k tok") + ".",
+  c("duo status") + " và " + c("report.md") + " của một lượt chạy thêm một dòng " + c("by CLI:") + ", kèm số lần gọi của mỗi CLI.",
+  "Codex không báo chi phí. Các lần gọi của nó được tính là chưa có giá, không bao giờ là miễn phí, nên chi phí bạn thấy chỉ là của Claude; hãy giới hạn Codex bằng token hoặc số lần gọi. " + link("faq#budget", "Ngân sách của lượt chạy") + " hiển thị chi phí như một cận dưới.",
+])}`,
+    },
+    {
+      id: "usage-summary",
+      title: "Bản tóm tắt mức dùng khi công việc kết thúc",
+      html: `${p("Khi bật " + c("display.usage_summary") + " (mặc định tắt), chat thêm một dòng cho biết mỗi CLI đã dùng bao nhiêu khi một phần công việc kết thúc:")}
+${table({
+  caption: "Khi nào bản tóm tắt hiện ra và nó tính gì",
+  head: ["Khi", "Dòng đó tính gì"],
+  rows: [
+    ["Một lượt chạy pipeline kết thúc hoặc dừng", "Toàn bộ lượt chạy: " + c("This run used: Claude 700k tok ($1.20), 14 calls · Codex 300k tok, 5 calls")],
+    ["Một " + c("/discuss") + " kết thúc", "Cuộc thảo luận: " + c("This discussion used: …")],
+    ["Một lượt chạy " + link("docs/team", "team") + " hoặc " + link("docs/research", "research") + " dừng (đã xong, bị dừng, hoặc đang chờ bạn)", "Đoạn từ lần dừng trước: " + c("This stretch used: …") + ", rồi " + c("The run so far: …") + " khi đã có một đoạn trước được tính"],
+  ],
+})}
+${code("display:\n  usage_summary: true", { lang: "yaml", label: "~/.config/agentduo/config.yaml" })}
+${p("Nó có hiệu lực từ lần gọi agent tiếp theo, kể cả với công việc đang chạy. Trong ứng dụng desktop, đó là công tắc <em>Usage summary</em> dưới Settings → General → Token usage, được lưu cho mọi dự án. Khi tắt, tổng cộng dồn theo CLI vẫn hiển thị.")}`,
+    },
+    {
       id: "desktop",
       title: "Trong ứng dụng desktop",
       html: `${h3("sidebar-box", "Khung Account & Usage ở thanh bên")}
@@ -65,5 +92,5 @@ ${ul([
 ])}`,
     },
   ],
-  related: ["learn/prerequisites", "docs/slash-commands", "docs/data-diagnostics", "learn/vscode"],
+  related: ["learn/prerequisites", "docs/slash-commands", "docs/config-reference", "docs/data-diagnostics", "learn/vscode"],
 });

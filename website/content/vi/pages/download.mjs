@@ -41,7 +41,7 @@ ${panel("mac", "macOS", `${p("<strong>Chọn bản nào?</strong> Mở menu Appl
 ${steps([
   ["Cài đặt", p("Mở tệp .dmg, kéo AgentDuo vào Applications, rồi mở nó từ Applications.")],
   ["Mở lần đầu", `${signed("mac")}${p("Vì vậy Gatekeeper chặn lần khởi động đầu tiên. Mở <em>System Settings → Privacy &amp; Security</em>, tìm thông báo về AgentDuo và chọn <em>Open Anyway</em>, rồi xác nhận. Chỉ làm vậy với tệp bạn tải từ bản phát hành GitHub của dự án.")}`],
-  ["Cập nhật", p("Ứng dụng Mac không có chữ ký Developer ID không thể tự thay thế chính nó. AgentDuo kiểm tra GitHub và báo khi có phiên bản mới (<em>Get AgentDuo x.y.z</em> ở thanh bên và trong Settings → General); hãy tải .dmg mới và thay ứng dụng. Cài đặt và hội thoại của bạn không nằm trong ứng dụng nên vẫn được giữ. " + link("docs/desktop-updates", "Cập nhật hoạt động thế nào") + ".")],
+  ["Cập nhật", p("Ứng dụng Mac không có chữ ký Developer ID không thể tự thay thế chính nó. AgentDuo kiểm tra GitHub và báo khi có phiên bản mới (<em>Get AgentDuo x.y.z</em> ở thanh bên và trong Settings → General); hãy tải .dmg mới và thay ứng dụng. Cài đặt và các cuộc trò chuyện của bạn không nằm trong ứng dụng nên vẫn được giữ. " + link("docs/desktop-updates", "Cập nhật hoạt động thế nào") + ".")],
 ])}`)}
 ${panel("windows", "Windows", `${p("Trình cài đặt là bản NSIS có hướng dẫn chứ không phải bản một cú nhấp: nó cho bạn chọn cài cho ai và vào thư mục nào.")}
 ${steps([
@@ -108,6 +108,6 @@ ${p(link("releases", "Phát hành") + " liệt kê mọi phiên bản đã công
     ],
     scripts: ["download.js"],
     related: ["learn/prerequisites", "learn/desktop", "docs/desktop-updates", "troubleshooting"],
-    next: p(link("learn/prerequisites", "Kiểm tra bạn cần gì") + " trước lần chạy đầu tiên: cả hai CLI, đã đăng nhập."),
+    next: p(link("learn/prerequisites", "Kiểm tra bạn cần gì") + " trước lượt chạy đầu tiên: cả hai CLI, đã đăng nhập."),
   };
 };

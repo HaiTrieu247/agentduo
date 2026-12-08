@@ -1,0 +1,7 @@
+# Pipeline modes: how much planning and review a run spends. Every mode keeps the gates, the scope and your decisions.
+pipeline:
+  mode: auto              # auto picks fast, balanced or deep from the first plan; a run's mode only goes up
+  plan_approval: deep     # stop with the final plan before any code: deep (deep runs only), always or never
+  modes:                  # plan versions and fix rounds before the run asks you
+    balanced: { plan_versions: 2, fix_rounds: 3 }
+    deep: { plan_versions: 3, fix_rounds: 4 }

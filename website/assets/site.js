@@ -181,9 +181,9 @@
   }
 
   // ---------------------------------------------------------------- pipeline figure
-  // A dot carries the work through the figure in the order a run takes it: Plan, Critique, back to Plan once,
-  // Critique, Finalize, the handoff, Implement, Verify, Review, back to Implement once, Verify, Review, done; then
-  // again. It passes under each step's circle, which lights while that step works, and takes the colour of the agent
+  // A dot carries the work through the figure in the order a deep run takes it: Plan, Proposal (the verifier's own
+  // plan), back to Plan to merge the two, Plan check, the handoff, Implement, Verify, Review, back to Implement once (a
+  // fix round), Verify, Review, done; then again. It passes under each step's circle, which lights while that step works, and takes the colour of the agent
   // whose work it carries. The route is measured from the figure as it is laid out (side by side, stacked or
   // vertical), so the dot keeps to the drawn lines. Reduced motion keeps the figure still; the button pauses it (and
   // the choice is remembered), and it does not run while off screen or in a hidden tab.
@@ -308,11 +308,10 @@
       hop(0, 1);
       stay(1, 1100);
       back(1, 0, 0);
-      stay(0, 800);
-      hop(0, 1);
-      stay(1, 800);
-      hop(1, 2);
-      stay(2, 1000);
+      stay(0, 900);
+      // Past the proposal, under its circle: the merged plan goes to the plan check.
+      hop(0, 2);
+      stay(2, 1100);
       var line = handoffLine();
       if (Math.abs(circles[2].y - circles[3].y) < 2 && line && line[0].y === line[1].y) hop(2, 3, handoff);
       else if (line) move(line, handoff, true);

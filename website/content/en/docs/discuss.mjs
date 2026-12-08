@@ -23,13 +23,14 @@ ${code("/discuss Should the cache be invalidated on write or with a TTL here?", 
   "If the last review still asked for changes, the answer ends with a short section on what is still disputed.",
   "If the synthesis fails, a warning says so, and the latest version is the answer, from the agent that wrote it.",
 ])}
-${note(p("Codex always writes the synthesis. When Codex also answered, the synthesis comes from the same model, in a fresh call asked to be neutral."))}`,
+${note(p("Codex always writes the synthesis, in a turn of its own in the conversation’s Codex session. When Codex also answered, the synthesis comes from the same model, told that it defends no version, not even its own."))}`,
     },
     {
       id: "cost",
       title: "Calls and limits",
       html: `${ul([
-  `A discussion makes 3 to 2N+1 agent calls, N being ${c("limits.max_discussion_rounds")}: at least an answer, a review and the synthesis.`,
+  `A discussion makes 3 to 2N+1 agent calls, N being ${c("limits.max_discussion_rounds")}: at least an answer, a review and the synthesis. A step whose continued session fails, other than by timing out, is asked once more in a new session, with a warning, which adds a call.`,
+  `Each agent goes on in the conversation’s session, so it is told only what it has not seen. Claude may ask you a question in its turns; what you choose also reaches Codex: ${link("docs/questions", "questions from the agents")}.`,
   `${c("limits.max_discussion_rounds")} is read when a discussion starts: changing it while one is under way applies to the next one.`,
   `Attached images are sent again with every call of the discussion. ${link("docs/attachments#cost", "Images and cost")}.`,
   `${c("Esc")} stops a discussion; nothing of it joins the conversation.`,
@@ -42,7 +43,8 @@ ${note(p("Codex always writes the synthesis. When Codex also answered, the synth
   `<strong>${c("/discuss")}</strong> for a question whose answer should be checked: a design choice, a risk assessment, a plan you want to refine before ${c("/pipeline")}.`,
   `<strong>A plain message</strong> for a quick answer from one agent.`,
   `<strong>${c("/pipeline")}</strong> when the answer is a change to the code: the pipeline plans, implements, checks and reviews it.`,
-])}`,
+])}
+${p("Like the chat, " + c("/discuss") + " works in any folder, with or without Git. " + link("docs/workspace#no-repository", "What needs Git") + ".")}`,
     },
   ],
   related: ["docs/conversations", "docs/pipeline", "docs/config-reference#limits"],

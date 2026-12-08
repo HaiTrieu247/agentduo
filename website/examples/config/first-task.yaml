@@ -1,5 +1,5 @@
 # .agentduo/config.yaml for the first-task tutorial.
-# agentduo runs this gate after every implementation round and shows its result to the code reviewer.
+# agentduo runs this gate after every implementation round and shows its result to the agents.
 gates:
   - name: tests
     command: "npm test"

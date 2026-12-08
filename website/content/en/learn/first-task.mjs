@@ -3,14 +3,14 @@ import { FIRST_TASK_PROMPT, firstTaskScript } from "../../../lib/tutorial.mjs";
 export default ({ c, kbd, link, code, ex, p, ul, steps, note }) => ({
   title: "Your first task, start to finish",
   description: "A complete AgentDuo pipeline run on a tiny Node.js project: create it, add a test gate, run the pipeline, watch the agents, review the diff, resume, and commit.",
-  lead: p("You will create a small project with one failing test, give AgentDuo a test gate, and let the two agents plan, fix, check and review the bug. It takes a few minutes and a handful of agent calls on your accounts."),
+  lead: p("You will create a small project with one failing test, give AgentDuo a test gate, and let the agents plan, fix and check the bug. It takes a few minutes and a handful of agent calls on your accounts."),
   sections: [
     {
       id: "before",
       title: "Before you begin",
       html: ul([
         `Claude Code and Codex installed and signed in, and AgentDuo installed: the ${link("learn/desktop", "desktop app")}, ${link("learn/cli", c("duo"))} or ${link("learn/vscode", "the VS Code extension")}.`,
-        `Node.js and Git on your machine: the project’s test runs with ${c("node --test")}, and the pipeline needs a Git repository.`,
+        `Node.js and Git on your machine: the project’s test runs with ${c("node --test")}, the pipeline snapshots your files with Git, and you will review and commit the fix with Git.`,
       ]),
     },
     {
@@ -20,7 +20,7 @@ export default ({ c, kbd, link, code, ex, p, ul, steps, note }) => ({
 ${ex("first-task/initial/package.json", { label: "package.json" })}
 ${ex("first-task/initial/src/duration.js", { label: "src/duration.js" })}
 ${ex("first-task/initial/test/duration.test.js", { label: "test/duration.test.js" })}
-${p("Then the AgentDuo configuration, with one gate: AgentDuo runs " + c("npm test") + " after every implementation round and shows the result to the reviewer.")}
+${p("Then the AgentDuo configuration, with one gate: AgentDuo runs " + c("npm test") + " after every implementation round and shows the result to the agents.")}
 ${ex("config/first-task.yaml", { label: ".agentduo/config.yaml" })}
 ${p("On macOS, Linux, WSL or Git Bash, this script creates all four files at once:")}
 ${code(firstTaskScript(), { lang: "sh", label: "Terminal (POSIX shell)" })}`,
@@ -30,7 +30,8 @@ ${code(firstTaskScript(), { lang: "sh", label: "Terminal (POSIX shell)" })}`,
       title: "Start a Git repository",
       html: `${p("In the " + c("duo-first-task") + " folder (the same commands work in PowerShell):")}
 ${code('git init\ngit add .\ngit commit -m "Start: formatDuration with a failing test"', { lang: "sh", label: "Terminal" })}
-${p("If Git asks who you are, set " + c('git config user.name "Your Name"') + " and " + c('git config user.email "you@example.com"') + ", then commit again.")}`,
+${p("If Git asks who you are, set " + c('git config user.name "Your Name"') + " and " + c('git config user.email "you@example.com"') + ", then commit again.")}
+${note(p("A pipeline also runs in a folder that is not a repository: AgentDuo then keeps its snapshots in a repository of its own, outside the folder. Here the repository is for you: " + c("git diff") + " shows the fix, and you commit it at the end."))}`,
     },
     {
       id: "see-it-fail",
@@ -48,7 +49,7 @@ ${p("With the terminal command, " + c("duo doctor") + " now also lists the gate:
     {
       id: "run",
       title: "Run the pipeline",
-      html: `${p("The implementer has to edit a file. To let it do so without a prompt for each edit, switch Claude’s mode to <em>Edit automatically</em> first. If you keep <em>Manual</em>, answer each permission prompt with <em>Allow once</em>.")}
+      html: `${p("The builder has to edit a file. To let it do so without a prompt for each edit, switch Claude’s mode to <em>Edit automatically</em> first. If you keep <em>Manual</em>, answer each permission prompt with <em>Allow once</em>.")}
 ${steps([
   ["Terminal", `${p("Open the chat in the project folder, switch the mode, and give the task:")}${code(`duo\n/mode acceptEdits\n/pipeline ${FIRST_TASK_PROMPT.en}`, { label: "Terminal, then the chat" })}${p("Or, without the chat, in one command: " + c(`duo --accept-edits "${FIRST_TASK_PROMPT.en}"`))}`],
   ["Desktop app", p("Choose <em>Open project…</em> and pick " + c("duo-first-task") + ". Set the permission mode under the input to <em>Edit automatically</em>, choose <em>Pipeline</em> in the recipient menu (or type " + c("/pipeline") + " before the task), and send the task above.")],
@@ -60,14 +61,13 @@ ${steps([
       title: "What happens",
       html: `${p("The steps appear one by one, each with the agent working on it and what it hands to the next. The exact text differs from run to run; the sequence is:")}
 ${steps([
-  ["PLAN", p("Codex reads the project and writes a plan: the goal, the steps, the acceptance criteria (the three tests pass, the format is kept) and the risks.")],
-  ["PLAN_REVIEW", p("Claude Code checks the plan against the code. If it requests changes, Codex revises it.")],
-  ["PLAN_FINALIZE", p("Codex signs off the final plan.")],
-  ["IMPLEMENT", p("Claude Code changes " + c("src/duration.js") + " and reports what it did.")],
+  ["PLAN", p("Claude Code, the builder, reads the project and writes a plan: the goal, the steps, the acceptance criteria (the three tests pass, the format is kept) and the risks. The plan is small, names no risk area, and your gate can verify it, so AgentDuo picks the " + c("fast") + " mode for it (the progress line says which mode): no plan check.")],
+  ["IMPLEMENT", p("Claude Code changes " + c("src/duration.js") + " in the same session and reports what it did.")],
   ["VERIFY", p("AgentDuo runs " + c("npm test") + ". If the gate fails, the work goes back to Claude Code before any review.")],
-  ["CODE_REVIEW", p("Codex reviews the diff with the gate result. It approves, or sends findings back for another round.")],
+  ["CODE_REVIEW", p("In fast mode Codex, the verifier, reviews the diff only when it is needed, for example when the gate failed first and Claude Code had to fix it. It approves, or sends its findings back for a fix round.")],
 ])}
-${p("The run ends with " + c("DONE") + " when Codex approves, no blocking finding is left and the gate passes. If it stops to ask you instead, see " + link("docs/decisions-resume", "Decisions, stop and resume") + ".")}`,
+${p("The run ends with " + c("DONE") + " when the gate passes and no blocking finding is left; if Codex reviewed, it must approve too. If it stops to ask you instead, see " + link("docs/decisions-resume", "Decisions, stop and resume") + ".")}
+${note(p("To watch Codex check the change as well, give the task with " + c("--mode balanced") + " (" + c("/pipeline --mode balanced …") + " in the chat, " + c("duo --mode balanced …") + " in the terminal): Codex then reviews the diff once the gate passes. " + link("docs/pipeline#modes", "Modes") + "."), "tip")}`,
     },
     {
       id: "review",

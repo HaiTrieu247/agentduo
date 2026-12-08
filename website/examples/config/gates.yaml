@@ -1,5 +1,5 @@
 # Command gates: agentduo runs each command in the workspace after every implementation round (the VERIFY step).
-# A required gate that fails sends the work back to the implementer; an optional one is only reported.
+# A required gate that fails sends the work back to the builder; an optional one is only reported.
 gates:
   - name: tests
     command: "npm test"

@@ -29,7 +29,7 @@ ${p("Khi chưa có bản phát hành nào, lần kiểm tra sẽ báo <em>No Age
   ],
 })}
 ${h3("restart", "Restart to update")}
-${p("Khởi động lại sẽ thoát giống như <em>Quit</em>: các câu hỏi đang mở được trả lời, các lượt chạy dừng lại và khóa được giải phóng (pipeline đã dừng vẫn resume được). Sau đó bộ cài đặt đặt phiên bản mới vào chỗ và khởi động nó. Ứng dụng hỏi trước nếu có agent đang làm việc.")}`,
+${p("Khởi động lại sẽ thoát giống như <em>Quit</em>: các câu hỏi đang mở được trả lời, các lượt chạy dừng lại và khóa được giải phóng (pipeline đã dừng vẫn resume được). Sau đó bộ cài đặt đặt phiên bản mới vào chỗ và khởi động nó. Ứng dụng hỏi trước nếu có agent đang làm việc, và khi một tệp đang mở ở bảng bên phải còn chỉnh sửa chưa lưu (<strong>Lưu</strong>, <strong>Bỏ thay đổi</strong> hoặc <strong>Tiếp tục chỉnh sửa</strong>, lựa chọn cuối hủy việc khởi động lại). " + link("learn/desktop#open-files", "Tệp mở từ chat") + ".")}`,
     },
     {
       id: "test-profiles",

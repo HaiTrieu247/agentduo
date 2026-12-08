@@ -1,6 +1,6 @@
 export default ({ c, link, ext, code, p, ul, note, table }, d) => ({
   title: "Get started in VS Code",
-  description: "Install the AgentDuo extension for VS Code, set up Node and the two CLIs, open a conversation, use the composer, Account & Usage, the diff editor and Doctor.",
+  description: "Install the AgentDuo extension for VS Code, set up Node and the two CLIs, open a conversation, use the composer, start a team or research run, see changes and usage, run Doctor.",
   lead: p("The extension puts the AgentDuo chat in VS Code: each conversation is an editor tab, decisions and permission prompts appear above the composer, and the run’s changes open in VS Code’s diff editor."),
   sections: [
     {
@@ -33,10 +33,11 @@ ${p("The extension carries its own engine: the npm package does not need to be i
       id: "composer",
       title: "The composer",
       html: `${ul([
-  "The chip under the input says who a message goes to and on which model (Codex at first). Its menu switches between Codex and Claude, or makes the next message a <em>Discuss</em> question or a <em>Pipeline</em> task. A slash command typed in the composer wins over the chip.",
+  "The chip under the input says who a message goes to and on which model (Codex at first). Its menu switches between Codex and Claude, or makes the next message a <em>Discuss</em> question, a <em>Pipeline</em> task, a <em>Team</em> request (" + link("docs/team", "team mode") + ") or a <em>Research</em> question (" + link("docs/research", "research mode") + "). A slash command typed in the composer wins over the chip.",
   "The mode chip opens Claude Code’s mode menu (Manual, Edit automatically, Auto). Shift+Tab in the composer moves to the next mode.",
   "The paperclip attaches files; you can also paste an image, or hold Shift while dragging files from Finder or Explorer onto the composer.",
-  "Enter sends, Shift+Enter starts a new line. While something runs and the input is empty, the send button becomes Stop (Esc does the same). A stopped step continues with " + c("/resume") + " or <em>Resume</em>.",
+  "Enter sends, Shift+Enter starts a new line. While something runs and the input is empty, the send button becomes Stop (Esc does the same). A stopped step continues with " + c("/resume") + " or <em>Resume</em>, which continue this conversation’s own run.",
+  "When something only you know would change the result, an agent’s questions appear above the composer as a form; <strong>Submit answers</strong> stays off until every question has an answer. " + link("docs/questions", "Questions from the agents") + ".",
 ])}`,
     },
     {
@@ -45,7 +46,7 @@ ${p("The extension carries its own engine: the npm package does not need to be i
       html: `${p("The agentduo icon in the Activity Bar has two views:")}
 ${ul([
   "<strong>Account &amp; Usage</strong>: both agents’ accounts and how much of each plan’s limits is used, with a meter per limit and when it resets. It asks the CLIs, not a model. " + link("docs/accounts-usage", "Account &amp; Usage") + ".",
-  "<strong>Conversations</strong>: the workspace’s conversations, newest first. Open a closed one to go on with it; ＋ starts a new one; a badge counts the questions waiting for you.",
+  "<strong>Conversations</strong>: the workspace’s conversations, newest first, also those started in " + c("duo") + " or the desktop app. Open a closed one to go on with it; ＋ starts a new one; a badge counts the questions waiting for you. The archive button on a row takes a conversation out of the list; <em>Archived Conversations</em> in the view’s title bar lists them, to restore or delete one.",
 ])}`,
     },
     {
@@ -53,7 +54,7 @@ ${ul([
       title: "Plans, changes and reports",
       html: `${ul([
   "The ⋯ menu of a tab, and the links under each step, open the run’s plan, review, feedback and report in an editor.",
-  "<strong>Changes</strong> lists the files the run changed and opens each in VS Code’s diff editor, from the run’s baseline snapshot to its latest one, so edits you made before the run are not included.",
+  "<strong>Changes</strong> lists the files the run changed and opens each in VS Code’s diff editor, from the run’s baseline snapshot to its latest one, so edits you made before the run are not included. A run in a folder without a Git repository is read from its own repository.",
   "<strong>Always allow</strong> on a permission prompt saves Claude’s rule to " + c(".claude/settings.local.json") + ", the same file Claude Code uses.",
 ])}
 ${note(p("Reloading the window or closing VS Code stops the current step, as Esc does. Pending decisions are deferred, unanswered permission requests are denied, and the run stays resumable. The extension never restarts a task on its own."))}`,

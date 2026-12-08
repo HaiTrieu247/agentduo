@@ -9,7 +9,8 @@ Like a runtime's own website, the site has a few product pages and two reading a
   requirements, signing status and first-launch steps. JavaScript only suggests the visitor's OS and filters; it never
   guesses an architecture the browser does not report.
 - **Learn**: six tutorials in order, ending with a complete first task.
-- **Docs**: sixteen topic pages in five groups (Overview, Using AgentDuo, Configure, Reference, Help).
+- **Docs**: twenty-three topic pages in six groups (Overview, Using AgentDuo, Team and research, Configure, Reference,
+  Help).
 - **About, Releases, FAQ, Search, 404.**
 
 Learn and Docs pages share one layout: grouped sidebar with the current page marked, breadcrumb, a table of contents
@@ -38,11 +39,12 @@ works without JavaScript.
 - Home: the headline and its explanation share the first row, and the workflow figure runs the full width under them.
   Below, text sections put their heading in a column beside the text; the interfaces and the session example are
   wide and put it on top.
-- The workflow figure (Plan → Critique → Finalize → Implement → Verify → Review, numbered, with the two loops back) is
-  the one distinctive visual: the two stages side by side on wide screens with the handoff as the arrow between
-  them, stacked on tablets, vertical on phones. Its steps light up in order once when the page loads; then a dot
-  carries the work through it in a run's order (Plan, Critique, back to Plan once, Critique, Finalize, the handoff,
-  Implement, Verify, Review, back to Implement once, Verify, Review, done) and starts again. The dot keeps to the
+- The workflow figure (Plan → Proposal → Plan check → Implement → Verify → Review, numbered, with the two loops back;
+  each step says which agent does it and, for Proposal, Plan check and Review, that the mode decides) is the one
+  distinctive visual: the two stages side by side on wide screens with the handoff as the arrow between them, stacked
+  on tablets, vertical on phones. Its steps light up in order once when the page loads; then a dot carries the work
+  through it in a deep run's order (Plan, Proposal, back to Plan to merge, Plan check, the handoff, Implement, Verify,
+  Review, back to Implement once, Verify, Review, done) and starts again. The dot keeps to the
   drawn lines of each layout, passes under each step's circle, which lights while that step works, and takes the
   colour of the agent whose work it carries (`site.js` measures the route from the layout). A button in the figure's
   corner pauses it, and the pause is remembered; it does not run off screen or in a hidden tab. That is the only

@@ -29,6 +29,13 @@ import cli from "./docs/cli.mjs";
 import slashCommands from "./docs/slash-commands.mjs";
 import configReference from "./docs/config-reference.mjs";
 import contributing from "./docs/contributing.mjs";
+import questions from "./docs/questions.mjs";
+import workspace from "./docs/workspace.mjs";
+import team from "./docs/team.mjs";
+import research from "./docs/research.mjs";
+import researchExperiments from "./docs/research-experiments.mjs";
+import researchPaper from "./docs/research-paper.mjs";
+import researchAutopilot from "./docs/research-autopilot.mjs";
 
 const ARCH = { arm64: "Apple silicon", x64: "Intel" };
 const OS = { mac: "macOS", windows: "Windows", linux: "Linux" };
@@ -51,11 +58,18 @@ export default {
       "learn/first-task": "Tác vụ đầu tiên",
       docs: "Tổng quan",
       "docs/concepts": "Cách hoạt động",
-      "docs/conversations": "Hội thoại",
+      "docs/conversations": "Cuộc trò chuyện",
       "docs/discuss": "Thảo luận",
       "docs/pipeline": "Pipeline",
       "docs/decisions-resume": "Quyết định, dừng và tiếp tục",
       "docs/attachments": "Tệp và hình ảnh",
+      "docs/questions": "Câu hỏi từ agent",
+      "docs/workspace": "Workspace và cửa sổ",
+      "docs/team": "Chế độ team",
+      "docs/research": "Chế độ research",
+      "docs/research-experiments": "Thí nghiệm",
+      "docs/research-paper": "Bài báo và review",
+      "docs/research-autopilot": "Autopilot của research",
       "docs/configuration": "Cấu hình",
       "docs/permissions": "Quyền",
       "docs/accounts-usage": "Tài khoản & mức dùng",
@@ -67,7 +81,7 @@ export default {
       troubleshooting: "Khắc phục sự cố",
       "docs/contributing": "Build và đóng góp",
     },
-    groups: { start: "Bắt đầu", overview: "Tổng quan", using: "Dùng AgentDuo", configure: "Cấu hình", reference: "Tham chiếu", help: "Trợ giúp" },
+    groups: { start: "Bắt đầu", overview: "Tổng quan", using: "Dùng AgentDuo", crews: "Team và research", configure: "Cấu hình", reference: "Tham chiếu", help: "Trợ giúp" },
     sectionNav: { learn: "Học", docs: "Tài liệu" },
     browse: { learn: "Tất cả trang Học", docs: "Tất cả trang tài liệu" },
     breadcrumb: "Đường dẫn trang",
@@ -99,7 +113,7 @@ export default {
     footer: {
       label: "Chân trang",
       columns: { product: "Sản phẩm", learn: "Học", help: "Trợ giúp", project: "Dự án" },
-      about: "Codex và Claude Code trên cùng một vòng lặp: một bên lập kế hoạch và review, bên kia phản biện và triển khai, còn bạn đưa ra quyết định.",
+      about: "Claude Code và Codex trên cùng một vòng lặp: một bên lập kế hoạch và xây dựng, bên kia kiểm tra kế hoạch và review code, còn bạn đưa ra quyết định.",
       source: "Mã nguồn trên GitHub",
       report: "Báo lỗi",
       pulls: "Pull request",
@@ -131,5 +145,6 @@ export default {
     "docs/permissions": permissions, "docs/accounts-usage": accountsUsage, "docs/desktop-updates": desktopUpdates,
     "docs/data-diagnostics": dataDiagnostics, "docs/cli": cli, "docs/slash-commands": slashCommands,
     "docs/config-reference": configReference, "docs/contributing": contributing,
+    "docs/questions": questions, "docs/workspace": workspace, "docs/team": team, "docs/research": research, "docs/research-experiments": researchExperiments, "docs/research-paper": researchPaper, "docs/research-autopilot": researchAutopilot,
   },
 };

@@ -1,0 +1,23 @@
+# Team mode (/team): who is in the team, what each role does, and how many members work at once.
+team:
+  id: default                  # the team's name for what it keeps across runs: its RULES.md
+  levels:                      # ranked lowest first: junior, mid, senior, then levels of your own
+    junior: { can_review: false, claude: { model: sonnet, effort: low }, codex: { effort: low } }
+    mid: { can_review: false, claude: { model: sonnet, effort: medium }, codex: { effort: medium } }
+    senior: { can_review: true, claude: { model: opus, effort: high }, codex: { effort: high } }
+  roles:                       # merged role by role with AgentDuo's own (pm, techlead, dev, qa)
+    designer: { kind: worker, description: "Designs and builds the UI: layout, styles, components." }
+    security: { kind: checker, description: "Looks for security holes in each task." }
+  members:                     # a list replaces the one below it: write the whole team
+    - { role: pm, level: senior, cli: codex }
+    - { role: techlead, level: senior, cli: codex }
+    - { role: dev, level: senior, cli: claude }               # dev-1
+    - { role: dev, level: junior, cli: claude, count: 2 }     # dev-2, dev-3
+    - { role: designer, level: mid, cli: claude }
+    - { role: qa, level: mid, cli: claude }
+    - { role: security, level: senior, cli: codex, effort: xhigh }
+  max_parallel: 3              # member calls at once; the PM's turns do not count
+  limits: { max_review_rounds: 3, max_task_attempts: 3 }
+  worktree:
+    setup: ["npm ci"]          # run once in each new worktree
+    link: []                   # folders your workspace ignores, shared with every worktree by a symlink

@@ -1,6 +1,6 @@
-export default ({ c, kbd, link, p, ul, table, note, h3 }) => ({
+export default ({ c, kbd, link, code, p, ul, table, note, h3 }) => ({
   title: "Accounts and usage",
-  description: "How AgentDuo shows which accounts Claude Code and Codex use and how much of each plan’s limits is used: /usage, the Account & Usage views, and where the numbers come from.",
+  description: "Which accounts Claude Code and Codex use, how much of each plan’s limits is used (/usage, Account & Usage), what each CLI’s calls used, and the usage summary after a run.",
   lead: p("AgentDuo uses your own Claude Code and Codex sign-ins. " + c("/usage") + " and the Account & Usage views show each agent’s account and how much of its plan’s limits it has used, read from the CLIs themselves, without a model call."),
   sections: [
     {
@@ -38,6 +38,33 @@ ${p("The panel opens at once and each agent’s part fills in as it answers, in 
 ${note(p("Codex’s own " + c("/status") + " exists only in its terminal interface, and " + c('codex exec "/status"') + " would send the words to the model, so AgentDuo asks the app server instead."))}`,
     },
     {
+      id: "by-cli",
+      title: "What each CLI used",
+      html: `${p("Your plans’ limits are one side. The other is what your work used, which AgentDuo counts from each call’s report and always tells apart by CLI, so a total never hides which one spent it:")}
+${ul([
+  "Each pipeline step and each answer in the chat shows its CLI’s tokens and cost: " + c("Claude 41k tok ($0.21)") + ", " + c("Codex 31k tok") + ".",
+  "The terminal’s live view and the chat in VS Code and the desktop app keep a running total per CLI: " + c("Claude 700k tok ($1.20) · Codex 300k tok") + ".",
+  c("duo status") + " and a run’s " + c("report.md") + " add a " + c("by CLI:") + " line, with each CLI’s calls.",
+  "Codex reports no cost. Its calls are counted as unpriced, never as free, so a cost you see is Claude’s alone; bound Codex with tokens or calls. A " + link("faq#budget", "run’s budget") + " shows its cost as a lower bound.",
+])}`,
+    },
+    {
+      id: "usage-summary",
+      title: "A usage summary when work ends",
+      html: `${p("With " + c("display.usage_summary") + " on (it is off by default), the chat adds one line of what each CLI used when a piece of work is over:")}
+${table({
+  caption: "When the summary is shown and what it counts",
+  head: ["When", "What the line counts"],
+  rows: [
+    ["A pipeline run finishes or stops", "The whole run: " + c("This run used: Claude 700k tok ($1.20), 14 calls · Codex 300k tok, 5 calls")],
+    ["A " + c("/discuss") + " ends", "The discussion: " + c("This discussion used: …")],
+    ["A " + link("docs/team", "team") + " or " + link("docs/research", "research") + " run stops (it is done, stopped, or waits for you)", "The stretch since it last stopped: " + c("This stretch used: …") + ", then " + c("The run so far: …") + " once an earlier stretch counted"],
+  ],
+})}
+${code("display:\n  usage_summary: true", { lang: "yaml", label: "~/.config/agentduo/config.yaml" })}
+${p("It applies from the next agent call, also to work that is going. In the desktop app it is the <em>Usage summary</em> switch under Settings → General → Token usage, saved for all projects. Off, the running totals by CLI still show.")}`,
+    },
+    {
       id: "desktop",
       title: "In the desktop app",
       html: `${h3("sidebar-box", "The sidebar’s Account & Usage box")}
@@ -65,5 +92,5 @@ ${ul([
 ])}`,
     },
   ],
-  related: ["learn/prerequisites", "docs/slash-commands", "docs/data-diagnostics", "learn/vscode"],
+  related: ["learn/prerequisites", "docs/slash-commands", "docs/config-reference", "docs/data-diagnostics", "learn/vscode"],
 });

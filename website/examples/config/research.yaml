@@ -1,0 +1,22 @@
+# Research mode (/research): who plays each role, how many calls run at once, the limits, and the source lookups.
+# Levels are team.levels (junior, mid, senior by default): a member with no model or effort of its own takes its level's.
+research:
+  members:                    # a list replaces the earlier one whole: give every member
+    - { role: advisor, level: senior, cli: codex }           # the one you talk to; exactly one
+    - { role: pi, level: senior, cli: claude }               # topics, gap map, plans; exactly one
+    - { role: scout, level: mid, cli: claude, count: 2 }     # scout-1, scout-2
+    - { role: scout, level: mid, cli: codex }                # scout-3
+    - { role: critic, level: senior, cli: codex }            # critic-1
+    - { role: critic, level: senior, cli: claude, name: skeptic, effort: max }
+    - { role: engineer, level: senior, cli: claude }         # phase 2: the experiments' code
+    - { role: engineer, level: senior, cli: codex }
+    - { role: reviewer, level: senior, cli: codex }          # phase 3: outside readers of the paper
+    - { role: reviewer, level: senior, cli: claude }
+  max_parallel: 4             # member calls at once (the advisor's turns do not count)
+  limits:
+    max_topics: 4             # topics the PI may split the survey into
+    shortlist: 3              # ranked ideas you choose from (1 to 5)
+    max_plan_rounds: until_agreed   # or a number of versions
+  sources:
+    resolvers: [arxiv, crossref, openalex]   # [] turns every lookup off
+    openalex_key_env: OPENALEX_API_KEY       # the variable that holds your key; without it OpenAlex is not asked

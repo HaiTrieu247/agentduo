@@ -49,7 +49,8 @@ test("with an origin: canonical, alternates and the sitemap use it, and only it"
   assert.match(read(withOrigin, "vi/docs/cli/index.html"), /<link rel="canonical" href="https:\/\/agentduo\.example\/vi\/docs\/cli\/">/);
   const sitemap = read(withOrigin, "sitemap.xml");
   assert.match(sitemap, /<loc>https:\/\/agentduo\.example\/vi\/download\/<\/loc>/);
-  assert.doesNotMatch(sitemap, /search\/|404|netlify\.app/);
+  // The search page (/search/, /vi/search/), not a page whose path only ends in "search" (/docs/research/).
+  assert.doesNotMatch(sitemap, /\/(?:vi\/)?search\/<|404|netlify\.app/);
   assert.match(read(withOrigin, "robots.txt"), /Sitemap: https:\/\/agentduo\.example\/sitemap\.xml/);
   for (const b of [plain, withOrigin]) for (const f of b.files) assert.doesNotMatch(read(b, f), /deploy-preview|netlify\.app/, f);
 });

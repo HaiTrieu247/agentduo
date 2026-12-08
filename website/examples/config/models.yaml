@@ -2,7 +2,9 @@
 claude:
   model: opus
   max_budget_usd: 5                   # Claude stops a call that would cost more than this
-  args: [--no-session-persistence, --effort, high]
+  args: [--effort, high]
+  role_models:
+    planner: sonnet                   # a step's own model when Claude plays it
 codex:
   model: gpt-5.5
-  args: [--ephemeral, -c, model_reasoning_effort=high]
+  args: [-c, model_reasoning_effort=high]

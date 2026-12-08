@@ -1,6 +1,6 @@
 export default ({ c, link, ext, p, ul }, d) => ({
   title: "Frequently asked questions",
-  description: "Answers about AgentDuo: cost and accounts, which interface to use, supported systems, signing, what it does with your code, Git, stopping and resuming.",
+  description: "Answers about AgentDuo: cost, interfaces, systems, signing, your code, folders without Git, stopping and resuming, budgets, questions from the agents, team and research modes.",
   lead: p("Short answers, each with a link to the page that has the details. For error messages and fixes, see " + link("troubleshooting", "Troubleshooting") + "."),
   sections: [
     {
@@ -12,8 +12,8 @@ ${p("To see how much of your plans’ limits you have used, open " + link("docs/
     {
       id: "both-clis",
       title: "Do I need both Claude Code and Codex?",
-      html: `${p("For the default setup, yes: Codex plans and reviews, Claude Code critiques and implements, and " + c("/discuss") + " always has Codex write the final synthesis. Both CLIs must be installed and signed in.")}
-${p("The " + c("agents") + " keys can give every pipeline role to the same CLI. A pipeline run then checks only that CLI, but the conversation and " + c("/discuss") + " still use both. " + link("docs/config-reference#agents", "The agents keys") + ".")}`,
+      html: `${p("For the default setup, yes: Claude Code plans and builds, Codex checks the plan and reviews the code, and " + c("/discuss") + " always has Codex write the final synthesis. Both CLIs must be installed and signed in.")}
+${p("The " + c("agents") + " keys can make the same CLI both the builder and the verifier. A pipeline run then checks only that CLI, but the conversation and " + c("/discuss") + " still use both. " + link("docs/config-reference#agents", "The agents keys") + ".")}`,
     },
     {
       id: "which-interface",
@@ -41,22 +41,62 @@ ${p("The terminal command needs Node.js 22.12 or later; its tests run in CI on W
       id: "your-code",
       title: "Does AgentDuo send my code anywhere?",
       html: `${p("AgentDuo has no server and sends nothing of its own. The agents work as they always do: Claude Code and Codex read files and talk to their providers according to their own settings. AgentDuo passes them prompts on standard input, reads their output, and keeps run files in your workspace.")}
-${p("The desktop app contacts GitHub to check for updates, which you can turn off in Settings → General. Account &amp; Usage asks the two CLIs, not a model. " + link("docs/data-diagnostics", "Where data is kept") + ".")}`,
+${p("The desktop app contacts GitHub to check for updates, which you can turn off in Settings → General, and npm for the CLIs’ latest versions (only the package’s name is sent). A research run looks its sources up in arXiv, Crossref and doi.org, sending only an identifier or a title. Account &amp; Usage asks the two CLIs, not a model. " + link("docs/data-diagnostics", "Where data is kept") + ".")}`,
     },
     {
       id: "changes",
       title: "Will it change my files or commit for me?",
-      html: p(`The implementer changes files in your working tree, as far as its own permission settings allow. AgentDuo never commits, pushes or deploys: review the changes with ${c("git diff")} or the diff view, then commit them yourself. If a planning or reviewing agent changes files, or anything changes outside the workspace, you get a warning. ${link("docs/permissions", "Permissions")}.`),
+      html: p(`The builder changes files in your working tree, as far as its own permission settings allow. AgentDuo never commits, pushes or deploys: review the changes with ${c("git diff")} or the diff view, then commit them yourself. If files change while an agent plans or reviews, or anything changes outside the workspace, you get a warning. ${link("docs/permissions", "Permissions")}.`),
     },
     {
       id: "git",
-      title: "Why does the pipeline need Git?",
-      html: p(`Between rounds the pipeline snapshots your working tree with Git, so the reviewer reads the exact diff of each round and the run can be resumed. Chat and ${c("/discuss")} need no repository and work in any folder, including your home folder. Run ${c("git init")} (or ${c("duo init")}, which offers it) before your first pipeline in a new folder.`),
+      title: "Can I use a folder that isn’t a Git repository?",
+      html: `${p(`Yes. Chat and ${c("/discuss")} need no Git at all and work in any folder, including your home folder. A pipeline needs ${c("git")} installed, because between rounds it snapshots your files with Git, so the verifier reads the exact diff of each round and the run can be resumed. It needs no repository:`)}
+${ul([
+  `In a repository, the snapshots go into it, under ${c("refs/agentduo/")}; your branch, index and staged changes are left alone.`,
+  `In a folder without one, they go into a bare repository of AgentDuo’s own under its data folder (${c("~/.local/share/agentduo/repositories/")} on macOS and Linux, ${c("%LOCALAPPDATA%\\agentduo\\repositories\\")} on Windows). Nothing is created in your folder.`,
+  `A pipeline refuses your home folder itself (open a project folder), a folder that contains AgentDuo’s data folder, and a machine without ${c("git")}.`,
+])}
+${p(`${c("duo init")} still offers ${c("git init")}, but a run does not need it. Team mode works the same way and needs Git 2.38 or later. ${link("docs/workspace", "Workspace and windows")}.`)}`,
     },
     {
       id: "stop-resume",
       title: "Can I stop a run and continue later?",
-      html: p(`Yes. Esc (or Stop) ends the step that is running; the run keeps its state and ${c("/resume")} re-runs that step, also after a restart and from another interface. A run that stopped to ask you waits for your decision. ${link("docs/decisions-resume", "Decisions, stop and resume")}.`),
+      html: `${p(`Yes. Esc (or Stop) ends the step that is running; the run keeps its state and ${c("/resume")} re-runs that step, also after a restart and from another interface. A run that stopped to ask you waits for your decision. ${link("docs/decisions-resume", "Decisions, stop and resume")}.`)}
+${p(`A run belongs to the conversation that started it: ${c("/resume")} there continues it, and in another conversation it says there is nothing to resume. ${c("/resume <run id>")} continues a run from anywhere; ${c("duo resume")} continues the workspace’s latest. ${link("docs/concepts#run-conversation", "A run belongs to its conversation")}.`)}`,
+    },
+    {
+      id: "budget",
+      title: "Why did my run stop with budget_exhausted?",
+      html: `${p(`You set a budget for runs, and the run reached one of its limits: ${c("limits.max_run_tokens")}, ${c("max_run_cost_usd")}, ${c("max_run_agent_calls")} or ${c("max_run_minutes")} (all off by default; in the desktop app, the <em>Budget per pipeline run</em> card). The run starts no further step or agent call, keeps everything (plans, reviews, your files, the report) and waits for you:`)}
+${ul([
+  `<strong>Resume</strong> allows one more allowance of each limit reached, as much again as the configuration sets, and goes on where the run stopped. In CI: ${c("duo resume --decision resume")}.`,
+  `<strong>Revise</strong> re-plans with your note, and raises the limits reached too. <strong>Abort</strong> ends the run.`,
+])}
+${p(`Codex reports no cost, so ${c("max_run_cost_usd")} counts Claude’s cost only; bound Codex with tokens or calls. A team or research run stops at the same limits, and ${c("/resume")} raises the one it reached. ${link("docs/decisions-resume#reasons", "Why a run stops")}, ${link("docs/config-reference#limits", "the limits keys")}.`)}`,
+    },
+    {
+      id: "questions",
+      title: "An agent asked me a question. What does it mean?",
+      html: `${p(`Something only you know would change the scope or the result, so the agent asks before it goes on, after looking in the repository. Pick an option (several when the question allows), or write your own words; with an option, your words are its details. Nothing is chosen for you.`)}
+${ul([
+  "Your answer is information: it never widens the task, waives a gate or a review, or raises a limit.",
+  `In a pipeline run, a question you put off is still yours: the run waits with ${c("clarification_required")}, and ${c("/resume")} (or ${c("duo resume --answers <file>")}) asks it again. In the chat, putting off Claude’s question ends that answer.`,
+  "Codex has no form: it asks in plain text, and you answer in your next message.",
+])}
+${p(link("docs/questions", "Questions from the agents") + ".")}`,
+    },
+    {
+      id: "team",
+      title: "Can I run a team of agents?",
+      html: `${p(`Yes. ${c("/team <request>")} (or ${c('duo team "<request>"')}, or <em>Team</em> in the composer’s menu) hands a request to a team on both CLIs, and you talk to its PM only. The PM agrees a brief with you, a techlead plans the tasks, and the members build and test them in Git worktrees of their own. The result reaches your folder only once you accept it, uncommitted, and ${c("/team undo")} takes it back out.`)}
+${p(`Until you save a team of your own (${c("team:")} in the configuration, or Settings → Team in the desktop app), ${c("/team")} runs AgentDuo’s: a PM, a techlead, two devs and a QA. It needs Git 2.38 or later. ${link("docs/team", "Team mode")}.`)}`,
+    },
+    {
+      id: "research",
+      title: "What is research mode for?",
+      html: `${p(`For a research question: surveying what is known, finding the gaps, and choosing and planning ideas worth testing. ${c("/research <question>")} hands it to a research team, and you talk to its advisor only. Scouts search the literature, AgentDuo looks every source up itself, a critic on the other CLI checks every statement, and phase 1 ends with a dossier you sign, written into ${c("research/<slug>/")} in your folder.`)}
+${p(`When a plan was frozen, you may go on to experiments (phase 2) and a paper on their results (phase 3), each only when you say so, and an autopilot can run them for you. ${link("docs/research", "Research mode")}.`)}`,
     },
     {
       id: "api-keys",
@@ -79,6 +119,6 @@ ${p("The desktop app contacts GitHub to check for updates, which you can turn of
       html: p(`Open an issue on ${ext(d.site.links.issues, "GitHub")}. ${link("docs/contributing#report", "What to include")} lists what helps, and what to leave out (prompts, credentials, private code).`),
     },
   ],
-  related: ["troubleshooting", "learn/prerequisites", "docs/concepts", "download"],
+  related: ["troubleshooting", "learn/prerequisites", "docs/concepts", "docs/team", "docs/research", "download"],
   next: p(link("learn", "Start with Learn") + " for a step-by-step introduction."),
 });

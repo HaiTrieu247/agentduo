@@ -29,7 +29,7 @@ ${p("Until a release is published, a check says <em>No AgentDuo release is publi
   ],
 })}
 ${h3("restart", "Restart to update")}
-${p("Restarting quits as <em>Quit</em> does: open questions are answered, runs stopped and locks freed (a stopped pipeline stays resumable). Then the installer puts the new version in place and starts it. The app asks first when an agent is working.")}`,
+${p("Restarting quits as <em>Quit</em> does: open questions are answered, runs stopped and locks freed (a stopped pipeline stays resumable). Then the installer puts the new version in place and starts it. The app asks first when an agent is working, and when a file open in the right-hand panel has unsaved edits (<strong>Lưu</strong>, <strong>Bỏ thay đổi</strong> or <strong>Tiếp tục chỉnh sửa</strong>: save, discard or keep editing, which cancels the restart). " + link("learn/desktop#open-files", "Files opened from the chat") + ".")}`,
     },
     {
       id: "test-profiles",

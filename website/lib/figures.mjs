@@ -2,13 +2,15 @@
 import { esc } from "./render.mjs";
 
 /**
- * The pipeline with its default roles, as two stages of three steps. It is an ordered list, so it reads in order
- * without the picture; the colours say which agent does a step (teal Codex, orange Claude Code, dashed: your gates).
- * With JavaScript, site.js runs a dot through it in a run's order and gives it a button with `t.motion`'s labels.
+ * The pipeline with its default agents, as two stages of three steps: Plan, the verifier's own plan (deep mode) and
+ * the plan check, then Implement, Verify and Review. It is an ordered list, so it reads in order without the picture;
+ * the colours say which agent does a step (orange Claude Code, the builder; teal Codex, the verifier; dashed: your
+ * gates), and each step's `who` says when the mode runs it. With JavaScript, site.js runs a dot through it in a run's
+ * order and gives it a button with `t.motion`'s labels.
  * `t`: { label, plan: { title, back }, build: { title, back }, steps: [[name, who] × 6], handoff, done, legend: [codex, claude, gates], motion: [pause, play] }
  */
 export function flowFigure(t, id = "flow") {
-  const kinds = ["codex", "claude", "codex", "claude", "gates", "codex"];
+  const kinds = ["claude", "codex", "codex", "claude", "gates", "codex"];
   const step = (i) => `<li class="flow-step agent-${kinds[i]}"><span class="flow-name">${esc(t.steps[i][0])}</span><span class="flow-who">${esc(t.steps[i][1])}</span></li>`;
   return `<figure class="flow" aria-labelledby="${id}-caption" data-pause="${esc(t.motion[0])}" data-play="${esc(t.motion[1])}">
 <div class="flow-stage flow-plan"><p class="flow-stage-title">${esc(t.plan.title)}</p><ol class="flow-steps">${[0, 1, 2].map(step).join("")}</ol><p class="flow-back"><span>${esc(t.plan.back)}</span></p></div>

@@ -8,7 +8,8 @@ export default ({ c, link, ext, code, p, ul, table, note }, d) => ({
       title: "Tài khoản của bạn và chi phí",
       html: `${p("AgentDuo miễn phí, nhưng không kèm Claude Code, Codex, gói đăng ký hay tín dụng API. Mỗi agent chạy bằng phiên đăng nhập của CLI tương ứng: một gói của nhà cung cấp, hoặc một API key. Mọi câu hỏi, thảo luận và bước pipeline đều dùng gói hoặc key đó.")}
 ${ul([
-  `Một lượt chạy pipeline gọi agent nhiều lần: ít nhất một lần cho mỗi bước, nhiều hơn khi có các vòng phản biện và review. ${c("/discuss")} gọi từ 3 đến 2N+1 lần, với N là giới hạn review (mặc định là 3).`,
+  `Một lượt chạy pipeline gọi agent nhiều lần: ít nhất một lần cho mỗi bước, nhiều hơn ở chế độ kỹ hơn và khi có các vòng sửa. ${c("/discuss")} gọi từ 3 đến 2N+1 lần, với N là giới hạn review (mặc định là 3).`,
+  `Một lượt chạy ${link("docs/team", "team")} hoặc ${link("docs/research", "research")} gọi nhiều hơn hẳn: mỗi lượt của từng thành viên là một lần gọi. ${link("docs/accounts-usage", "Mức dùng theo CLI")} cho biết mỗi CLI đã dùng bao nhiêu.`,
   `Ảnh bạn đính kèm được gửi lại trong mỗi lần gọi của một cuộc thảo luận hoặc pipeline, và mỗi lần đều tốn token.`,
   `${link("docs/accounts-usage", "Tài khoản &amp; Mức dùng")} cho biết bạn đã dùng bao nhiêu giới hạn của các gói; ${c("claude.max_budget_usd")} giới hạn chi phí của một lần gọi Claude.`,
 ])}`,
@@ -37,13 +38,18 @@ ${code("codex --version\ncodex login status", { lang: "sh", label: "Terminal" })
         caption: "Mỗi giao diện cần gì ngoài hai CLI",
         head: ["Giao diện", "Node.js 22.12 trở lên", "Git"],
         rows: [
-          ["Ứng dụng desktop", "Không cần cho AgentDuo: engine của nó chạy trên Node có sẵn trong ứng dụng. CLI bạn cài bằng npm vẫn cần Node riêng trong PATH.", "Cho các lượt chạy pipeline"],
-          [`Terminal (${c("duo")})`, "Có: gói npm chạy trên Node của bạn", "Cho các lượt chạy pipeline"],
-          ["Tiện ích VS Code", `Có: nó lấy ${c("node")} phù hợp đầu tiên trong PATH của VS Code, hoặc ${c("agentduo.nodePath")}`, "Cho các lượt chạy pipeline"],
+          ["Ứng dụng desktop", "Không cần cho AgentDuo: engine của nó chạy trên Node có sẵn trong ứng dụng. CLI bạn cài bằng npm vẫn cần Node riêng trong PATH.", "Cho các lượt chạy pipeline và team"],
+          [`Terminal (${c("duo")})`, "Có: gói npm chạy trên Node của bạn", "Cho các lượt chạy pipeline và team"],
+          ["Tiện ích VS Code", `Có: nó lấy ${c("node")} phù hợp đầu tiên trong PATH của VS Code, hoặc ${c("agentduo.nodePath")}`, "Cho các lượt chạy pipeline và team"],
           ["Build từ mã nguồn", "Có, cùng với npm", "Có"],
         ],
       })}
-${p("Một lượt chạy pipeline chụp snapshot và so sánh diff các tệp của bạn, nên workspace của nó phải nằm trong một kho Git. Chat và " + c("/discuss") + " chạy ở mọi thư mục, kể cả thư mục home. Tải Node.js từ " + ext(d.site.links.nodeDownload, "nodejs.org") + ".")}`,
+${ul([
+  "Một lượt chạy pipeline chụp snapshot và so sánh diff các tệp của bạn bằng Git, nên " + c("git") + " phải được cài. Thư mục không cần là kho: trong thư mục không có kho, lượt chạy giữ snapshot trong một kho riêng của AgentDuo, dưới thư mục dữ liệu của nó, và không tạo " + c(".git") + " nào trong thư mục của bạn. Nó không chạy ngay trong thư mục home.",
+  "Chế độ team cũng hoạt động như vậy, và cần Git 2.38 trở lên để gộp công việc của các thành viên. " + c("duo doctor") + " kiểm tra phiên bản này.",
+  "Chat và " + c("/discuss") + " chạy ở mọi thư mục, kể cả thư mục home, và hoàn toàn không cần Git. Chế độ research không cần kho.",
+])}
+${p(link("docs/workspace", "Workspace và cửa sổ") + " giải thích về thư mục không có kho. Tải Node.js từ " + ext(d.site.links.nodeDownload, "nodejs.org") + ".")}`,
     },
     {
       id: "check",

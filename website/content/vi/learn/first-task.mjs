@@ -3,14 +3,14 @@ import { FIRST_TASK_PROMPT, firstTaskScript } from "../../../lib/tutorial.mjs";
 export default ({ c, kbd, link, code, ex, p, ul, steps, note }) => ({
   title: "Tác vụ đầu tiên của bạn, từ đầu đến cuối",
   description: "Một lượt chạy pipeline AgentDuo hoàn chỉnh trên dự án Node.js nhỏ: tạo dự án, thêm test gate, chạy pipeline, theo dõi agent, xem diff, tiếp tục và commit.",
-  lead: p("Bạn sẽ tạo một dự án nhỏ có một test lỗi, cho AgentDuo một test gate, và để hai agent lập kế hoạch, sửa, kiểm tra và review lỗi đó. Mất vài phút và một số ít lần gọi agent trên tài khoản của bạn."),
+  lead: p("Bạn sẽ tạo một dự án nhỏ có một test lỗi, cho AgentDuo một test gate, và để các agent lập kế hoạch, sửa và kiểm tra lỗi đó. Mất vài phút và một số ít lần gọi agent trên tài khoản của bạn."),
   sections: [
     {
       id: "before",
       title: "Trước khi bắt đầu",
       html: ul([
         `Claude Code và Codex đã được cài và đăng nhập, và AgentDuo đã được cài: ${link("learn/desktop", "ứng dụng desktop")}, ${link("learn/cli", c("duo"))} hoặc ${link("learn/vscode", "tiện ích VS Code")}.`,
-        `Node.js và Git trên máy của bạn: test của dự án chạy bằng ${c("node --test")}, và pipeline cần một kho Git.`,
+        `Node.js và Git trên máy của bạn: test của dự án chạy bằng ${c("node --test")}, pipeline chụp snapshot các tệp của bạn bằng Git, và bạn sẽ xem lại rồi commit bản sửa bằng Git.`,
       ]),
     },
     {
@@ -20,7 +20,7 @@ export default ({ c, kbd, link, code, ex, p, ul, steps, note }) => ({
 ${ex("first-task/initial/package.json", { label: "package.json" })}
 ${ex("first-task/initial/src/duration.js", { label: "src/duration.js" })}
 ${ex("first-task/initial/test/duration.test.js", { label: "test/duration.test.js" })}
-${p("Tiếp theo là cấu hình AgentDuo, với một gate: AgentDuo chạy " + c("npm test") + " sau mỗi vòng triển khai và đưa kết quả cho reviewer.")}
+${p("Tiếp theo là cấu hình AgentDuo, với một gate: AgentDuo chạy " + c("npm test") + " sau mỗi vòng triển khai và đưa kết quả cho các agent.")}
 ${ex("config/first-task.yaml", { label: ".agentduo/config.yaml" })}
 ${p("Trên macOS, Linux, WSL hoặc Git Bash, script này tạo cả bốn tệp cùng lúc:")}
 ${code(firstTaskScript(), { lang: "sh", label: "Terminal (POSIX shell)" })}`,
@@ -30,7 +30,8 @@ ${code(firstTaskScript(), { lang: "sh", label: "Terminal (POSIX shell)" })}`,
       title: "Khởi tạo kho Git",
       html: `${p("Trong thư mục " + c("duo-first-task") + " (các lệnh này cũng chạy được trong PowerShell):")}
 ${code('git init\ngit add .\ngit commit -m "Start: formatDuration with a failing test"', { lang: "sh", label: "Terminal" })}
-${p("Nếu Git hỏi bạn là ai, hãy đặt " + c('git config user.name "Your Name"') + " và " + c('git config user.email "you@example.com"') + ", rồi commit lại.")}`,
+${p("Nếu Git hỏi bạn là ai, hãy đặt " + c('git config user.name "Your Name"') + " và " + c('git config user.email "you@example.com"') + ", rồi commit lại.")}
+${note(p("Pipeline cũng chạy trong thư mục không phải là kho: khi đó AgentDuo giữ snapshot trong một kho riêng của nó, bên ngoài thư mục. Ở đây kho là để cho bạn: " + c("git diff") + " cho thấy bản sửa, và cuối cùng bạn tự commit nó."))}`,
     },
     {
       id: "see-it-fail",
@@ -48,7 +49,7 @@ ${p("Với lệnh terminal, " + c("duo doctor") + " giờ cũng liệt kê gate:
     {
       id: "run",
       title: "Chạy pipeline",
-      html: `${p("Bên triển khai phải sửa một tệp. Để nó làm vậy mà không hỏi cho mỗi lần sửa, hãy chuyển chế độ của Claude sang <em>Edit automatically</em> trước. Nếu giữ <em>Manual</em>, hãy trả lời mỗi yêu cầu cấp quyền bằng <em>Allow once</em>.")}
+      html: `${p("Builder phải sửa một tệp. Để nó làm vậy mà không hỏi cho mỗi lần sửa, hãy chuyển chế độ của Claude sang <em>Edit automatically</em> trước. Nếu giữ <em>Manual</em>, hãy trả lời mỗi yêu cầu cấp quyền bằng <em>Allow once</em>.")}
 ${steps([
   ["Terminal", `${p("Mở chat trong thư mục dự án, chuyển chế độ, và giao tác vụ:")}${code(`duo\n/mode acceptEdits\n/pipeline ${FIRST_TASK_PROMPT.en}`, { label: "Terminal, then the chat" })}${p("Hoặc, không qua chat, chỉ bằng một lệnh: " + c(`duo --accept-edits "${FIRST_TASK_PROMPT.en}"`))}`],
   ["Ứng dụng desktop", p("Chọn <em>Open project…</em> và chọn " + c("duo-first-task") + ". Đặt chế độ quyền dưới ô nhập thành <em>Edit automatically</em>, chọn <em>Pipeline</em> trong menu người nhận (hoặc gõ " + c("/pipeline") + " trước tác vụ), và gửi tác vụ ở trên.")],
@@ -60,14 +61,13 @@ ${steps([
       title: "Điều gì xảy ra",
       html: `${p("Các bước xuất hiện lần lượt, mỗi bước kèm agent đang làm và những gì nó chuyển cho bước sau. Nội dung chính xác khác nhau giữa các lượt chạy; trình tự là:")}
 ${steps([
-  ["PLAN", p("Codex đọc dự án và viết kế hoạch: mục tiêu, các bước, tiêu chí chấp nhận (ba test đạt, giữ nguyên định dạng) và các rủi ro.")],
-  ["PLAN_REVIEW", p("Claude Code đối chiếu kế hoạch với mã. Nếu yêu cầu thay đổi, Codex sẽ chỉnh lại.")],
-  ["PLAN_FINALIZE", p("Codex duyệt kế hoạch cuối cùng.")],
-  ["IMPLEMENT", p("Claude Code sửa " + c("src/duration.js") + " và báo cáo những gì đã làm.")],
+  ["PLAN", p("Claude Code, builder, đọc dự án và viết kế hoạch: mục tiêu, các bước, tiêu chí chấp nhận (ba test đạt, giữ nguyên định dạng) và các rủi ro. Kế hoạch nhỏ, không nêu vùng rủi ro nào, và gate của bạn kiểm chứng được nó, nên AgentDuo chọn chế độ " + c("fast") + " cho nó (dòng tiến độ cho biết chế độ nào): không có bước kiểm tra kế hoạch.")],
+  ["IMPLEMENT", p("Claude Code sửa " + c("src/duration.js") + " trong cùng session và báo cáo những gì đã làm.")],
   ["VERIFY", p("AgentDuo chạy " + c("npm test") + ". Nếu gate thất bại, công việc quay lại Claude Code trước khi có bất kỳ review nào.")],
-  ["CODE_REVIEW", p("Codex review diff cùng kết quả gate. Nó chấp thuận, hoặc gửi các phát hiện trở lại cho một vòng nữa.")],
+  ["CODE_REVIEW", p("Ở chế độ fast, Codex, verifier, chỉ review diff khi cần, ví dụ khi gate thất bại lần đầu và Claude Code phải sửa. Nó chấp thuận, hoặc gửi các phát hiện trở lại cho một vòng sửa.")],
 ])}
-${p("Lượt chạy kết thúc bằng " + c("DONE") + " khi Codex chấp thuận, không còn phát hiện chặn nào và gate đạt. Nếu thay vào đó nó dừng lại để hỏi bạn, xem " + link("docs/decisions-resume", "Quyết định, dừng và tiếp tục") + ".")}`,
+${p("Lượt chạy kết thúc bằng " + c("DONE") + " khi gate đạt và không còn phát hiện chặn nào; nếu Codex đã review thì nó cũng phải chấp thuận. Nếu thay vào đó nó dừng lại để hỏi bạn, xem " + link("docs/decisions-resume", "Quyết định, dừng và tiếp tục") + ".")}
+${note(p("Để xem Codex kiểm tra cả thay đổi này, hãy giao tác vụ kèm " + c("--mode balanced") + " (" + c("/pipeline --mode balanced …") + " trong chat, " + c("duo --mode balanced …") + " trong terminal): khi đó Codex review diff sau khi gate đạt. " + link("docs/pipeline#modes", "Các chế độ") + "."), "tip")}`,
     },
     {
       id: "review",

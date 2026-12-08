@@ -29,6 +29,13 @@ import cli from "./docs/cli.mjs";
 import slashCommands from "./docs/slash-commands.mjs";
 import configReference from "./docs/config-reference.mjs";
 import contributing from "./docs/contributing.mjs";
+import questions from "./docs/questions.mjs";
+import workspace from "./docs/workspace.mjs";
+import team from "./docs/team.mjs";
+import research from "./docs/research.mjs";
+import researchExperiments from "./docs/research-experiments.mjs";
+import researchPaper from "./docs/research-paper.mjs";
+import researchAutopilot from "./docs/research-autopilot.mjs";
 
 const ARCH = { arm64: "Apple silicon", x64: "Intel" };
 const OS = { mac: "macOS", windows: "Windows", linux: "Linux" };
@@ -56,6 +63,13 @@ export default {
       "docs/pipeline": "The pipeline",
       "docs/decisions-resume": "Decisions, stop and resume",
       "docs/attachments": "Files and images",
+      "docs/questions": "Questions from the agents",
+      "docs/workspace": "Workspace and windows",
+      "docs/team": "Team mode",
+      "docs/research": "Research mode",
+      "docs/research-experiments": "Experiments",
+      "docs/research-paper": "The paper and its review",
+      "docs/research-autopilot": "Research autopilot",
       "docs/configuration": "Configuration",
       "docs/permissions": "Permissions",
       "docs/accounts-usage": "Account & Usage",
@@ -67,7 +81,7 @@ export default {
       troubleshooting: "Troubleshooting",
       "docs/contributing": "Build and contribute",
     },
-    groups: { start: "Get started", overview: "Overview", using: "Using AgentDuo", configure: "Configure", reference: "Reference", help: "Help" },
+    groups: { start: "Get started", overview: "Overview", using: "Using AgentDuo", crews: "Team and research", configure: "Configure", reference: "Reference", help: "Help" },
     sectionNav: { learn: "Learn", docs: "Documentation" },
     browse: { learn: "All Learn pages", docs: "All documentation pages" },
     breadcrumb: "Breadcrumb",
@@ -99,7 +113,7 @@ export default {
     footer: {
       label: "Footer",
       columns: { product: "Product", learn: "Learn", help: "Help", project: "Project" },
-      about: "Codex and Claude Code on one loop: one plans and reviews, the other critiques and builds, and you make the calls.",
+      about: "Claude Code and Codex on one loop: one plans and builds, the other checks the plan and reviews the code, and you make the calls.",
       source: "Source on GitHub",
       report: "Report an issue",
       pulls: "Pull requests",
@@ -131,5 +145,6 @@ export default {
     "docs/permissions": permissions, "docs/accounts-usage": accountsUsage, "docs/desktop-updates": desktopUpdates,
     "docs/data-diagnostics": dataDiagnostics, "docs/cli": cli, "docs/slash-commands": slashCommands,
     "docs/config-reference": configReference, "docs/contributing": contributing,
+    "docs/questions": questions, "docs/workspace": workspace, "docs/team": team, "docs/research": research, "docs/research-experiments": researchExperiments, "docs/research-paper": researchPaper, "docs/research-autopilot": researchAutopilot,
   },
 };

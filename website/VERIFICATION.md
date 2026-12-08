@@ -33,6 +33,33 @@ Two problems were found and fixed during these checks: the Vietnamese search pag
 `/vi/search-index.json`, and `npm run check` rejects a mismatch), and the keyboard browser check started without
 window focus.
 
+## Adaptive pipeline update (2026-12-08)
+
+The pipeline pages, the workflow figure and the config examples were rewritten for the builder and the verifier, the
+modes and `duo stats`. `examples/config/codex-implementer.yaml` became `codex-builder.yaml`, and `modes.yaml` was added,
+so there are now 8 config examples; `test/examples.test.mjs` also refuses a `warning:` line from `duo doctor`, so an
+example that uses an older key fails. The results of that day's checks are in the report of the change, not in the
+table above.
+
+## Feature coverage update (2026-12-08)
+
+Seven pages were added in both languages: questions from the agents, workspace and windows, team mode, research mode,
+experiments, the paper and its review, and the research autopilot (a new Docs group, *Team and research*). The
+reference pages were completed against the code: every key of `config.yaml` (`clarification`, `display`,
+`limits.max_run_*`, `team.*`, `research.*`), every `duo` command and option, every slash command. Pages that said
+the pipeline needs a Git repository now say it needs Git installed and no repository. `team.yaml` and `research.yaml`
+were added, so there are 10 config examples.
+
+| Check | Result |
+| --- | --- |
+| `npm run build` | 74 pages (en, vi). |
+| `npm test` | 36 passed. `build.test.mjs` now names the search page exactly: its old pattern also matched `/docs/research/`. |
+| `npm run check` | Links, anchors, assets, search index and downloads fine on 74 pages. |
+| `npm run browser-check` | 16 passed (Electron, macOS). |
+
+The pages were written from the code and the design documents, and each statement checked against the code by its
+writer; statements the writers could not trace in the code are listed in the report of the change, not here.
+
 ## Not verified
 
 - No deploy to Netlify was made, so `netlify.toml`, `_headers` and `_redirects` were checked by content and through the

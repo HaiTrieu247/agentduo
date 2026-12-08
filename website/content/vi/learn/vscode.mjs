@@ -1,6 +1,6 @@
 export default ({ c, link, ext, code, p, ul, note, table }, d) => ({
   title: "Bắt đầu trong VS Code",
-  description: "Cài tiện ích AgentDuo cho VS Code, thiết lập Node và hai CLI, mở cuộc trò chuyện, dùng composer, Account & Usage, trình soạn diff và Doctor.",
+  description: "Cài tiện ích AgentDuo cho VS Code, thiết lập Node và hai CLI, mở cuộc trò chuyện, dùng composer, chạy team hoặc research, xem thay đổi và mức dùng, chạy Doctor.",
   lead: p("Tiện ích đưa chat AgentDuo vào VS Code: mỗi cuộc trò chuyện là một tab trình soạn thảo, các quyết định và yêu cầu cấp quyền hiện phía trên composer, và các thay đổi của lượt chạy mở trong trình soạn diff của VS Code."),
   sections: [
     {
@@ -33,10 +33,11 @@ ${p("Tiện ích mang theo engine riêng: không cần cài gói npm.")}`,
       id: "composer",
       title: "Composer",
       html: `${ul([
-  "Chip dưới ô nhập cho biết tin nhắn gửi cho ai và dùng model nào (ban đầu là Codex). Menu của nó chuyển giữa Codex và Claude, hoặc biến tin nhắn tiếp theo thành câu hỏi <em>Discuss</em> hay tác vụ <em>Pipeline</em>. Lệnh slash gõ trong composer được ưu tiên hơn chip.",
+  "Chip dưới ô nhập cho biết tin nhắn gửi cho ai và dùng model nào (ban đầu là Codex). Menu của nó chuyển giữa Codex và Claude, hoặc biến tin nhắn tiếp theo thành câu hỏi <em>Discuss</em>, tác vụ <em>Pipeline</em>, yêu cầu <em>Team</em> (" + link("docs/team", "chế độ team") + ") hay câu hỏi <em>Research</em> (" + link("docs/research", "chế độ research") + "). Lệnh slash gõ trong composer được ưu tiên hơn chip.",
   "Chip chế độ mở menu chế độ của Claude Code (Manual, Edit automatically, Auto). Shift+Tab trong composer chuyển sang chế độ kế tiếp.",
   "Biểu tượng kẹp giấy đính kèm tệp; bạn cũng có thể dán ảnh, hoặc giữ Shift khi kéo tệp từ Finder hay Explorer vào composer.",
-  "Enter để gửi, Shift+Enter để xuống dòng. Khi có thứ đang chạy và ô nhập trống, nút gửi trở thành Stop (Esc cũng làm vậy). Một bước bị dừng được tiếp tục bằng " + c("/resume") + " hoặc <em>Resume</em>.",
+  "Enter để gửi, Shift+Enter để xuống dòng. Khi có thứ đang chạy và ô nhập trống, nút gửi trở thành Stop (Esc cũng làm vậy). Một bước bị dừng được tiếp tục bằng " + c("/resume") + " hoặc <em>Resume</em>, vốn tiếp tục lượt chạy của chính cuộc trò chuyện này.",
+  "Khi có điều chỉ bạn biết mà sẽ làm thay đổi kết quả, câu hỏi của agent hiện phía trên composer dưới dạng biểu mẫu; <strong>Submit answers</strong> chỉ bật khi mọi câu hỏi đã có câu trả lời. " + link("docs/questions", "Câu hỏi từ agent") + ".",
 ])}`,
     },
     {
@@ -45,7 +46,7 @@ ${p("Tiện ích mang theo engine riêng: không cần cài gói npm.")}`,
       html: `${p("Biểu tượng agentduo trên Activity Bar có hai khung nhìn:")}
 ${ul([
   "<strong>Account &amp; Usage</strong>: tài khoản của cả hai agent và mức giới hạn của mỗi gói đã dùng, với một thanh đo cho mỗi giới hạn và thời điểm nó được đặt lại. Nó hỏi các CLI, không hỏi model. " + link("docs/accounts-usage", "Account &amp; Usage") + ".",
-  "<strong>Conversations</strong>: các cuộc trò chuyện của workspace, mới nhất trước. Mở một cuộc đã đóng để tiếp tục; ＋ bắt đầu cuộc mới; một huy hiệu đếm số câu hỏi đang chờ bạn.",
+  "<strong>Conversations</strong>: các cuộc trò chuyện của workspace, mới nhất trước, kể cả những cuộc bắt đầu trong " + c("duo") + " hay ứng dụng desktop. Mở một cuộc đã đóng để tiếp tục; ＋ bắt đầu cuộc mới; một huy hiệu đếm số câu hỏi đang chờ bạn. Nút lưu trữ trên một dòng đưa cuộc trò chuyện ra khỏi danh sách; <em>Archived Conversations</em> trên thanh tiêu đề của khung nhìn liệt kê chúng, để khôi phục hoặc xóa.",
 ])}`,
     },
     {
@@ -53,7 +54,7 @@ ${ul([
       title: "Kế hoạch, thay đổi và báo cáo",
       html: `${ul([
   "Menu ⋯ của một tab, và các liên kết dưới mỗi bước, mở kế hoạch, review, phản hồi và báo cáo của lượt chạy trong trình soạn thảo.",
-  "<strong>Changes</strong> liệt kê các tệp lượt chạy đã thay đổi và mở từng tệp trong trình soạn diff của VS Code, từ snapshot gốc của lượt chạy đến snapshot mới nhất, nên các chỉnh sửa bạn làm trước lượt chạy không được tính.",
+  "<strong>Changes</strong> liệt kê các tệp lượt chạy đã thay đổi và mở từng tệp trong trình soạn diff của VS Code, từ snapshot gốc của lượt chạy đến snapshot mới nhất, nên các chỉnh sửa bạn làm trước lượt chạy không được tính. Lượt chạy trong thư mục không có kho Git được đọc từ kho riêng của nó.",
   "<strong>Always allow</strong> trên một yêu cầu cấp quyền lưu quy tắc của Claude vào " + c(".claude/settings.local.json") + ", cùng tệp mà Claude Code dùng.",
 ])}
 ${note(p("Tải lại cửa sổ hoặc đóng VS Code sẽ dừng bước hiện tại, giống như Esc. Các quyết định đang chờ được hoãn lại, các yêu cầu cấp quyền chưa trả lời bị từ chối, và lượt chạy vẫn có thể tiếp tục. Tiện ích không bao giờ tự khởi động lại một tác vụ."))}`,

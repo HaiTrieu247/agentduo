@@ -54,7 +54,8 @@ ${ul([
   `Hình ảnh PNG, JPEG, GIF và WebP cũng được gửi cho model dưới dạng hình ảnh: cho Claude dưới dạng khối hình ảnh của một tin nhắn ${c("stream-json")}, cho Codex bằng ${c("--image=<path>")}.`,
   "Một hình ảnh vượt giới hạn của Claude, một hình ảnh mà AgentDuo không đọc được kích thước, hoặc một tệp SVG chỉ được gửi dưới dạng đường dẫn, và một cảnh báo sẽ nói rõ điều đó.",
   "Một câu hỏi sau đó chỉ liệt kê các tệp của tin nhắn trước theo đường dẫn; hình ảnh không được gửi lại.",
-])}`,
+])}
+${p("Để chỉ cho các agent một tệp đã có sẵn trong workspace, hãy gắn nó bằng " + c("@") + ": không có gì được sao chép, và prompt liệt kê đường dẫn của nó. " + link("docs/conversations#mentions", "Gắn tệp của workspace") + ".")}`,
     },
     {
       id: "cost",
@@ -65,9 +66,9 @@ ${ul([
       id: "storage",
       title: "Nơi lưu các bản sao",
       html: `${ul([
-  `Các tệp của một cuộc hội thoại được sao chép, giữ nguyên byte, vào ${c(".agentduo/runs/conversations/<id>/attachments/")}.`,
-  `Các tệp của một tác vụ pipeline nằm trong thư mục ${c("attachments/")} của lượt chạy, nên ${c("/resume")} không cần bản gốc lẫn cuộc hội thoại.`,
-  "Các bản sao không bao giờ nằm trong snapshot hay trong diff mà người review thấy.",
+  `Các tệp của một cuộc trò chuyện được sao chép, giữ nguyên byte, vào ${c(".agentduo/runs/conversations/<id>/attachments/")}.`,
+  `Các tệp của một tác vụ pipeline nằm trong thư mục ${c("attachments/")} của lượt chạy, nên ${c("/resume")} không cần bản gốc lẫn cuộc trò chuyện.`,
+  "Các bản sao không bao giờ nằm trong snapshot hay trong diff mà verifier thấy.",
   `Một tệp đang chờ gửi sẽ bị bỏ bởi ${c("/new")} và khi chat, tab hoặc ứng dụng đóng; tệp đã gửi thì được giữ lại. Nhật ký prompt (${c("prompt.md")}) chỉ ghi văn bản, không bao giờ ghi dữ liệu của hình ảnh.`,
 ])}
 ${note(p("Tại một quyết định, các tệp đang chờ không đi cùng câu trả lời của bạn: hãy gửi chúng kèm một tin nhắn trước, hoặc chọn Decide later rồi " + c("/resume") + " kèm ghi chú. " + link("docs/decisions-resume#answers", "Câu trả lời của bạn") + "."))}`,

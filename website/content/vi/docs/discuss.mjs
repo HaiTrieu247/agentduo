@@ -23,13 +23,14 @@ ${code("/discuss Should the cache be invalidated on write or with a TTL here?", 
   "Nếu bản review cuối vẫn yêu cầu thay đổi, câu trả lời kết thúc bằng một mục ngắn về những điểm còn tranh cãi.",
   "Nếu bước tổng hợp thất bại, một cảnh báo sẽ báo, và phiên bản mới nhất là câu trả lời, từ agent đã viết nó.",
 ])}
-${note(p("Codex luôn viết bản tổng hợp. Khi Codex cũng là bên trả lời, bản tổng hợp đến từ cùng model đó, trong một lần gọi mới được yêu cầu giữ trung lập."))}`,
+${note(p("Codex luôn viết bản tổng hợp, trong một lượt riêng thuộc session Codex của cuộc trò chuyện. Khi Codex cũng là bên trả lời, bản tổng hợp đến từ cùng model đó, được dặn rằng nó không bênh vực phiên bản nào, kể cả phiên bản của chính nó."))}`,
     },
     {
       id: "cost",
       title: "Số lần gọi và giới hạn",
       html: `${ul([
-  `Một cuộc thảo luận thực hiện từ 3 đến 2N+1 lần gọi agent, với N là ${c("limits.max_discussion_rounds")}: tối thiểu một câu trả lời, một bản review và bước tổng hợp.`,
+  `Một cuộc thảo luận thực hiện từ 3 đến 2N+1 lần gọi agent, với N là ${c("limits.max_discussion_rounds")}: tối thiểu một câu trả lời, một bản review và bước tổng hợp. Một bước mà session tiếp nối của nó thất bại, không phải vì quá thời gian, sẽ được hỏi lại một lần trong session mới, kèm cảnh báo, thêm một lần gọi.`,
+  `Mỗi agent tiếp tục trong session của cuộc trò chuyện, nên nó chỉ được báo những gì nó chưa thấy. Claude có thể hỏi bạn trong các lượt của nó; những gì bạn chọn cũng đến được Codex: ${link("docs/questions", "câu hỏi từ agent")}.`,
   `${c("limits.max_discussion_rounds")} được đọc khi cuộc thảo luận bắt đầu: đổi nó khi một cuộc đang diễn ra sẽ áp dụng cho cuộc kế tiếp.`,
   `Ảnh đính kèm được gửi lại trong mọi lần gọi của cuộc thảo luận. ${link("docs/attachments#cost", "Ảnh và chi phí")}.`,
   `${c("Esc")} dừng cuộc thảo luận; không có gì của nó được thêm vào cuộc trò chuyện.`,
@@ -42,7 +43,8 @@ ${note(p("Codex luôn viết bản tổng hợp. Khi Codex cũng là bên trả 
   `<strong>${c("/discuss")}</strong> cho câu hỏi có câu trả lời cần được kiểm chứng: một lựa chọn thiết kế, đánh giá rủi ro, một kế hoạch bạn muốn tinh chỉnh trước ${c("/pipeline")}.`,
   `<strong>Tin nhắn thường</strong> cho câu trả lời nhanh từ một agent.`,
   `<strong>${c("/pipeline")}</strong> khi câu trả lời là một thay đổi mã: pipeline lập kế hoạch, triển khai, kiểm tra và review nó.`,
-])}`,
+])}
+${p("Cũng như chat, " + c("/discuss") + " chạy được trong mọi thư mục, có hay không có Git. " + link("docs/workspace#no-repository", "Những gì cần Git") + ".")}`,
     },
   ],
   related: ["docs/conversations", "docs/pipeline", "docs/config-reference#limits"],

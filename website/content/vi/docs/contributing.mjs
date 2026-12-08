@@ -40,7 +40,7 @@ ${p("Để phát triển extension, mở kho trong VS Code và nhấn " + c("F5"
     {
       id: "desktop",
       title: "Ứng dụng desktop",
-      html: `${p("Gói desktop build từ mã nguồn trong kho bằng bộ công cụ của thư mục gốc, nên hãy cài thư mục gốc trước, rồi đến các devDependencies riêng của desktop (Electron, electron-builder, @electron/fuses, electron-updater, Playwright):")}
+      html: `${p("Gói desktop build từ mã nguồn trong kho bằng bộ công cụ của thư mục gốc, nên hãy cài thư mục gốc trước, rồi đến các devDependencies riêng của desktop (Electron, electron-builder, @electron/fuses, electron-updater, Monaco editor cho trang trình soạn mã, Playwright):")}
 ${code("npm ci\nnpm ci --prefix apps/desktop", { lang: "sh", label: "Terminal" })}
 ${table({
   caption: "Các script của desktop (npm --prefix apps/desktop run …)",
@@ -91,7 +91,7 @@ ${ul([
 ${note(`${p("Issue là công khai. Trước khi đăng bất cứ thứ gì:")}${ul([
   "Thay địa chỉ email, tên người dùng và đường dẫn thư mục home (ví dụ bằng " + c("/repo") + " hoặc " + c("~") + ").",
   "Xoá token, API key và mọi thứ lấy từ tệp chứa thông tin đăng nhập.",
-  "Đừng đính kèm thư mục lượt chạy hay cuộc hội thoại từ mã nguồn riêng tư: chúng chứa prompt của bạn, đầu ra của các agent và diff các tệp của bạn. Chỉ sao chép những dòng cho thấy sự cố.",
+  "Đừng đính kèm thư mục lượt chạy hay cuộc trò chuyện từ mã nguồn riêng tư: chúng chứa prompt của bạn, đầu ra của các agent và diff các tệp của bạn. Chỉ sao chép những dòng cho thấy sự cố.",
 ])}`, "warning")}`,
     },
     {

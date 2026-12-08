@@ -77,6 +77,8 @@ test("every config example passes duo doctor's configuration check", { skip: !ex
   for (const f of configs) {
     const { line, out } = doctor(join(examples, "config", f));
     assert.match(line, /✓ config:/, `${f}:\n${out}`);
+    // Only current keys: an older or unknown key is read with a warning, which an example must not need.
+    assert.doesNotMatch(out, /^warning: /m, `${f}:\n${out}`);
   }
 });
 

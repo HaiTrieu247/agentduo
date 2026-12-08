@@ -1,13 +1,17 @@
-# Every key agentduo reads, set to its built-in default (packages/engine/src/config/config.ts). You never need all
-# of this: write only the keys you change.
+# The keys of the configuration reference, set to their built-in defaults (packages/engine/src/config/config.ts).
+# You never need all of this: write only the keys you change.
 agents:
-  planner: codex
-  plan_reviewer: claude
-  implementer: claude
-  code_reviewer: codex
+  builder: claude
+  verifier: codex
+pipeline:
+  mode: auto
+  plan_approval: deep
+  modes:
+    fast: { plan_versions: 1, fix_rounds: 1 }
+    balanced: { plan_versions: 2, fix_rounds: 2 }
+    deep: { plan_versions: 3, fix_rounds: 3 }
 limits:
   max_planning_rounds: 4
-  max_review_rounds: 5
   max_discussion_rounds: 3
   max_retries: 1
   max_consecutive_gate_failures: 3
@@ -17,26 +21,27 @@ limits:
   max_diff_chars: 120000
   max_gate_output_chars: 6000
 quality_gates:
-  require_plan_approval: true
   require_tests_pass: true
   require_codex_approval: true
   stop_on_critical_issue: true
   blocking_severities: [critical, high]
   review_on_gate_failure: false
 gates: []
-safety:
-  pause_before_implement: false
 codex:
   bin: codex
   model: null
-  args: [--ephemeral]
+  args: []
   role_args: {}
+  role_models: {}
+  role_efforts: {}
 claude:
   bin: claude
   model: null
   max_budget_usd: null
   permission_prompts: ask
-  args: [--no-session-persistence]
+  args: []
   role_args: {}
+  role_models: {}
+  role_efforts: {}
 paths:
   runs_dir: .agentduo/runs

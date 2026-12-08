@@ -14,7 +14,7 @@ export default ({ link, p, ul }, d) => ({
       title: "Đi tiếp đến đâu",
       html: ul([
         `${link("home", "Trang chủ")}: AgentDuo là gì và hoạt động ra sao.`,
-        `${link("docs", d.titles?.docs ?? "Tài liệu")}: mọi chủ đề, từ hội thoại đến tham chiếu cấu hình.`,
+        `${link("docs", d.titles?.docs ?? "Tài liệu")}: mọi chủ đề, từ cuộc trò chuyện đến tham chiếu cấu hình.`,
         `${link("learn", d.titles?.learn ?? "Học")}: cài AgentDuo và chạy tác vụ đầu tiên.`,
         `${link("download", "Tải về")}: ứng dụng desktop, lệnh ${"<code>duo</code>"} và tiện ích VS Code.`,
         `${link("troubleshooting", "Khắc phục sự cố")}: cách sửa các sự cố thường gặp.`,

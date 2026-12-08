@@ -1,0 +1,13 @@
+# Swap the sides: Codex plans and implements, Claude Code checks the plan and reviews the code.
+# codex exec is read-only unless told otherwise, so the implementation step gets a workspace-write sandbox.
+agents:
+  builder: codex
+  verifier: claude
+codex:
+  role_args:
+    implementer: [--sandbox, workspace-write]
+claude:
+  role_models:
+    code_reviewer: opus      # a step's own model when this CLI plays it
+  role_efforts:
+    plan_reviewer: high      # and a step's own effort; a step without one runs with its mode's effort

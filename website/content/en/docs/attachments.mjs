@@ -54,7 +54,8 @@ ${ul([
   `PNG, JPEG, GIF and WebP images also go to the model as images: to Claude as image blocks of a ${c("stream-json")} message, to Codex with ${c("--image=<path>")}.`,
   "An image past Claude’s limits, one whose size AgentDuo cannot read, or an SVG goes as a path only, and a warning says so.",
   "A later question only lists an earlier message’s files by path; the images are not sent again.",
-])}`,
+])}
+${p("To point the agents at a file that is already in the workspace, tag it with " + c("@") + " instead: nothing is copied, and the prompt lists its path. " + link("docs/conversations#mentions", "Tagging workspace files") + ".")}`,
     },
     {
       id: "cost",
@@ -67,7 +68,7 @@ ${ul([
       html: `${ul([
   `A conversation’s files are copied, bytes unchanged, into ${c(".agentduo/runs/conversations/<id>/attachments/")}.`,
   `A pipeline task’s files go into its run’s ${c("attachments/")} folder, so ${c("/resume")} needs neither the original nor the conversation.`,
-  "Copies are never part of a snapshot or of the diff the reviewer sees.",
+  "Copies are never part of a snapshot or of the diff the verifier sees.",
   `A file waiting to be sent is dropped by ${c("/new")} and when the chat, tab or app closes; a sent one stays. The prompt log (${c("prompt.md")}) records the text only, never the images’ data.`,
 ])}
 ${note(p("At a decision, waiting files do not go with your answer: send them with a message first, or choose Decide later and " + c("/resume") + " with a note. " + link("docs/decisions-resume#answers", "Your answers") + "."))}`,

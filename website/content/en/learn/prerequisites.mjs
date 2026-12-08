@@ -8,7 +8,8 @@ export default ({ c, link, ext, code, p, ul, table, note }, d) => ({
       title: "Your accounts and what they cost",
       html: `${p("AgentDuo is free, but it does not include Claude Code, Codex, a subscription or API credit. Each agent runs with the sign-in its own CLI has: a plan with the provider, or an API key. Every question, discussion and pipeline step uses that plan or key.")}
 ${ul([
-  `A pipeline run makes several agent calls: at least one per step, more with critique and review rounds. ${c("/discuss")} makes 3 to 2N+1 calls, N being the review limit (3 by default).`,
+  `A pipeline run makes several agent calls: at least one per step, more in a deeper mode and with fix rounds. ${c("/discuss")} makes 3 to 2N+1 calls, N being the review limit (3 by default).`,
+  `A ${link("docs/team", "team")} or ${link("docs/research", "research")} run makes many more: every turn of each of its members is a call. ${link("docs/accounts-usage", "Usage by CLI")} shows what each one used.`,
   `Images you attach are sent again with each call of a discussion or a pipeline, which costs tokens each time.`,
   `${link("docs/accounts-usage", "Account &amp; Usage")} shows how much of your plans’ limits is used; ${c("claude.max_budget_usd")} caps the cost of one Claude call.`,
 ])}`,
@@ -37,13 +38,18 @@ ${code("codex --version\ncodex login status", { lang: "sh", label: "Terminal" })
         caption: "What each interface needs besides the two CLIs",
         head: ["Interface", "Node.js 22.12 or later", "Git"],
         rows: [
-          ["Desktop app", "Not for AgentDuo: its engine runs on the Node inside the app. A CLI you installed with npm still needs its own Node on the PATH.", "For pipeline runs"],
-          [`Terminal (${c("duo")})`, "Yes: the npm package runs on your Node", "For pipeline runs"],
-          ["VS Code extension", `Yes: it takes the first suitable ${c("node")} on VS Code’s PATH, or ${c("agentduo.nodePath")}`, "For pipeline runs"],
+          ["Desktop app", "Not for AgentDuo: its engine runs on the Node inside the app. A CLI you installed with npm still needs its own Node on the PATH.", "For pipeline and team runs"],
+          [`Terminal (${c("duo")})`, "Yes: the npm package runs on your Node", "For pipeline and team runs"],
+          ["VS Code extension", `Yes: it takes the first suitable ${c("node")} on VS Code’s PATH, or ${c("agentduo.nodePath")}`, "For pipeline and team runs"],
           ["Building from source", "Yes, with npm", "Yes"],
         ],
       })}
-${p("A pipeline run snapshots and diffs your files, so its workspace must be inside a Git repository. Chat and " + c("/discuss") + " work in any folder, including your home folder. Download Node.js from " + ext(d.site.links.nodeDownload, "nodejs.org") + ".")}`,
+${ul([
+  "A pipeline run snapshots and diffs your files with Git, so " + c("git") + " must be installed. The folder needs no repository: in one without, the run keeps its snapshots in a repository of AgentDuo’s own, under its data folder, and creates no " + c(".git") + " in yours. It does not run in your home folder itself.",
+  "Team mode works the same way, and needs Git 2.38 or later to merge its members’ work. " + c("duo doctor") + " checks the version.",
+  "Chat and " + c("/discuss") + " work in any folder, including your home folder, and need no Git at all. Research mode needs no repository.",
+])}
+${p(link("docs/workspace", "Workspace and windows") + " explains folders without a repository. Download Node.js from " + ext(d.site.links.nodeDownload, "nodejs.org") + ".")}`,
     },
     {
       id: "check",
