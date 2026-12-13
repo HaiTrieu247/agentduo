@@ -2,7 +2,7 @@
 // a round's runs as the engineer gives them (one command per core run, with {out}, {seed} and {split}), what agentduo
 // refuses in them, each run's values on dev over the seeds measured, the selection class, the paired gain over the
 // incumbent, and whether a candidate earns its check pass. stage.ts drives the rounds.
-import type { ContractBody, DevRound, Experiment, ExpRun, MissingMeasure, RequiredRun, RuleClause, Verdict } from "../model.js";
+import type { ContractBody, DevRound, Diagnostic, Experiment, ExpRun, MissingMeasure, RequiredRun, RuleClause, Verdict } from "../model.js";
 import { clauseText, type BatchRunOut } from "./contract.js";
 
 /** A run of the core: what settles the prediction (an older contract's runs have no tier: all of them). */
@@ -13,6 +13,103 @@ export const coreContract = (c: ContractBody): ContractBody => ({ ...c, runs: c.
 
 /** The method's own core runs (kind idea): the candidate of a round. */
 export const ideaRuns = (c: ContractBody): string[] => c.runs.filter((r) => isCore(r) && r.kind === "idea").map((r) => r.name);
+
+/**
+ * The decision runs: what development's selection reads (`classOf`, `pairedGain`): the method's own core runs and every
+ * core run a support clause or a constraint names. A development batch runs these (and the diagnostics a round names);
+ * the other core runs wait for the rehearsal and the confirmation.
+ */
+export function decisionRuns(c: ContractBody): string[] {
+  const named = new Set([...c.supports, ...(c.constraints ?? [])].flatMap((x) => [x.of, ...(x.vs ? [x.vs] : [])]));
+  return c.runs.filter((r) => isCore(r) && (r.kind === "idea" || named.has(r.name))).map((r) => r.name);
+}
+
+/**
+ * The contract's evidence layer: the core runs it marks `evidence` (they report beside the verdict) and every extended
+ * run. Their baselines are fetched, and their commands written, only once development selected a version.
+ */
+export function evidenceRuns(c: ContractBody): string[] {
+  return c.runs.filter((r) => !isCore(r) || r.evidence === true).map((r) => r.name);
+}
+
+/** The baselines of the contract's evidence layer (by run name). */
+export function evidenceBaselines(c: ContractBody): string[] {
+  const later = new Set(evidenceRuns(c));
+  return (c.baselines ?? []).filter((b) => later.has(b.run)).map((b) => b.run);
+}
+
+/**
+ * The decision layer of a contract, as a revision of the evidence layer must leave it: everything but the evidence
+ * runs, their baselines and the comparisons (which may map to them), and the notes.
+ */
+export function decisionLayer(c: ContractBody): Record<string, unknown> {
+  const later = new Set(evidenceRuns(c));
+  const rest: Record<string, unknown> = { ...c };
+  delete rest.comparisons;
+  delete rest.notes;
+  return { ...rest, runs: c.runs.filter((r) => !later.has(r.name)), baselines: (c.baselines ?? []).filter((b) => !later.has(b.run)) };
+}
+
+/** The parts of the decision layer a revision changed (empty: none). */
+export function decisionChanges(before: ContractBody, after: ContractBody): string[] {
+  const a = decisionLayer(before);
+  const b = decisionLayer(after);
+  const keys = [...new Set([...Object.keys(a), ...Object.keys(b)])];
+  return keys.filter((k) => JSON.stringify(a[k] ?? null) !== JSON.stringify(b[k] ?? null));
+}
+
+/** Whether a run's result depends on the seed: a run of kind idea always does; another unless the contract says it does not. */
+export const perSeed = (r: Pick<RequiredRun, "kind" | "per_seed">): boolean => r.kind === "idea" || r.per_seed !== false;
+
+/** The seeds a contract's run runs on, of these: all of them, or the first alone when its result does not depend on the seed. */
+export function seedsFor(c: ContractBody, name: string, seeds: readonly number[]): number[] {
+  const req = c.runs.find((x) => x.name === name);
+  return req && !perSeed(req) ? seeds.slice(0, 1) : [...seeds];
+}
+
+/**
+ * Measures with each run that does not depend on the seed given its value on every seed of `seeds` (its own, where it
+ * ran on one; else the lowest seed it ran on).
+ */
+export function spreadSeeds(c: ContractBody, m: Measures, seeds: readonly number[]): Measures {
+  const out: Measures = { ...m };
+  for (const r of c.runs) {
+    const own = m[r.name];
+    if (perSeed(r) || !own) continue;
+    const first = Object.keys(own).map(Number).sort((a, b) => a - b)[0];
+    if (first === undefined) continue;
+    out[r.name] = { ...own, ...Object.fromEntries(seeds.filter((x) => !own[x]).map((x) => [x, own[first]!])) };
+  }
+  return out;
+}
+
+/**
+ * Runs the contract says depend on the seed (`per_seed` true; one that does not say is not checked) that gave the same
+ * metrics on two different seeds of these runs (every metric of the contract equal, not all of them whole numbers, which
+ * could agree by chance): the seed did not reach them.
+ */
+export function identicalSeeds(c: ContractBody, runs: readonly ExpRun[]): Array<{ name: string; a: ExpRun; b: ExpRun }> {
+  const keys = c.metrics.map((k) => k.key);
+  const out: Array<{ name: string; a: ExpRun; b: ExpRun }> = [];
+  if (!keys.length) return out;
+  for (const req of c.runs) {
+    if (req.per_seed !== true) continue;
+    const scored = runs.filter((r) => r.name === req.name && r.seed !== null && r.metrics && keys.every((k) => typeof r.metrics![k] === "number"));
+    for (let i = 0; i < scored.length; i++) {
+      const a = scored[i]!;
+      const twin = scored.slice(i + 1).find((b) => b.seed !== a.seed && (b.split ?? "dev") === (a.split ?? "dev") && keys.every((k) => b.metrics![k] === a.metrics![k]));
+      if (twin && !keys.every((k) => Number.isInteger(a.metrics![k]))) {
+        out.push({ name: req.name, a, b: twin });
+        break;
+      }
+    }
+  }
+  return out;
+}
+
+/** "idea: R12 (seed 1) and R15 (seed 4) gave the same metrics". */
+export const identicalText = (xs: ReadonlyArray<{ name: string; a: ExpRun; b: ExpRun }>): string =>
+  xs.map((x) => `${x.name}: ${x.a.id} (seed ${x.a.seed}) and ${x.b.id} (seed ${x.b.seed}) gave the same metrics ${JSON.stringify(x.a.metrics)}`).join("; ");
 
 /** The seeds a development round measures first (the protocol's dev seeds; one, seed 1, when it names none). */
 export const devSeeds = (c: ContractBody): number[] => (c.dev_seeds?.length ? [...c.dev_seeds] : [1]);
@@ -45,10 +142,15 @@ export function testNames(c: ContractBody): string[] {
  * own, and no test file of the protocol named. `reusable` is each baseline whose earlier measurement still holds, with
  * why another does not.
  */
-export function devBatchProblems(runs: readonly BatchRunOut[], reuse: readonly string[], c: ContractBody, reusable: (name: string) => string | null): string[] {
+export function devBatchProblems(runs: readonly BatchRunOut[], reuse: readonly string[], c: ContractBody, reusable: (name: string) => string | null,
+  o: { diagnostics?: readonly Diagnostic[]; affected?: readonly string[] | null; development?: boolean } = {}): string[] {
   const problems: string[] = [];
   const core = c.runs.filter(isCore);
   const names = runs.map((r) => r.name);
+  const decision = decisionRuns(c);
+  // A development round needs no command of the evidence layer: its assets come after development.
+  const evidence = evidenceRuns(c);
+  const later = new Set(o.development ? evidence : []);
   runs.forEach((r, i) => {
     const at = `batch.runs[${i}]`;
     const req = c.runs.find((x) => x.name === r.name);
@@ -59,7 +161,9 @@ export function devBatchProblems(runs: readonly BatchRunOut[], reuse: readonly s
     if (!r.command.trim()) problems.push(`${at}.command is empty`);
     else {
       if (!r.command.includes("{out}")) problems.push(`${at}.command must write into {out}, the run's output folder`);
-      if (devSeeds(c).length + (c.check_seeds?.length ?? 0) > 1 && !r.command.includes("{seed}")) problems.push(`${at}.command must take {seed}: agentduo runs it on each seed of the protocol`);
+      if (devSeeds(c).length + (c.check_seeds?.length ?? 0) > 1 && (!req || perSeed(req)) && !r.command.includes("{seed}")) {
+        problems.push(`${at}.command must take {seed}: agentduo runs it on each seed of the protocol`);
+      }
       if (!r.command.includes("{split}")) problems.push(`${at}.command must take {split}: agentduo gives dev in development and test in the confirmation`);
       const named = testNames(c).filter((t) => r.command.includes(t));
       if (named.length) problems.push(`${at}.command names ${named.join(", ")}, a test file of the protocol: development never reads test; take the split from {split}`);
@@ -78,8 +182,23 @@ export function devBatchProblems(runs: readonly BatchRunOut[], reuse: readonly s
     }
   });
   for (const r of core) {
-    if (!names.includes(r.name) && !reuse.includes(r.name)) problems.push(`batch.runs has no run '${r.name}', a core run of the contract${r.kind === "baseline" ? " (or name it in reuse)" : ""}`);
+    if (!names.includes(r.name) && !reuse.includes(r.name) && !later.has(r.name)) {
+      problems.push(`batch.runs has no run '${r.name}', a core run of the contract${r.kind === "baseline" ? " (or name it in reuse)" : ""}`);
+    }
   }
+  (o.diagnostics ?? []).forEach((d, i) => {
+    const at = `diagnostics[${i}]`;
+    const req = c.runs.find((x) => x.name === d.run);
+    if (!req || !isCore(req)) problems.push(`${at}.run '${d.run}' is not a core run of the contract`);
+    else if (decision.includes(d.run)) problems.push(`${at}.run '${d.run}' is a decision run: it runs in every development batch already`);
+    else if (evidence.includes(d.run)) problems.push(`${at}.run '${d.run}' is of the evidence layer: its assets are fetched after development, so it does not run there`);
+    else if (!names.includes(d.run)) problems.push(`${at}.run '${d.run}' is not in batch.runs: a diagnostic runs, so give its command there`);
+    if ((o.diagnostics ?? []).findIndex((x) => x.run === d.run) !== i) problems.push(`${at}.run '${d.run}' is named twice`);
+    if (!d.why.trim()) problems.push(`${at}.why is empty: say what running ${d.run} on dev would show`);
+  });
+  (o.affected ?? []).forEach((name, i) => {
+    if (!names.includes(name)) problems.push(`affected[${i}] '${name}' is not a run of batch.runs`);
+  });
   return problems;
 }
 
@@ -123,6 +242,13 @@ export function missingMeasures(c: ContractBody, runs: readonly ExpRun[], seeds:
   const m = measuresOf(runs);
   const out: MissingMeasure[] = [];
   for (const r of c.runs.filter(isCore)) {
+    // A run that does not depend on the seed is measured once: its value on any seed counts for every seed.
+    if (!perSeed(r)) {
+      for (const k of c.metrics) {
+        if (!Object.values(m[r.name] ?? {}).some((v) => typeof v[k.key] === "number")) out.push({ run: r.name, seed: seeds[0] ?? 1, metric: k.key });
+      }
+      continue;
+    }
     for (const seed of seeds) {
       for (const k of c.metrics) if (typeof m[r.name]?.[seed]?.[k.key] !== "number") out.push({ run: r.name, seed, metric: k.key });
     }
@@ -293,15 +419,40 @@ export interface DevProposalOut {
   change: string;
   measure: string;
   note: string | null;
+  /** Core runs outside the decision runs the round should run on dev too, each with why. */
+  diagnostics: Diagnostic[];
+  /** Instead of a round: what in the code a critic should read, and why, when the plan does not explain a poor result (null: no reading). */
+  code_reading: string | null;
   /** Instead of a round: why the frozen protocol cannot stand (null: a round). */
   protocol: string | null;
 }
 
-/** What is wrong with the PI's proposal: a round names a new version, its observation where a file of its folder shows it, its change and its measure. */
-export function devProposalProblems(d: DevProposalOut, used: readonly string[], exists: (path: string) => boolean): string[] {
+/**
+ * What is wrong with the PI's proposal: a round names a new version, its observation where a file of its folder shows
+ * it, its change, its measure and the diagnostics it asks for; or, instead, a protocol revision or a reading of the code
+ * (one per closed round: `reading` false once the critic read it).
+ */
+export function devProposalProblems(d: DevProposalOut, used: readonly string[], exists: (path: string) => boolean,
+  o: { contract?: ContractBody; reading?: boolean } = {}): string[] {
   if (!d.analysis.trim()) return ["analysis is empty: say what the last round's paired measurements showed, and which errors remain"];
+  if (d.protocol !== null && d.code_reading !== null) return ["give protocol or code_reading, not both: one of them, or a round with both null"];
   if (d.protocol !== null) return d.protocol.trim() ? [] : ["protocol is empty: say why the frozen protocol cannot stand, or give null and propose a round"];
+  if (d.code_reading !== null) {
+    if (o.reading === false) return ["code_reading: the critic already read the code for this round (its reading is above): propose a round, or a protocol revision"];
+    return d.code_reading.trim() ? [] : ["code_reading is empty: say what in the code the critic should read and why the plan does not explain the result, or give null and propose a round"];
+  }
   const problems: string[] = [];
+  const c = o.contract;
+  if (c) {
+    const decision = decisionRuns(c);
+    (d.diagnostics ?? []).forEach((x, i) => {
+      const req = c.runs.find((r) => r.name === x.run);
+      if (!req || !isCore(req)) problems.push(`diagnostics[${i}].run '${x.run}' is not a core run of the protocol`);
+      else if (decision.includes(x.run)) problems.push(`diagnostics[${i}].run '${x.run}' is a decision run: it runs in every development batch already`);
+      else if (evidenceRuns(c).includes(x.run)) problems.push(`diagnostics[${i}].run '${x.run}' is of the evidence layer: its assets are fetched after development, so it does not run there`);
+      if (!x.why.trim()) problems.push(`diagnostics[${i}].why is empty: say what running ${x.run} on dev would show`);
+    });
+  }
   const version = d.version.trim();
   if (!version) problems.push("version is empty: name the new version (v2, v3…)");
   else if (used.some((v) => v.trim().toLowerCase() === version.toLowerCase())) problems.push(`version '${version}' is taken (${used.join(", ")}): name a new one`);

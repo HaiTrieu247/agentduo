@@ -569,7 +569,12 @@ same, or the advisor's new version) before the PI writes it.
   satisfy the rule. Every run is scored with that frozen copy. Then the engineer fetches the assets (the datasets and
   their splits, the baselines, the metrics' implementations) in a batch whose runs write what they found, with each
   file's SHA-256; a critic reviews that ledger, and the protocol is frozen with it (`experiments/ASSETS.md` lists every
-  asset and its version). Before every later batch agentduo checks the frozen files where the batch runs. A contract still not
+  asset and its version). A fix of the asset batch runs again only the checks that failed or that the review found
+  wanting; the others keep their results. Before every later batch agentduo checks the frozen files where the batch runs.
+  The protocol may mark a core run that only reports beside the verdict (an external method, a reproduction) as its
+  *evidence layer*, with every extended run: their baselines are fetched only once you confirm a version, in an asset
+  batch of their own that a critic reviews before the confirmation, so an idea that loses on dev never pays for them;
+  if that layer cannot be met, the PI may revise it alone, and the chosen version goes on under it. A contract still not
   passed at its last version (`max_contract_rounds`) is contested: you are asked **"Contracts"**, whether the PI revises
   it (*One more version*, or *Until agreed*), or the experiment ends without a verdict; your own words go to the PI with
   the next version. A contract's revision follows the plans' rules: only what the issues find wrong, every change named
@@ -577,14 +582,27 @@ same, or the advisor's new version) before the PI writes it.
 - **Development, on dev only.** The PI proposes a version of the method (what the last runs show, citing a log or a
   line of code, and the one change to make), the engineer builds it in `code/`, and it runs beside the baselines on the
   dev seeds; a critic reviews the round. Every command takes `{split}`, agentduo gives it `dev`, and a command that
-  names a test file is refused. agentduo compares each version with the best so far, paired by seed: it replaces it
+  names a test file is refused. Development runs only what the selection reads: the method's own runs and the runs its
+  rule and constraints compare it with (the *decision runs*), plus a core run the PI or the engineer names as a
+  diagnostic, with why. The engineer still writes a command for every core run (but the evidence layer's, built once
+  you confirm a version); the others wait for the rehearsal. A
+  run the protocol marks as not depending on the seed runs once, and its value counts for every seed; one marked
+  *alone* (a time or memory measurement) runs with nothing else beside it. A result already measured is not measured
+  again: a fix runs again only the runs the engineer says it affects, and a run that depends on the seed but gives the
+  same metrics on two seeds stops its batch and goes back to the engineer. When a round's result is poor, the PI looks
+  for the cause in the plan first; only when the plan does not explain it does it ask a critic to read the code (once a
+  round). The critic reads the whole code once, then the changes since its last review. agentduo compares each version with the best so far, paired by seed: it replaces it
   only when it meets more of what the protocol asks on dev (its constraints, then its dev target), or else gains at
   least the smallest gain that counts. These batches run without a question:
   the run setup you approved covers them, and there is no limit on their hours unless you set one. You are asked
   **"I1 development"** when a version meets the dev target, or after `dev_patience` rounds (3) without a gain: *Confirm v2*
   (the best version, named), *More rounds* (your words go to the PI), *Change direction*, or *Stop this idea*. Every round, with its
   change, its numbers and why it was kept or not, is in `experiments/<idea>/DEVELOPMENT.md`.
-- **Confirmation, on test.** The confirmation runs the core runs on the test seeds from the saved copy of the chosen
+- **Confirmation, on test.** First a rehearsal, on dev, without a question: the chosen version's saved copy runs once,
+  on the first dev seed, every core run it never ran in development, so no command meets test for the first time there.
+  A run that fails goes back to the engineer; the fix is no deviation (nothing on test was seen), is shown with the
+  confirmation and to its audit, and the rehearsal runs again for what it affects. Then the confirmation runs the core
+  runs on the test seeds from the saved copy of the chosen
   version (never what `code/` holds by then; a copy that changed stops it until it is whole again), on the frozen test
   split. A run of the confirmation or of a follow-up that crashes on this machine or the server runs once more. A fix of the confirmation after its results are seen is yours to allow, and
   is recorded as a deviation beside the verdict before it; test results that reach development are recorded as an
@@ -672,7 +690,8 @@ phases 2 and 3 without asking you anything after one form:
 
 - **Where to run**: *This machine*, or *A server over SSH*, written `host:folder; setup` (`gpu1:~/runs; conda activate
   exp`): the folder defaults to `~/agentduo-runs`, and the setup is one line run before every command.
-- **Hours**: the hours of runs in all (12, 24 or 72, or your words: "30 h, 3 h per run, 2 at once").
+- **Hours**: the hours of runs in all (12, 24 or 72, or your words: "30 h, 3 h per run, 2 at once"). On a server, say
+  how many runs may go at once there ("4 at once"): agentduo never assumes one, and asks the form again without it.
 - **Budget**: the tokens (or dollars: "$40") the rest of the run may use, on top of what it has used.
 - **Paper**: as the plans suggest, or anonymous for review; your words add the venue, the language, the pages.
 
@@ -702,11 +721,14 @@ fixes it, and asks again; your words in that answer may name another server (`ho
 logged in, the autopilot decides nothing and nothing runs there. agentduo never makes a key or changes `~/.ssh`.
 
 It copies the experiments folder into `<folder>/<run id>/` (the runs' folders left out) with `rsync` from macOS and
-Linux, and from Windows with Windows' own `tar` through `ssh` (the server then needs `tar` instead of `rsync`). It starts
-each run detached under a wrapper of its own (`run.sh`: `timeout`, `stdout.log`, `stderr.log`, `exit.json`), looks at
-them once a minute with one ssh call, and brings each ended run's folder back to score it here with the frozen evaluator.
-You never copy a file or say a run ended. A server out of reach for 30 minutes stops the run (its runs there go on, and
-`/resume` looks at them again); `/research abort` stops them too. Slurm and Colab are not driven.
+Linux, and from Windows with Windows' own `tar` through `ssh` (the server then needs `tar` instead of `rsync`). It hands
+every run that may start to a queue of the research run's own on the server, each under a wrapper of its own (`run.sh`:
+`timeout`, `stdout.log`, `stderr.log`, `exit.json`); a small runner there starts them in order, as many at once as you
+said, a run marked *alone* with nothing beside it, and none once the run's hours are spent, so the server keeps working
+while this computer sleeps or the app is closed. agentduo looks once a minute with one ssh call, and brings each ended
+run's folder back to score it here with the frozen evaluator. You never copy a file or say a run ended. A server out of
+reach for 30 minutes stops the run (its runs there go on, and `/resume` looks at them again); `/research abort` stops
+them, and takes the waiting ones out of the queue. Slurm and Colab are not driven.
 
 A job that fails twice is started again after 5, 15 and 45 minutes. After that, at a limit (tokens, cost, hours of
 runs) or on Esc, the run stops, says why, and hands the decisions back until `/resume` (which raises a limit reached):

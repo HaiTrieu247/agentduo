@@ -76,7 +76,10 @@
               "name",
               "kind",
               "purpose",
-              "tier"
+              "tier",
+              "per_seed",
+              "alone",
+              "evidence"
             ],
             "properties": {
               "name": {
@@ -101,6 +104,27 @@
                   "extended"
                 ],
                 "description": "core: the smallest set that settles the prediction (every run the rule names is core); extended: ablations and more data, run after the verdict"
+              },
+              "per_seed": {
+                "type": [
+                  "boolean",
+                  "null"
+                ],
+                "description": "false: its result does not depend on the seed (fixed settings, a search done once): agentduo runs it once, on the first seed, and counts its values for every seed. true when the seed changes it; a run of kind idea always does (null: an older contract, as true)"
+              },
+              "alone": {
+                "type": [
+                  "boolean",
+                  "null"
+                ],
+                "description": "true: it measures time or memory, so no other run runs at its place while it runs (null: it may share)"
+              },
+              "evidence": {
+                "type": [
+                  "boolean",
+                  "null"
+                ],
+                "description": "true: a core run of the evidence layer (it reports beside the verdict: an external method, a reproduction, a resource measurement no rule names); its baseline is fetched and its command written only once development selected a version, before the confirmation. Never a run of kind idea or one the rule or a constraint names (null: the decision layer)"
               }
             }
           },

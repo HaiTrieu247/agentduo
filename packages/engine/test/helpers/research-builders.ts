@@ -60,6 +60,11 @@ export const plan = (ideaId: string, over: Partial<IdeaPlan> = {}): IdeaPlan => 
 
 // ------------------------------------------------------------------ agents' results (packages/engine/schemas/research_*.schema.json)
 
+/** A contract's runs as the schema wants them: a test that writes its own runs leaves out `per_seed` and `alone`. */
+const withRunDefaults = <T extends { runs: Array<Record<string, unknown>> }>(c: T) => ({
+  ...c, runs: c.runs.map((r) => ({ per_seed: null, alone: null, evidence: null, ...r })),
+});
+
 const briefOut = (over: Record<string, unknown> = {}) => ({
   title: "Position bias in LLM judges", question: "How can pairwise LLM judging be made robust to position bias?",
   scope: ["LLM-as-a-judge"], out_of_scope: ["human studies"], seeds: [], seeds_only: false,
@@ -95,9 +100,12 @@ export const researchOut = {
   },
   /** An experiment's contract: accuracy (higher is better) of `idea` against `baseline`, two seeds; the evaluator is score.mjs. */
   contract: (over: Record<string, unknown> = {}) => ({
-    contract: {
+    contract: withRunDefaults({
       metrics: [{ key: "acc", description: "Accuracy on the test pairs", better: "higher", reference: "scikit-learn 1.5.2 accuracy_score" }],
-      runs: [{ name: "baseline", kind: "baseline", purpose: "Single order", tier: "core" }, { name: "idea", kind: "idea", purpose: "Swap and average", tier: "core" }],
+      runs: [
+        { name: "baseline", kind: "baseline", purpose: "Single order", tier: "core", per_seed: null, alone: null, evidence: null },
+        { name: "idea", kind: "idea", purpose: "Swap and average", tier: "core", per_seed: null, alone: null, evidence: null },
+      ],
       comparisons: [{ brief: "Q1", runs: ["idea", "baseline"], metrics: ["acc"], how: "The idea's accuracy against the baseline's, on the same pairs and seeds" }],
       datasets: [{
         name: "pairs", source: "https://example.org/judge-pairs", version: "1.0", license: "CC-BY-4.0", needs: "At least 4 labelled pairs in each split",
@@ -109,7 +117,7 @@ export const researchOut = {
       supports: [{ of: "idea", metric: "acc", op: ">", value: null, vs: "baseline", margin: 0.05 }],
       refutes: [{ of: "idea", metric: "acc", op: "<=", value: null, vs: "baseline", margin: 0 }],
       eval: { command: "node score.mjs {outputs} {metrics}", sample: "sample", wrong: "wrong" }, notes: null, ...over,
-    },
+    }),
     answers: [], note: null,
   }),
   contractCheck: (verdict: "pass" | "revise" = "pass") => ({
@@ -121,11 +129,11 @@ export const researchOut = {
   engineer: (runs: Array<Record<string, unknown>> = [
     { name: "baseline", kind: "baseline", purpose: "Single order", command: "node run.mjs baseline {out}", seed: 1, subset: true, minutes: 1 },
     { name: "idea", kind: "idea", purpose: "Swap and average", command: "node run.mjs idea {out}", seed: 1, subset: true, minutes: 1 },
-  ], over: Record<string, unknown> = {}) => ({ summary: "run.mjs writes predictions", files: ["code/run.mjs"], environment: null, batch: { runs }, reuse: [], answers: [], note: null, ...over }),
+  ], over: Record<string, unknown> = {}) => ({ summary: "run.mjs writes predictions", files: ["code/run.mjs"], environment: null, batch: { runs }, reuse: [], diagnostics: [], affected: null, answers: [], note: null, ...over }),
   /** The PI's proposal of development round `version`. */
   devProposal: (version = "v2", over: Record<string, unknown> = {}) => ({
     version, analysis: "The last version lost to the baseline on the hard pairs", observation: "The log shows the state grows each step", evidence: "runs/R5/stdout.log",
-    change: "Discard the state after each step", measure: "acc against the incumbent on the dev seeds", note: null, protocol: null, ...over,
+    change: "Discard the state after each step", measure: "acc against the incumbent on the dev seeds", note: null, diagnostics: [], code_reading: null, protocol: null, ...over,
   }),
   /** The PI's evidence: each entry as given (`{ comparison, status, experiments, runs, text, missing }`), Q1 answered by I1 when none. */
   evidence: (entries: Array<Record<string, unknown>> = [{ comparison: "Q1", status: "answered", experiments: ["I1"], runs: ["R1"], text: "I1's confirmation settles it", missing: [] }],
@@ -145,7 +153,7 @@ export const researchOut = {
       { name: "pairs", kind: "dataset", source: "https://example.org/pairs", version: "2024-01", homemade: false, checks: "dev and test hold 2 pairs each" },
       { name: "baseline", kind: "baseline", source: "the judge-lib package", version: "1.2.0", homemade: false, checks: "reproduces 0.70 on the pairs" },
     ],
-    environment: null, batch: { runs }, answers: [], note: null, ...over,
+    environment: null, batch: { runs }, keep: [], answers: [], note: null, ...over,
   }),
   runReview: (verdict: "good" | "fix" | "bad" = "good", findings: Array<Record<string, unknown>> = verdict === "good" ? [] : [
     { key: "f1", severity: "high", protocol: null, issue: "The baseline reads the test labels", evidence: "code/run.mjs:3" },

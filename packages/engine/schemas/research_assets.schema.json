@@ -8,6 +8,7 @@
     "assets",
     "environment",
     "batch",
+    "keep",
     "answers",
     "note"
   ],
@@ -145,6 +146,13 @@
           }
         }
       }
+    },
+    "keep": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Earlier asset runs of this protocol version (by run id, R12) whose results still hold: they passed, the review found nothing wanting in them, and neither their command nor the scripts they run changed. They do not run again; agentduo reads their assets.json as it was"
     },
     "answers": {
       "type": "array",

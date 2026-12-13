@@ -3,6 +3,8 @@ import {
   aggregated, answersProblems, batchProblems, batchRuns, contractCheckProblems, contractProblems, environmentProblems, evalCheckProblems, runReviewProblems, verdictOf,
   type BatchRunOut,
 } from "../../../src/research/experiments/contract.js";
+import { assetsProblems } from "../../../src/research/experiments/assets.js";
+import { decisionChanges, devBatchProblems, devProposalProblems, evidenceBaselines, evidenceRuns } from "../../../src/research/experiments/develop.js";
 import type { Batch, ContractBody, ExpRun } from "../../../src/research/model.js";
 import { researchOut } from "../../helpers/research-builders.js";
 
@@ -82,6 +84,70 @@ describe("contractProblems", () => {
       "contract.eval.sample must be a folder inside eval/ (a relative path)",
       "contract.eval.wrong must be a folder inside eval/ (a relative path)",
       "contract.eval.sample and contract.eval.wrong must be different folders",
+    ]);
+  });
+});
+
+describe("the contract's two layers (2026-12-13-research-fewer-runs.md, item 15)", () => {
+  /** The builder's contract with a strong baseline reported beside the verdict (evidence layer), and an extended ablation. */
+  const layered = (over: Partial<ContractBody> = {}) => {
+    const c = contract();
+    return contract({
+      runs: [...c.runs, { name: "strong", kind: "baseline", purpose: "A strong baseline", tier: "core", per_seed: null, alone: null, evidence: true },
+        { name: "ablate", kind: "ablation", purpose: "No swap", tier: "extended", per_seed: null, alone: null, evidence: null }],
+      baselines: [...c.baselines!, { run: "strong", source: "strong-lib", version: "2.0", reproduces: null }],
+      ...over,
+    });
+  };
+
+  it("takes the evidence flag on a core run no rule names, and refuses it on the method's run, a ruled run and an extended run", () => {
+    expect(contractProblems(layered(), { comparisons: ["Q1"] })).toEqual([]);
+    const runs = layered().runs.map((r) => ({ ...r, evidence: r.name === "strong" ? null : true }));
+    expect(contractProblems(layered({ runs }), { comparisons: ["Q1"] })).toEqual([
+      "contract.runs[0].evidence is true, but the rule or a constraint names baseline: it is of the decision layer (null)",
+      "contract.runs[1].evidence is true, but idea is the method's own run: it is of the decision layer (null)",
+      "contract.runs[3].evidence is true on an extended run: every extended run is of the evidence layer already (null)",
+    ]);
+  });
+
+  it("the evidence layer is its flagged core runs and every extended run, with their baselines; a revision may change only them", () => {
+    const c = layered();
+    expect(evidenceRuns(c)).toEqual(["strong", "ablate"]);
+    expect(evidenceBaselines(c)).toEqual(["strong"]);
+    expect(decisionChanges(c, layered({ notes: "more", baselines: [...contract().baselines!, { run: "strong", source: "strong-lib", version: "2.1", reproduces: null }] }))).toEqual([]);
+    expect(decisionChanges(c, { ...c, runs: c.runs.map((r) => (r.name === "strong" ? { ...r, purpose: "Another strong baseline" } : r)) })).toEqual([]);
+    expect(decisionChanges(c, { ...c, dev_seeds: [1, 2, 3], runs: c.runs.map((r) => (r.name === "strong" ? { ...r, evidence: null } : r)) })).toEqual(["runs", "baselines", "dev_seeds"]);
+  });
+
+  it("development needs no command of the evidence layer, and never runs one as a diagnostic", () => {
+    const c = layered();
+    const cmd = (name: string, kind: "baseline" | "idea" = "baseline") => ({ name, kind, purpose: "", command: `node run.mjs ${name} {seed} {split} {out}`, seed: null, subset: false, minutes: 1 });
+    const none = () => "";
+    expect(devBatchProblems([cmd("baseline"), cmd("idea", "idea")], [], c, none, { development: true })).toEqual([]);
+    expect(devBatchProblems([cmd("baseline"), cmd("idea", "idea")], [], c, none, { development: false })[0]).toMatch(/strong/);
+    expect(devBatchProblems([cmd("baseline"), cmd("idea", "idea"), cmd("strong")], [], c, none, { development: true, diagnostics: [{ run: "strong", why: "see" }] })).toEqual([
+      "diagnostics[0].run 'strong' is of the evidence layer: its assets are fetched after development, so it does not run there",
+    ]);
+    const proposal = { ...researchOut.devProposal("v2"), diagnostics: [{ run: "strong", why: "see" }] };
+    expect(devProposalProblems(proposal, ["v1"], () => true, { contract: c })).toEqual([
+      "diagnostics[0].run 'strong' is of the evidence layer: its assets are fetched after development, so it does not run there",
+    ]);
+  });
+
+  it("the first asset batch fetches the decision layer only, the one after the selection the evidence layer's baselines only", () => {
+    const c = layered();
+    const out = (assets: Array<{ name: string; kind: "dataset" | "baseline" }>) => ({
+      assets: assets.map((a) => ({ ...a, source: "s", version: "1", homemade: false, checks: "c" })),
+      batch: { runs: [{ name: "fetch", purpose: "", command: "node assets.mjs {out}", minutes: 1 }] },
+    });
+    expect(assetsProblems(out([{ name: "pairs", kind: "dataset" }, { name: "baseline", kind: "baseline" }]), c)).toEqual([]);
+    expect(assetsProblems(out([{ name: "pairs", kind: "dataset" }, { name: "baseline", kind: "baseline" }, { name: "strong", kind: "baseline" }]), c)).toEqual([
+      "assets names 'strong', a baseline of the evidence layer: it is fetched once development selected a version, not now",
+    ]);
+    expect(assetsProblems(out([{ name: "strong", kind: "baseline" }]), c, "evidence")).toEqual([]);
+    expect(assetsProblems(out([{ name: "pairs", kind: "dataset" }]), c, "evidence")).toEqual([
+      "assets names the dataset 'pairs': the datasets were frozen with the decision layer; fetch only the evidence layer's baselines",
+      "assets has no baseline named 'strong', a baseline of the contract's evidence layer",
     ]);
   });
 });

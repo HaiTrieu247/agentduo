@@ -14,8 +14,8 @@ import type { EventBus } from "../../events.js";
 import { chooseCritic, researchJobKey, type ResearchJob } from "../board.js";
 import { engineersOf, NO_ENGINEER, UNTIL_AGREED, type ResearchMember, type RoundLimit } from "../config.js";
 import type {
-  Asset, Batch, BatchEnvironment, BriefComparison, ContractBody, DevRound, EvidenceCheck, EvidenceEntry, EvidenceVersion, Experiment, Exposure, ExpRun, Followup, Handover, MissingItem, RemoteHost, RequiredRun, ResearchState, ResearchWaiting, RunPlace, RunReview, RunSetup,
-  SavedCopy, Verdict, WorkItem,
+  Asset, Batch, BatchEnvironment, BriefComparison, ContractBody, DevRound, Diagnostic, EvidenceCheck, EvidenceEntry, EvidenceVersion, Experiment, Exposure, ExpRun, Followup, Handover, MissingItem, RemoteHost, RequiredRun, ResearchState, ResearchWaiting, RunPlace, RunReview, RunSetup,
+  RunTemplate, SavedCopy, Verdict, WorkItem,
 } from "../model.js";
 import { autopilotSetup, awaitsServer, fitsAutopilot, placeText, UNREACHABLE_MS } from "../autopilot.js";
 import { autopiloted, type ResearchParts } from "../prompts.js";
@@ -29,15 +29,20 @@ import {
   type ContractCheckOut, type ContractOut, type EngineerOut, type RunReviewOut,
 } from "./contract.js";
 import { alive, copyTree, fileDigests, filesChanged, filesUnder, killRun, notCode, textFiles, launchRun, readExit, readMetrics, runCommand, evalCommand, saveCode, score, treeDigest } from "./procs.js";
-import { assetsDoc, assetsProblems, checkSums, frozenSums, ledgerEntries, ledgerProblems, parseSums, sumsCommand, sumsText, type AssetsOut } from "./assets.js";
+import { assetsDoc, assetsProblems, checkSums, frozenSums, ledgerEntries, ledgerProblems, parseSums, readAssetsFile, sumsCommand, sumsText, type AssetsOut } from "./assets.js";
 import {
-  beats, classOf, coreContract, devBatchProblems, developmentDoc, devProposalProblems, devSeeds, fmt, ideaRuns, isCore, laterBatchProblems, latestAttempts, measuresOf, minGain, missingMeasures,
-  missingText, roundLine, seeded, testSeeds, unmet, valuesOn, verdictRuns,
+  beats, classOf, coreContract, decisionChanges, decisionRuns, devBatchProblems, developmentDoc, devProposalProblems, devSeeds, evidenceBaselines, evidenceRuns, fmt, ideaRuns,
+  identicalSeeds, identicalText, isCore, laterBatchProblems,
+  latestAttempts, measuresOf, minGain, missingMeasures, missingText, roundLine, seeded, seedsFor, spreadSeeds, testSeeds, unmet, valuesOn, verdictRuns,
   type DevProposalOut, type Measures,
 } from "./develop.js";
-import { assetsPrompt, contractCheckPrompt, contractPrompt, developCodePrompt, devProposalPrompt, engineerPrompt, evidenceCheckPrompt, evidencePrompt, reviewComparison, runReviewPrompt } from "./prompts.js";
+import {
+  assetsPrompt, codeReadingPrompt, contractCheckPrompt, contractPrompt, developCodePrompt, devProposalPrompt, engineerPrompt, evidenceCheckPrompt, evidencePrompt, reviewComparison, runReviewPrompt,
+} from "./prompts.js";
 import { answerProblems, entryResult, evidenceCheckProblems, evidenceText, itemKey, type EvidenceCheckOut, type EvidenceOut } from "./evidence.js";
-import { checkServer, fetch as fetchRun, launch, poll as pollServer, push, reasonOf, remoteRoot, serverTools, stopRemote, transferOf, unreachable } from "./remote.js";
+import {
+  checkServer, enqueue, fetch as fetchRun, poll as pollServer, push, reasonOf, remoteRoot, serverTools, stopRemote, transferOf, unreachable, type QueueSettings,
+} from "./remote.js";
 import { awayText, batchLines, batchText, envLines, experimentsDoc, runsHere, setupText, stopsText } from "./render.js";
 
 export interface CallOptions<T> {
@@ -154,7 +159,7 @@ const KIND_TEXT: Record<Batch["kind"], string> = {
 
 /** What a fix the critic asked for is of, in words. */
 const FIX_TEXT: Record<NonNullable<Experiment["fixStopped"]>, string> = {
-  pilot: "pilot", audit: "full batch", assets: "asset batch", dev: "development round", confirm: "confirmation",
+  pilot: "pilot", audit: "full batch", assets: "asset batch", dev: "development round", confirm: "confirmation", rehearsal: "rehearsal before the confirmation",
 };
 
 /** Your answers about development (the question `develop`). */
@@ -179,14 +184,6 @@ const faultPart = (e: Experiment): string => (e.reviewFault
   : "");
 
 /** Each run's latest attempt (a confirm run retried once leaves its first attempt in the ledger). */
-/** A run as a development round gives it: one command per core run, agentduo filling in {seed}, {split} and {out}. */
-interface RunTemplate {
-  name: string;
-  kind: "baseline" | "idea" | "ablation";
-  purpose: string;
-  template: string;
-  minutes: number | null;
-}
 
 /** The primary metric's values of a round, run by run ("acc: idea 0.81, B1 0.78"). */
 const valuesText = (c: ContractBody, values: Record<string, Record<string, number>>): string => {
@@ -221,10 +218,14 @@ export function handoverGroup(s: ResearchState, b: Batch, held: (x: Batch) => bo
   return group.includes(b) ? group : [b];
 }
 
-/** A batch is settled once every run of it ended and every one that ran to its end was scored. */
+/**
+ * A batch is settled once every run of it ended and every one that ran to its end was scored. A development batch that
+ * keeps every earlier result it needs (`keeps`) has no run: it is settled at once.
+ */
 export function batchSettled(s: ResearchState, id: string): boolean {
   const runs = batchRuns(s, id);
-  return runs.length > 0 && runs.every((r) => ENDED.has(r.state) && (r.state !== "done" || r.kind === "eval" || r.kind === "asset" || r.metrics !== null || r.scoreError !== null));
+  const keeps = !!s.batches.find((b) => b.id === id)?.keeps?.length;
+  return (runs.length > 0 || keeps) && runs.every((r) => ENDED.has(r.state) && (r.state !== "done" || r.kind === "eval" || r.kind === "asset" || r.metrics !== null || r.scoreError !== null));
 }
 
 /** Where an experiment stands, in a few words. */
@@ -257,11 +258,17 @@ export function stepLine(s: ResearchState, e: Experiment): string {
   }
 }
 
+/** What tells the server queue's settings apart: its runs at once, its seconds to the minute, the runs counted. */
+const queueKey = (q: QueueSettings): string =>
+  JSON.stringify({ parallel: q.parallel, budget: q.budget && { min: Math.floor(q.budget.sec / 60), counted: q.budget.counted.length } });
+
 export class Experiments {
   /** Since when the server could not be reached (ms; null: it answered last time). */
   private unreachableSince: number | null = null;
   /** Confirmations whose saved copy was found missing or changed in this process: looked at again when the run resumes. */
   private readonly pending = new Set<string>();
+  /** The server queue's settings this process wrote last (null: none yet): written again when they change. */
+  private queueWritten: string | null = null;
 
   constructor(private readonly h: StageHost) {}
 
@@ -417,7 +424,10 @@ export class Experiments {
         }
         if (this.remeasureDue(e) && this.remeasure(e)) return true;
       }
-      if (e.step === "confirm" && !e.batch && !e.deviating && !e.followup && this.proposeConfirm(e)) return true;
+      // Before the confirmation, the rehearsal on dev of the core runs that never ran with the method's copy.
+      if (e.step === "confirm" && !e.batch && !e.deviating && !e.followup && !e.rehearsalFailure) {
+        if (this.rehearsalDue(e) ? this.proposeRehearsal(e) : this.proposeConfirm(e)) return true;
+      }
       if (s.stage === 2 && this.openFollowups()) return true;
     }
     if (!s.waiting) {
@@ -462,7 +472,7 @@ export class Experiments {
       }
     }
     if (this.startQueued()) return true;
-    for (const e of s.experiments) if (this.live(e) && e.batch && this.settle(e)) return true;
+    for (const e of s.experiments) if (this.live(e) && e.batch && (this.seedsIgnored(e) || this.settle(e))) return true;
     return false;
   }
 
@@ -578,9 +588,13 @@ export class Experiments {
     const max = s.autopilot?.parallel ?? this.h.cfg.research.limits.max_parallel_runs;
     const minutes = approvedSetup(s)?.max_run_minutes ?? null;
     let started = false;
+    const running = () => s.runs.filter((x) => x.state === "running" && x.where === "local");
     for (const r of s.runs) {
       if (r.state !== "queued" || r.where !== "local" || !this.startable(r, this.envRunning("local"))) continue;
-      if (s.runs.filter((x) => x.state === "running" && x.where === "local").length >= max) break;
+      if (running().length >= max) break;
+      // A run marked alone (it measures time or memory) runs with nothing else here: it waits for the place to empty, in
+      // its turn, and nothing starts beside it.
+      if (running().some((x) => x.alone) || (r.alone && running().length)) break;
       if (this.computeStop()) break;
       const dir = this.abs(r.dir);
       try {
@@ -598,6 +612,7 @@ export class Experiments {
       }
       this.runChanged(r);
       started = true;
+      if (r.alone && r.state === "running") break;
     }
     if (started) {
       this.h.save();
@@ -619,7 +634,7 @@ export class Experiments {
     return b;
   }
 
-  private addRun(b: Batch, over: Pick<ExpRun, "name" | "kind" | "purpose" | "command" | "cwd" | "seed" | "subset" | "minutes"> & Partial<Pick<ExpRun, "template" | "split" | "attempt">> & { id: string; dir: string }): ExpRun {
+  private addRun(b: Batch, over: Pick<ExpRun, "name" | "kind" | "purpose" | "command" | "cwd" | "seed" | "subset" | "minutes"> & Partial<Pick<ExpRun, "template" | "split" | "attempt" | "alone">> & { id: string; dir: string }): ExpRun {
     const r: ExpRun = {
       ...over, idea: b.idea, batch: b.id, where: null, state: "proposed", pid: null, startedAt: null, endedAt: null, exit: null, error: null, outputsDigest: null, metrics: null,
       scoredWith: null, scoreError: null,
@@ -727,7 +742,7 @@ export class Experiments {
   }
 
   private envRunning(where: RunPlace): boolean {
-    return this.s.runs.some((x) => x.kind === "env" && x.where === where && x.state === "running");
+    return this.s.runs.some((x) => x.kind === "env" && x.where === where && (x.state === "running" || (x.state === "queued" && !!x.sent)));
   }
 
   /**
@@ -1184,7 +1199,8 @@ export class Experiments {
       if (b.kind === "eval" || b.decision === null || b.decision === SKIP) continue;
       const runs = this.runsOf(b);
       // Its environment's steps do not count as a run of it, unless one is under way.
-      const unrun = runs.every((r) => r.state === "queued" || (r.state === "waiting" && !this.broughtBack(r))) && !this.envRunsOf(b).some((r) => r.state === "running");
+      const unrun = runs.every((r) => (r.state === "queued" && !r.sent) || (r.state === "waiting" && !this.broughtBack(r))) &&
+        !this.envRunsOf(b).some((r) => r.state === "running" || (r.state === "queued" && r.sent));
       const changed = placeOf(before, b) !== placeOf(now, b) || (b.decision === "elsewhere" && handoverOf(before) !== handoverOf(now));
       if (!runs.length || !unrun || !changed) continue;
       b.decision = null;
@@ -1216,6 +1232,7 @@ export class Experiments {
   }
 
   private skipRuns(runs: ExpRun[]): void {
+    this.cancelRemote(runs);
     for (const r of runs) {
       if (ENDED.has(r.state)) continue;
       r.state = "skipped";
@@ -1443,6 +1460,9 @@ export class Experiments {
    */
   private fixState(e: Experiment): string {
     const kind = stoppedAtFixes(e)!;
+    if (kind === "rehearsal") {
+      return `${e.idea}'s rehearsal before the confirmation still failed after ${e.fixRounds - 1} fix round(s): ${(e.rehearsalFailure ?? "").split("\n").slice(0, 3).join(" ")}`;
+    }
     const review = [...e.reviews].reverse().find((r) => r.verdict === "fix");
     const blocking = this.h.cfg.quality_gates.blocking_severities;
     const open = (review?.findings ?? []).filter((f) => blocking.includes(f.severity));
@@ -1505,7 +1525,7 @@ export class Experiments {
     for (const e of picked) {
       const kind = stoppedAtFixes(e)!;
       // Back to the step the review sent it from; an older run's "inconclusive" on the pilot was no verdict.
-      e.step = kind === "pilot" ? "code" : kind === "assets" ? "assets" : kind === "dev" ? "develop" : kind === "confirm" ? "confirm" : "full";
+      e.step = kind === "pilot" ? "code" : kind === "assets" ? "assets" : kind === "dev" ? "develop" : kind === "confirm" || kind === "rehearsal" ? "confirm" : "full";
       e.batch = null;
       e.verdict = null;
       e.ended = null;
@@ -1566,6 +1586,8 @@ export class Experiments {
       const r = this.currentRound(e);
       if (!r || r.state !== "running" || r.batches.at(-1) !== b.id) return false;
       if (!(b.pass === "first" && this.checkPass(e, r, b))) r.state = "review";
+    } else if (e.step === "confirm" && b.pass === "rehearsal") {
+      this.rehearsed(e, b, runs);
     } else if (e.step === "confirm") {
       // A run that crashed, was lost or ran out of time runs once more, as it was (the same copy, seed and split), in the same batch.
       if (this.retry(b, runs)) {
@@ -1659,17 +1681,25 @@ export class Experiments {
     };
   }
 
-  /** The asset ledger's entries of an experiment's latest asset batch. */
+  /**
+   * The asset ledger's entries of an experiment's latest asset batch; one of the evidence layer goes with the decision
+   * layer's entries the freeze holds (the evidence batch's own replace any of the same name).
+   */
   ledgerOf(e: Experiment): Asset[] {
     const b = [...this.s.batches].reverse().find((x) => x.idea === e.idea && x.kind === "assets" && x.decision !== SKIP);
-    return b ? (this.s.assets ?? []).filter((a) => a.batch === b.id) : [];
+    if (!b) return [];
+    const own = (this.s.assets ?? []).filter((a) => a.batch === b.id);
+    if (b.layer !== "evidence") return own;
+    const held = (e.frozen?.assets ?? []).map((id) => this.s.assets?.find((a) => a.id === id)).filter((a): a is Asset => !!a && a.batch !== b.id && !own.some((o) => o.name === a.name));
+    return [...held, ...own];
   }
 
   /** What an asset batch's runs found, into the ledger (A1…), with what could not be read of their assets.json. */
   private record(e: Experiment, b: Batch, runs: readonly ExpRun[]): void {
     const s = this.s;
     const { assets, unread } = ledgerEntries({
-      idea: e.idea, batch: b.id, contract: e.contracts.length, planned: b.assets ?? [], runs, outputs: (r) => this.abs(join(r.dir, "outputs")), next: (s.assets?.length ?? 0) + 1,
+      idea: e.idea, batch: b.id, contract: e.contracts.length, planned: b.assets ?? [], runs: [...this.keptRuns(b), ...runs], outputs: (r) => this.abs(join(r.dir, "outputs")),
+      next: (s.assets?.length ?? 0) + 1,
     });
     (s.assets ??= []).push(...assets);
     b.unread = unread;
@@ -1677,7 +1707,36 @@ export class Experiments {
 
   /** What agentduo finds wrong with an experiment's latest asset batch (the critic is shown it; good waits for none). */
   private assetProblems(e: Experiment, b: Batch): string[] {
-    return ledgerProblems(e.contracts.at(-1)!, this.ledgerOf(e), this.runsOf(b), b.unread ?? []);
+    return ledgerProblems(e.contracts.at(-1)!, this.ledgerOf(e), [...this.keptRuns(b), ...this.runsOf(b)], b.unread ?? []);
+  }
+
+  /** The earlier asset runs an asset batch keeps (they passed, and did not run again). */
+  private keptRuns(b: Batch): ExpRun[] {
+    return (b.kept ?? []).map((id) => this.s.runs.find((r) => r.id === id)).filter((r): r is ExpRun => !!r);
+  }
+
+  /**
+   * What is wrong with the asset runs an engineer keeps: each an earlier asset run of this experiment under this protocol
+   * version that ended well, whose assets.json reports every check passed, that the last asset review's findings do not
+   * point to, and that no run of the new batch replaces.
+   */
+  private keepProblems(e: Experiment, keep: readonly string[], runs: ReadonlyArray<{ name: string }>, review: RunReview | null): string[] {
+    const version = e.contracts.length;
+    return keep.flatMap((id, i) => {
+      const at = `keep[${i}] '${id}'`;
+      const r = this.s.runs.find((x) => x.id === id.trim());
+      if (!r || r.idea !== e.idea || r.kind !== "asset") return [`${at} is not an earlier asset run of ${e.idea}`];
+      if (!(this.s.assets ?? []).some((a) => a.batch === r.batch && a.contract === version)) return [`${at} ran for another protocol version: run it again`];
+      const layer = this.s.batches.find((x) => x.id === r.batch)?.layer ?? "decision";
+      if (layer !== (e.layer ?? "decision")) return [`${at} fetched the ${layer} layer's assets; this batch is the ${e.layer ?? "decision"} layer's`];
+      if (r.state !== "done") return [`${at} ${r.state}: run it again`];
+      const found = readAssetsFile(this.abs(join(r.dir, "outputs", "assets.json")));
+      if ("error" in found) return [`${at}: its assets.json cannot be read (${found.error}): run it again`];
+      if (found.found.some((a) => a.checks.some((k) => !k.passed))) return [`${at}: a check of it failed: run it again`];
+      if (review?.findings.some((f) => f.evidence.includes(`runs/${r.id}/`))) return [`${at}: the review found it wanting: run it again`];
+      if (runs.some((x) => x.name.trim() === r.name)) return [`${at} has the name of a run of batch.runs (${r.name}): keep it, or run it again`];
+      return [];
+    });
   }
 
   // ------------------------------------------------------------------ development (develop.ts)
@@ -1702,6 +1761,12 @@ export class Experiments {
     return e.contracts[(e.method?.contract ?? e.frozen!.version) - 1]!;
   }
 
+  /** The evidence layer's baselines the frozen ledger lacks (an older experiment fetched every baseline first: none). */
+  private evidenceOwed(e: Experiment): string[] {
+    const held = new Set(this.ledgerOf(e).filter((a) => a.kind === "baseline").map((a) => a.name));
+    return evidenceBaselines(this.methodContract(e)).filter((n) => !held.has(n));
+  }
+
   private startRound(e: Experiment, proposal: DevRound["proposal"], over: Partial<DevRound> = {}): DevRound {
     const n = (e.rounds?.length ?? 0) + 1;
     const r: DevRound = {
@@ -1716,43 +1781,74 @@ export class Experiments {
     return r;
   }
 
+  /** A round's batches, by attempt: each first pass, with the check pass after it. */
+  private attempts(r: DevRound): Batch[][] {
+    const out: Batch[][] = [];
+    for (const b of r.batches.map((id) => this.s.batches.find((x) => x.id === id)).filter((x): x is Batch => !!x)) {
+      if (b.pass === "check" && out.length) out.at(-1)!.push(b);
+      else out.push([b]);
+    }
+    return out;
+  }
+
   /** A round's batches since its last fix: its last first pass and the check pass after it. */
   private attemptBatches(r: DevRound): Batch[] {
-    const bs = r.batches.map((id) => this.s.batches.find((b) => b.id === id)).filter((b): b is Batch => !!b);
-    return bs.slice(Math.max(0, bs.map((b) => b.pass).lastIndexOf("first")));
+    return this.attempts(r).at(-1) ?? [];
   }
 
-  /** The runs a round's scores come from (its last attempt's). */
+  /**
+   * The runs a round's scores come from: its last attempt's, and the earlier results it kept (each attempt's first pass
+   * names the runs whose results it keeps: their command unchanged, the fix not affecting them).
+   */
   private roundRuns(r: DevRound): ExpRun[] {
-    return latestAttempts(this.attemptBatches(r).flatMap((b) => this.runsOf(b)));
+    let runs: ExpRun[] = [];
+    for (const a of this.attempts(r)) {
+      const own = latestAttempts(a.flatMap((b) => this.runsOf(b)));
+      const keeps = new Set(a[0]?.keeps ?? []);
+      runs = [...runs.filter((x) => keeps.has(x.name) && !own.some((y) => y.name === x.name && y.seed === x.seed)), ...own];
+    }
+    return runs;
   }
 
-  /** The runs of a core baseline a round may reuse: the latest accepted earlier round under that protocol that measured it on every dev seed. */
+  /** Whether these runs scored a run on every seed of the dev seeds it runs on (one, when it does not depend on the seed). */
+  private scoredOnDev(c: ContractBody, runs: readonly ExpRun[], name: string): boolean {
+    return seedsFor(c, name, devSeeds(c)).every((seed) => runs.some((x) => x.name === name && x.seed === seed && x.metrics));
+  }
+
+  /**
+   * The runs of a core baseline a round may reuse from another round: the latest accepted earlier round under that
+   * protocol that scored it on the dev seeds (a rejected round's scores were found unusable). An earlier attempt of the
+   * same round is kept instead (`Batch.keeps`).
+   */
   private baselineSource(e: Experiment, name: string, before: number, contract = e.frozen!.version): ExpRun[] | null {
     const c = e.contracts[contract - 1]!;
     for (const r of [...(e.rounds ?? [])].reverse()) {
       if (r.n >= before || r.state !== "closed" || r.outcome !== "accepted" || r.contract !== contract) continue;
       const runs = this.roundRuns(r).filter((x) => x.name === name && x.metrics);
-      if (devSeeds(c).every((seed) => runs.some((x) => x.seed === seed))) return runs;
+      if (this.scoredOnDev(c, runs, name)) return runs;
     }
     return null;
   }
 
-  /** Why a core baseline cannot be reused in the round being built (null: it can). */
+  /** Why a core baseline cannot be reused in the round being built (null: it can): from an accepted earlier round, or this round's earlier attempt. */
   private reuseProblem(e: Experiment, name: string): string | null {
     const c = this.frozenContract(e)!;
-    return this.baselineSource(e, name, this.currentRound(e)?.n ?? Infinity) ? null
-      : `no earlier accepted round under contract v${e.frozen!.version} measured it on every dev seed (${devSeeds(c).join(", ")})`;
+    const r = this.currentRound(e);
+    if (r && e.seedRuns?.includes(name)) return `${name} gave the same metrics on two seeds: it runs again`;
+    if (r?.batches.length && this.scoredOnDev(c, this.roundRuns(r), name)) return null;
+    return this.baselineSource(e, name, r?.n ?? Infinity) ? null
+      : `no accepted earlier round, nor an earlier attempt of this round, under contract v${e.frozen!.version} scored it on the dev seeds (${devSeeds(c).join(", ")})`;
   }
 
-  /** A round's measures on dev: its own runs', and its reused baselines'. */
+  /** A round's measures on dev: its own runs', and its reused baselines'; a run that does not depend on the seed counts for every seed. */
   private roundMeasures(e: Experiment, r: DevRound): Measures {
+    const c = e.contracts[r.contract - 1]!;
     const m = measuresOf(this.roundRuns(r));
     for (const name of r.reused ?? []) {
       const src = this.baselineSource(e, name, r.n, r.contract);
       if (src) m[name] = measuresOf(src)[name] ?? {};
     }
-    return m;
+    return spreadSeeds(c, m, [...new Set([...devSeeds(c), ...(c.check_seeds ?? [])])]);
   }
 
   /** The seeds of the protocol (dev, then check) on which every run of the method's own was scored. */
@@ -1789,26 +1885,38 @@ export class Experiments {
     ].join(" ");
   }
 
-  /** The core runs of a round as templates (its own commands, and a reused baseline's earlier one), the contract's core runs only. */
+  /**
+   * The core runs of a round as templates, the contract's core runs only: the engineer's commands of its last build
+   * (every core run's, those development did not run too), else its runs' own, and a reused baseline's earlier one.
+   */
   private templates(e: Experiment, r: DevRound, c: ContractBody): RunTemplate[] {
     const own = this.roundRuns(r);
     const out: RunTemplate[] = [];
     for (const req of c.runs.filter(isCore)) {
+      const given = r.templates?.find((t) => t.name === req.name);
+      if (given) {
+        out.push(given);
+        continue;
+      }
       const run = own.find((x) => x.name === req.name && x.template) ?? (r.reused?.includes(req.name) ? this.baselineSource(e, req.name, r.n, r.contract)?.find((x) => x.template) : undefined);
       if (run && run.kind !== "eval" && run.kind !== "env" && run.kind !== "asset") out.push({ name: run.name, kind: run.kind, purpose: run.purpose, template: run.template!, minutes: run.minutes });
     }
     return out;
   }
 
-  /** Runs of templates on these seeds and split, in `cwd`: each its own folder, {seed}, {split} and {out} filled in. */
-  private fill(e: Experiment, b: Batch, templates: readonly RunTemplate[], seeds: readonly number[], split: "dev" | "test", cwd: string): void {
+  /**
+   * Runs of templates on these seeds and split, in `cwd`: each its own folder, {seed}, {split} and {out} filled in. A run
+   * the contract says does not depend on the seed runs on the first seed only; one it marks alone carries the mark.
+   */
+  private fill(e: Experiment, b: Batch, c: ContractBody, templates: readonly RunTemplate[], seeds: readonly number[], split: "dev" | "test", cwd: string): void {
     for (const t of templates) {
-      for (const seed of seeds) {
+      const alone = c.runs.find((x) => x.name === t.name)?.alone === true;
+      for (const seed of seedsFor(c, t.name, seeds)) {
         const id = this.nextRunId();
         const dir = join(e.dir, "runs", id);
         this.addRun(b, {
           id, dir, name: t.name, kind: t.kind, purpose: t.purpose, command: runCommand(seeded(t.template, seed, split), this.abs(cwd), this.abs(join(dir, "outputs"))), cwd, seed,
-          subset: false, minutes: t.minutes, template: t.template, split,
+          subset: false, minutes: t.minutes, template: t.template, split, ...(alone ? { alone } : {}),
         });
       }
     }
@@ -1856,7 +1964,8 @@ export class Experiments {
 
   /**
    * A promising candidate (the first accepted, a higher class, or a gain of min_gain on the first seeds) runs on the
-   * protocol's check seeds too, with the baselines it lacks there, before the critic reviews the round (null: none due).
+   * protocol's check seeds too, with the decision runs it lacks there (only those: the selection reads nothing else),
+   * before the critic reviews the round (null: none due).
    */
   private checkPass(e: Experiment, r: DevRound, first: Batch): Batch | null {
     const c = this.frozenContract(e)!;
@@ -1867,12 +1976,17 @@ export class Experiments {
     if (!ideaRuns(c).every((n) => seeds.every((x) => measures[n]?.[x] !== undefined))) return null;
     const inc = this.incumbent(e);
     const promising = beats(c, { cls: classOf(c, valuesOn(c, measures, seeds)), measures }, inc ? { cls: inc.cls ?? 0, measures: this.roundMeasures(e, inc) } : null, seeds).better;
-    const todo = this.templates(e, r, c).map((t) => ({ t, seeds: extra.filter((x) => measures[t.name]?.[x] === undefined) })).filter((x) => x.seeds.length);
+    const decision = decisionRuns(c);
+    const todo = this.templates(e, r, c).filter((t) => decision.includes(t.name)).map((t) => ({ t, seeds: extra.filter((x) => measures[t.name]?.[x] === undefined) })).filter((x) => x.seeds.length);
     if (!promising || !todo.length) return null;
     const b = this.newBatch(e, "dev", "agentduo");
-    Object.assign(b, { round: r.n, pass: "check" as const, ...(first.code ? { code: first.code } : {}), ...(first.cwd ? { cwd: first.cwd } : {}), ...(first.sums ? { sums: first.sums } : {}) });
-    if (first.env) b.env = { ...first.env, runs: [] };
-    for (const x of todo) this.fill(e, b, [x.t], x.seeds, "dev", first.cwd ?? join(e.dir, "code"));
+    Object.assign(b, { round: r.n, pass: "check" as const, ...(first.code ? { code: first.code } : {}), ...(first.cwd ? { cwd: first.cwd } : {}) });
+    // A first pass that ran nothing (every result kept) wrote no environment nor frozen files: the earlier attempt's hold.
+    const env = first.env ?? this.attempts(r).flat().reverse().find((x) => x.env)?.env;
+    if (env) b.env = { ...env, runs: [] };
+    if (first.sums) b.sums = first.sums;
+    else if (first.code) this.writeSums(e, b, first.cwd ? posix(relative(e.dir, first.cwd)) : "code");
+    for (const x of todo) this.fill(e, b, c, [x.t], x.seeds, "dev", first.cwd ?? join(e.dir, "code"));
     r.batches.push(b.id);
     this.batchDoc(b, `${e.idea}'s ${r.version} on the check seeds`);
     this.autoApprove(b);
@@ -1913,9 +2027,10 @@ export class Experiments {
   }
 
   /**
-   * The selected version's saved copy, restored beside code/, run again with every core run on every dev and check seed of
-   * the new protocol (agentduo's round: no engineer). A core run it has no command for (a new baseline) is the engineer's:
-   * the round is then built as any other.
+   * The selected version's saved copy, restored beside code/, run again with the decision runs on every dev and check
+   * seed of the new protocol (agentduo's round: no engineer); its commands for the other core runs go with it, to the
+   * rehearsal and the confirmation. A core run it has no command for (a new baseline) is the engineer's: the round is then
+   * built as any other.
    */
   private remeasure(e: Experiment): boolean {
     const old = e.rounds!.find((r) => r.n === e.selected)!;
@@ -1930,13 +2045,14 @@ export class Experiments {
       this.progress();
       return true;
     }
-    const r = this.startRound(e, null, { version: old.version, remeasure: old.n });
+    const r = this.startRound(e, null, { version: old.version, remeasure: old.n, templates });
     const b = this.newBatch(e, "dev", "agentduo");
     Object.assign(b, { round: r.n, pass: "first" as const, code: old.copy! });
     const first = this.attemptBatches(old)[0];
     if (first?.env) b.env = { ...first.env, runs: [] };
     const folder = this.restore(e, b, old.copy!, "remeasure");
-    this.fill(e, b, templates, [...new Set([...devSeeds(c), ...(c.check_seeds ?? [])])], "dev", b.cwd!);
+    const decision = decisionRuns(c);
+    this.fill(e, b, c, templates.filter((t) => decision.includes(t.name)), [...new Set([...devSeeds(c), ...(c.check_seeds ?? [])])], "dev", b.cwd!);
     this.writeSums(e, b, folder);
     r.batches.push(b.id);
     r.state = "running";
@@ -2136,10 +2252,18 @@ export class Experiments {
     e.devDue = null;
     let text: string;
     if (picked === CONFIRM && sel?.copy) {
-      e.method = { round: sel.n, version: sel.version, copy: sel.copy, contract: sel.contract, at: nowIso() };
-      e.step = "confirm";
+      // The rehearsal before the confirmation runs, once on dev, every core run that did not run with this copy here.
+      e.method = {
+        round: sel.n, version: sel.version, copy: sel.copy, contract: sel.contract, at: nowIso(), templates: this.templates(e, sel, coreContract(e.contracts[sel.contract - 1]!)),
+        rehearsed: this.passedRuns(sel),
+      };
+      e.fixRounds = 0;
+      // The contract's evidence layer is fetched and frozen first, when the ledger lacks its baselines.
+      const owed = this.evidenceOwed(e);
+      e.layer = owed.length ? "evidence" : null;
+      e.step = owed.length ? "assets" : "confirm";
       e.batch = null;
-      text = `confirm ${sel.version} (round ${sel.n})`;
+      text = `confirm ${sel.version} (round ${sel.n})${owed.length ? `; the evidence layer first (${owed.join(", ")})` : ""}`;
       if (words) this.h.userWords(`(about ${e.idea}'s confirmation) ${words}`);
     } else if (picked === STOP) {
       this.end(e, "you stopped its development", null);
@@ -2168,30 +2292,185 @@ export class Experiments {
   private proposeConfirm(e: Experiment): boolean {
     const m = e.method;
     if (!m) return false;
+    const blocked = this.copyBlocked(e);
+    if (blocked !== null) return blocked;
+    const r = e.rounds!.find((x) => x.n === m.round)!;
+    const c = this.methodContract(e);
+    const env = this.methodEnv(e);
+    const b = this.newBatch(e, "confirm", "agentduo");
+    b.code = m.copy;
+    if (env) b.env = { ...env, runs: [] };
+    const folder = this.restore(e, b, m.copy, "confirm");
+    this.fill(e, b, c, m.templates ?? this.templates(e, r, coreContract(c)), testSeeds(c), "test", b.cwd!);
+    this.writeSums(e, b, folder);
+    this.batchDoc(b, `${e.idea}'s confirmation of ${m.version} on test`);
+    this.h.save();
+    this.progress();
+    return true;
+  }
+
+  /**
+   * The method's saved copy cannot run (missing, or changed): the confirmation (and the rehearsal before it) stays
+   * pending, looked at again when the run resumes. true: it was found so now; false: already pending; null: it can run.
+   */
+  private copyBlocked(e: Experiment): boolean | null {
+    const m = e.method!;
     const key = `${e.idea}:${m.round}:${m.copy.digest}`;
     if (this.pending.has(key)) return false;
     const problem = this.copyProblem(m.copy);
-    if (problem) {
-      this.pending.add(key);
-      e.confirmPending = problem;
-      const why = `${e.idea}: the confirmation of ${m.version} cannot start: ${problem}`;
-      this.h.warn(`${why}. It stays pending; agentduo looks again when the run resumes.`);
-      if (autopiloted(this.s)) this.h.hold(why);
+    if (!problem) {
+      e.confirmPending = null;
+      return null;
+    }
+    this.pending.add(key);
+    e.confirmPending = problem;
+    const why = `${e.idea}: the confirmation of ${m.version} cannot start: ${problem}`;
+    this.h.warn(`${why}. It stays pending; agentduo looks again when the run resumes.`);
+    if (autopiloted(this.s)) this.h.hold(why);
+    this.h.save();
+    this.progress();
+    return true;
+  }
+
+  /** The environment the method's copy runs with: the last rehearsal's (a fix may mend it), else its round's first batch's. */
+  private methodEnv(e: Experiment): BatchEnvironment | undefined {
+    const m = e.method!;
+    const rehearsal = [...this.s.batches].reverse().find((b) => b.idea === e.idea && b.pass === "rehearsal" && b.code?.digest === m.copy.digest);
+    if (rehearsal) return rehearsal.env;
+    const r = e.rounds?.find((x) => x.n === m.round);
+    return r ? this.attemptBatches(r)[0]?.env : undefined;
+  }
+
+  /** The core runs a closed round ran with its copy, every run of each ended and scored (its kept results included; not a reused baseline's). */
+  private passedRuns(r: DevRound): string[] {
+    const runs = this.roundRuns(r);
+    return [...new Set(runs.map((x) => x.name))].filter((n) => runs.filter((x) => x.name === n).every((x) => x.state === "done" && !!x.metrics));
+  }
+
+  /** The rehearsal is owed: some core run of the method never ran with its copy on dev (an older run's method has no `rehearsed`: none). */
+  private rehearsalDue(e: Experiment): boolean {
+    const m = e.method;
+    if (!m?.rehearsed || e.verdict) return false;
+    return coreContract(this.methodContract(e)).runs.some((x) => !m.rehearsed!.includes(x.name));
+  }
+
+  /**
+   * The rehearsal before the confirmation, agentduo's: the method's saved copy restored beside code/, each core run that
+   * never ran with it run once, on the first dev seed, on dev. A core run with no command goes to the engineer first.
+   */
+  private proposeRehearsal(e: Experiment, by = "agentduo", env?: BatchEnvironment): boolean {
+    const m = e.method!;
+    const blocked = this.copyBlocked(e);
+    if (blocked !== null) return blocked;
+    const c = this.methodContract(e);
+    const r = e.rounds!.find((x) => x.n === m.round)!;
+    const templates = m.templates ?? this.templates(e, r, coreContract(c));
+    const todo = coreContract(c).runs.filter((x) => !m.rehearsed!.includes(x.name));
+    const without = todo.filter((x) => !templates.some((t) => t.name === x.name));
+    if (without.length) {
+      const later = evidenceRuns(c);
+      e.rehearsalFailure = without.every((x) => later.includes(x.name))
+        ? `The evidence layer's runs ${without.map((x) => x.name).join(", ")} are built now: their assets are frozen, and the confirmation runs every core run.`
+        : `The confirmation needs a command for every core run; ${m.version} has none for ${without.map((x) => x.name).join(", ")}.`;
       this.h.save();
       this.progress();
       return true;
     }
-    e.confirmPending = null;
-    const r = e.rounds!.find((x) => x.n === m.round)!;
-    const c = this.methodContract(e);
-    const first = this.attemptBatches(r)[0];
-    const b = this.newBatch(e, "confirm", "agentduo");
-    b.code = m.copy;
-    if (first?.env) b.env = { ...first.env, runs: [] };
-    const folder = this.restore(e, b, m.copy, "confirm");
-    this.fill(e, b, this.templates(e, r, coreContract(c)), testSeeds(c), "test", b.cwd!);
+    const b = this.newBatch(e, "dev", by);
+    Object.assign(b, { round: m.round, pass: "rehearsal" as const, code: m.copy });
+    const used = env ?? this.methodEnv(e);
+    if (used) b.env = { ...used, runs: [] };
+    const folder = this.restore(e, b, m.copy, "rehearsal");
+    this.fill(e, b, c, templates.filter((t) => todo.some((x) => x.name === t.name)), devSeeds(c).slice(0, 1), "dev", b.cwd!);
     this.writeSums(e, b, folder);
-    this.batchDoc(b, `${e.idea}'s confirmation of ${m.version} on test`);
+    this.batchDoc(b, `${e.idea}'s ${m.version}: the rehearsal on dev, before the confirmation (${todo.map((x) => x.name).join(", ")})`);
+    this.autoApprove(b);
+    this.h.save();
+    this.progress();
+    return true;
+  }
+
+  /**
+   * A rehearsal ran: what passed (ended and scored) is rehearsed; what failed goes back to the engineer, whose fix is not
+   * a deviation (nothing on test was seen), within the fix rounds; then the rehearsal runs again for what is left.
+   */
+  private rehearsed(e: Experiment, b: Batch, runs: readonly ExpRun[]): void {
+    const m = e.method!;
+    const passed = runs.filter((r) => r.state === "done" && r.metrics);
+    const failed = runs.filter((r) => !(r.state === "done" && r.metrics));
+    m.rehearsed = [...new Set([...(m.rehearsed ?? []), ...passed.map((r) => r.name)])];
+    e.batch = null;
+    if (!failed.length) {
+      e.fixRounds = 0;
+      return;
+    }
+    e.rehearsalFailure = `${b.id}, the rehearsal of ${m.version} on dev (seed ${failed[0]!.seed ?? 1}), failed for:\n` +
+      failed.map((r) => `- ${r.id} ${r.name}: \`${r.template ?? r.command}\` — ${r.state}${r.exit !== null ? `, exit ${r.exit}` : ""}${r.error ? ` (${r.error})` : ""}` +
+        `${r.scoreError ? `; not scored: ${r.scoreError}` : ""}; its folder ${posix(r.dir)}${this.tail(r, 10)}`).join("\n");
+    e.fixRounds++;
+    const limit = this.fixLimit(e);
+    if (limit !== UNTIL_AGREED && e.fixRounds > limit) this.stopAtFixes(e, "rehearsal", null);
+    else this.h.warn(`${b.id}: the rehearsal of ${e.idea}'s ${m.version} failed for ${failed.map((r) => r.name).join(", ")}; ${e.engineer} fixes it (not a deviation: nothing on test was seen).`);
+  }
+
+  /**
+   * The engineer fixed what the rehearsal found: a new saved copy (the method's from now: the files it changed are
+   * recorded, not a deviation), its commands, and the rehearsal again of what failed and of what the fix affects.
+   */
+  private fixRehearsal(e: Experiment, by: string, templates: readonly RunTemplate[], env: BatchEnvironment | undefined, affected: readonly string[] | null,
+    built: readonly string[] = []): void {
+    const m = e.method!;
+    // Saved under the id of the rehearsal batch that runs it next.
+    const copy = this.saveCopy(e, `B${this.s.batches.length + 1}`, join(e.dir, "code"));
+    const before = new Map(m.copy.files.map((f) => [f.path, f.sha256]));
+    const now = new Map(copy.files.map((f) => [f.path, f.sha256]));
+    const changed = [...new Set([...before.keys(), ...now.keys()])].filter((p) => before.get(p) !== now.get(p));
+    const was = m.templates ?? [];
+    m.rehearsed = (m.rehearsed ?? []).filter((n) => affected !== null && !affected.includes(n) && was.find((t) => t.name === n)?.template === templates.find((t) => t.name === n)?.template);
+    m.fixed = [...new Set([...(m.fixed ?? []), ...changed])].sort();
+    if (built.length) m.built = [...new Set([...(m.built ?? []), ...built])];
+    m.copy = copy;
+    m.templates = [...templates];
+    e.rehearsalFailure = null;
+    const files = changed.length ? `files changed: ${changed.join(", ")}` : "no file changed";
+    this.h.warn(built.length
+      ? `${e.idea}: ${by} built the evidence layer's ${built.join(", ")} into ${m.version} (${files}); not a deviation, since no test result was seen. The rehearsal runs it on dev.`
+      : `${e.idea}: ${by} fixed the rehearsal of ${m.version} (${files}); not a deviation, since no test result was seen. The rehearsal runs again for what is left.`);
+    this.proposeRehearsal(e, by, env);
+  }
+
+  /**
+   * A development batch whose run gave the same metrics on two seeds (the seed did not reach it): its other runs are
+   * stopped, and the round goes back to its engineer with the runs and seeds named; true when it stopped one.
+   */
+  private seedsIgnored(e: Experiment): boolean {
+    const b = this.s.batches.find((x) => x.id === e.batch);
+    const r = this.currentRound(e);
+    if (!b || b.kind !== "dev" || b.pass === "rehearsal" || b.stopped || b.decision === null || b.decision === SKIP || !r || r.state !== "running" || !r.batches.includes(b.id)) return false;
+    const c = e.contracts[r.contract - 1]!;
+    const pairs = identicalSeeds(c, this.roundRuns(r)).filter((x) => b.runs.includes(x.a.id) || b.runs.includes(x.b.id));
+    if (!pairs.length) return false;
+    const text = identicalText(pairs);
+    b.stopped = `${text}: the seed does not reach ${pairs.length > 1 ? "these runs" : "this run"}`;
+    this.cancelRemote(this.runsOf(b));
+    for (const x of this.runsOf(b)) {
+      if (ENDED.has(x.state)) continue;
+      if (x.state === "running") {
+        if (x.pid && x.where === "local") killRun(x.pid);
+        if (x.startedAt) this.s.compute.sec += Math.max(0, (Date.now() - Date.parse(x.startedAt)) / 1000);
+      }
+      Object.assign(x, { state: "skipped", error: `stopped by agentduo: ${b.stopped}`, endedAt: nowIso(), pid: null });
+      this.runChanged(x);
+    }
+    e.seedFailure = `agentduo stopped ${b.id}: ${b.stopped}. A run that depends on the seed gives other results on other seeds; find where the seed ` +
+      "is lost (a fixed seed in the code, a seed mapped onto fewer values, a cache keyed without it), fix it, and give the round's runs again.";
+    e.seedRuns = [...new Set(pairs.map((x) => x.name))];
+    e.batch = null;
+    r.state = "proposed";
+    // An agentduo round (a measurement again) becomes the engineer's: its code must change.
+    delete r.remeasure;
+    if (this.fixesOver(e, "dev")) this.stopAtFixes(e, "dev", null);
+    else this.h.warn(`${b.id} (${e.idea}): ${b.stopped}. agentduo stopped its other runs; ${e.engineer} fixes it.`);
     this.h.save();
     this.progress();
     return true;
@@ -2204,7 +2483,9 @@ export class Experiments {
     const m = e.method;
     return ` It runs ${m ? `${m.version}'s saved copy (round ${m.round}, digest ${b.code?.digest ?? m.copy.digest})` : "the saved copy"} on test: every core run on every ` +
       "seed of the protocol. agentduo computes the verdict by the frozen rule; a run that crashes runs once more, as it was." +
-      (b.code && m && b.code.digest !== m.copy.digest ? " Its code differs from the version selected on dev: a deviation, recorded once it runs." : "");
+      (b.code && m && b.code.digest !== m.copy.digest ? " Its code differs from the version selected on dev: a deviation, recorded once it runs." : "") +
+      (m?.fixed?.length && b.code?.digest === m.copy.digest
+        ? ` Its code was ${m.built?.length ? `given the evidence layer's ${m.built.join(", ")}` : "mended"} in the rehearsal on dev (${m.fixed.join(", ")}), before any test result was seen: not a deviation.` : "");
   }
 
   /** A confirm run that crashed, was lost or ran out of time, once more as it was (attempt 2), in the same batch; true when any was. */
@@ -2218,7 +2499,7 @@ export class Experiments {
       const dir = join(e.dir, "runs", id);
       const x = this.addRun(b, {
         id, dir, name: r.name, kind: r.kind, purpose: r.purpose, command: runCommand(seeded(r.template!, r.seed ?? 1, r.split ?? "test"), this.abs(r.cwd), this.abs(join(dir, "outputs"))),
-        cwd: r.cwd, seed: r.seed, subset: r.subset, minutes: r.minutes, template: r.template, split: r.split ?? "test", attempt: (r.attempt ?? 1) + 1,
+        cwd: r.cwd, seed: r.seed, subset: r.subset, minutes: r.minutes, template: r.template, split: r.split ?? "test", attempt: (r.attempt ?? 1) + 1, ...(r.alone ? { alone: true } : {}),
       });
       Object.assign(x, { where: b.decision, state: "queued" });
       this.runChanged(x);
@@ -2275,11 +2556,15 @@ export class Experiments {
         } else if (r?.state === "review" && !runningOn("run_review", e.idea)) {
           const by = critic(e.engineer);
           if (by) jobs.push({ kind: "run_review", member: by, unit: e.idea });
-        } else if (!r && e.rounds?.length && !e.devDue && !this.remeasureDue(e) && !runningOn("dev", e.idea) && !taken.has(this.pi.name)) {
+        } else if (!r && e.readingAsked && !runningOn("run_review", e.idea)) {
+          // The PI asked for a reading of the code: a critic on another CLI than the engineer's reads it first.
+          const by = critic(e.engineer);
+          if (by) jobs.push({ kind: "run_review", member: by, unit: e.idea });
+        } else if (!r && !e.readingAsked && e.rounds?.length && !e.devDue && !this.remeasureDue(e) && !runningOn("dev", e.idea) && !taken.has(this.pi.name)) {
           jobs.push({ kind: "dev", member: this.pi.name, unit: e.idea });
           taken.add(this.pi.name);
         }
-      } else if ((e.step === "confirm" && (e.deviating || e.followup) || e.step === "extended") && !e.batch && !runningOn("code", e.idea) && !taken.has(e.engineer)) {
+      } else if ((e.step === "confirm" && (e.deviating || e.followup || e.rehearsalFailure) || e.step === "extended") && !e.batch && !runningOn("code", e.idea) && !taken.has(e.engineer)) {
         jobs.push({ kind: "code", member: e.engineer, unit: e.idea });
         taken.add(e.engineer);
       } else if ((e.step === "code" || e.step === "full") && !e.batch && !runningOn("code", e.idea) && !taken.has(e.engineer)) {
@@ -2487,13 +2772,48 @@ export class Experiments {
 
   // ------------------------------------------------------------------ runs on the autopilot's server (remote.ts)
 
-  /** Runs on the server to look at, or queued ones that may start there (the hours not reached). */
+  /**
+   * Runs on the server to look at (running, or waiting in its queue while the hours are not reached), or queued ones to
+   * hand over there. With the hours reached and nothing running, the queue starts nothing: the run stops to ask.
+   */
   private remoteDue(): boolean {
     // Nothing goes to the autopilot's server before agentduo has logged in there.
     if (awaitsServer(this.s)) return false;
     const runs = this.s.runs.filter((r) => r.where === "remote");
+    if (runs.some((r) => r.state === "running")) return true;
+    if (this.computeStop()) return false;
     const env = this.envRunning("remote");
-    return runs.some((r) => r.state === "running") || (runs.some((r) => r.state === "queued" && this.startable(r, env)) && !this.computeStop());
+    return runs.some((r) => r.state === "queued" && (r.sent || this.startable(r, env)));
+  }
+
+  /** Runs to stop: those on the server (running, or waiting in its queue) are stopped there, or taken out of its queue. */
+  private cancelRemote(runs: readonly ExpRun[]): void {
+    const host = this.serverOf();
+    const there = runs.filter((r) => r.where === "remote" && (r.state === "running" || (r.state === "queued" && r.sent)));
+    if (host && there.length) stopRemote(host, there.map((r) => this.remoteDir(host, r)), this.h.env);
+  }
+
+  /**
+   * What the server's queue may start: the run setup's runs at once there, and the seconds left of the run's hours
+   * (null: no limit): the limit less the runs agentduo counted and the running time of its runs on this machine. The
+   * queue runner counts the runs it started that agentduo did not bring back yet (`counted`: those it did).
+   */
+  private queueSettings(host: RemoteHost): QueueSettings {
+    const s = this.s;
+    const parallel = approvedSetup(s)?.parallel ?? s.autopilot?.parallel ?? this.h.cfg.research.limits.max_parallel_runs;
+    const limit = this.limitHours();
+    if (limit === null) return { parallel, budget: null };
+    const now = Date.now();
+    const local = s.runs.filter((r) => r.state === "running" && r.where === "local" && r.startedAt)
+      .reduce((n, r) => n + Math.max(0, (now - Date.parse(r.startedAt!)) / 1000), 0);
+    const counted = s.runs.filter((r) => r.where === "remote" && ENDED.has(r.state)).map((r) => this.remoteDir(host, r));
+    return { parallel, budget: { sec: limit * 3600 - s.compute.sec - local, counted } };
+  }
+
+  /** The queue's settings when they differ from those this process wrote last (its seconds to the minute), else null. */
+  private queueChanged(host: RemoteHost): QueueSettings | null {
+    const q = this.queueSettings(host);
+    return queueKey(q) === this.queueWritten ? null : q;
   }
 
   private serverOf(): RemoteHost | null {
@@ -2575,23 +2895,25 @@ export class Experiments {
     }
   }
 
+  /**
+   * Hands every run that may start to the server's queue at once (a batch's runs once its environment is ready there,
+   * one environment step at a time), the experiments folder copied there first: its runner starts them in order, as
+   * many at once as the run setup says, until the hours are spent, whether agentduo looks or not.
+   */
   private async startRemote(host: RemoteHost): Promise<boolean> {
     const s = this.s;
     const signal = this.h.signal;
-    const max = s.autopilot?.parallel ?? this.h.cfg.research.limits.max_parallel_runs;
-    const room = max - s.runs.filter((r) => r.where === "remote" && r.state === "running").length;
-    // A batch's runs once its environment is ready there; one environment step at a time.
-    const queued: ExpRun[] = [];
+    if (this.computeStop()) return false;
+    const handed: ExpRun[] = [];
     let env = this.envRunning("remote");
     for (const r of s.runs) {
-      if (queued.length >= room) break;
-      if (r.where !== "remote" || r.state !== "queued" || !this.startable(r, env)) continue;
+      if (r.where !== "remote" || r.state !== "queued" || r.sent || !this.startable(r, env)) continue;
       if (r.kind === "env") env = true;
-      queued.push(r);
+      handed.push(r);
     }
-    if (!queued.length || this.computeStop()) return false;
+    if (!handed.length) return false;
     const fail = (why: string) => {
-      for (const r of queued) {
+      for (const r of handed) {
         Object.assign(r, { state: "failed", error: why, endedAt: nowIso() });
         this.runChanged(r);
       }
@@ -2608,13 +2930,14 @@ export class Experiments {
     if (copied.code !== 0) return fail(`could not copy the experiments folder to ${host.host}: ${reasonOf(copied)}`);
     this.online(host);
     const minutes = approvedSetup(s)?.max_run_minutes ?? null;
-    const specs = queued.map((r) => ({
+    const specs = handed.map((r) => ({
       dir: this.remoteDir(host, r), cwd: posix(relative(this.abs(r.dir), this.abs(r.cwd))) || ".", command: r.command, timeoutSec: minutes ? minutes * 60 : 0,
-      label: `run ${r.id} (${r.idea} ${r.name}) of research run ${s.id}`,
+      label: `run ${r.id} (${r.idea} ${r.name}) of research run ${s.id}`, order: s.runs.indexOf(r) + 1, alone: !!r.alone,
     }));
-    let res: Awaited<ReturnType<typeof launch>>;
+    const settings = this.queueSettings(host);
+    let res: Awaited<ReturnType<typeof enqueue>>;
     try {
-      res = await launch(host, specs, this.h.env, signal);
+      res = await enqueue(host, remoteRoot(host, s.id), specs, settings, this.h.env, signal);
     } catch (e) {
       return fail(`could not start on ${host.host}: ${(e as Error).message}`);
     }
@@ -2623,9 +2946,10 @@ export class Experiments {
       this.offline(host, res.unreachable);
       return false;
     }
-    queued.forEach((r, i) => {
+    this.queueWritten = queueKey(settings);
+    handed.forEach((r, i) => {
       const x = res.get(specs[i]!.dir);
-      if (x && "pid" in x) Object.assign(r, { pid: x.pid, state: "running", startedAt: nowIso() });
+      if (x === true) r.sent = true;
       else Object.assign(r, { state: "failed", error: `could not start on ${host.host}: ${x?.error ?? "no answer"}`, endedAt: nowIso() });
       this.runChanged(r);
     });
@@ -2634,24 +2958,40 @@ export class Experiments {
     return true;
   }
 
+  /**
+   * Looks at the runs on the server (those running, and those waiting in its queue): one its runner started is running
+   * from then; one that ended comes back and ends here. The look writes the queue's settings when they changed (the
+   * hours counted, raised, or the runs at once), and starts its runner again when runs wait there and none runs.
+   */
   private async pollRemote(host: RemoteHost): Promise<boolean> {
     const s = this.s;
     const signal = this.h.signal;
-    const running = s.runs.filter((r) => r.where === "remote" && r.state === "running");
+    const running = s.runs.filter((r) => r.where === "remote" && (r.state === "running" || (r.state === "queued" && r.sent)));
     if (!running.length) return false;
     const dirs = running.map((r) => this.remoteDir(host, r));
-    const res = await pollServer(host, dirs, this.h.env, signal);
+    const settings = this.queueChanged(host);
+    const res = await pollServer(host, dirs, this.h.env, signal, { root: remoteRoot(host, s.id), settings });
     if (signal.aborted) return false;
     if (!(res instanceof Map)) {
       this.offline(host, res.unreachable);
       return false;
     }
     this.online(host);
+    if (settings) this.queueWritten = queueKey(settings);
     const minutes = approvedSetup(s)?.max_run_minutes ?? null;
     let changed = false;
     for (const [i, r] of running.entries()) {
       const st = res.get(dirs[i]!) ?? "lost";
-      if (st === "running") continue;
+      if (st === "queued") continue;
+      if (typeof st === "object" && "running" in st) {
+        // Started by the queue's runner while agentduo did not look: running since it says.
+        if (r.state === "queued") {
+          Object.assign(r, { state: "running", startedAt: st.running ?? nowIso() });
+          this.runChanged(r);
+          changed = true;
+        }
+        continue;
+      }
       // Its folder comes back first (its outputs and logs), then it ends here.
       const back = await fetchRun(host, dirs[i]!, this.abs(r.dir), this.h.env, signal);
       if (signal.aborted) break;
@@ -2659,12 +2999,19 @@ export class Experiments {
         this.offline(host, reasonOf(back));
         break;
       }
-      if (st === "lost") Object.assign(r, { state: "lost", error: `its wrapper on ${host.host} ended without an exit record (the server restarted, or it was killed)`, endedAt: nowIso() });
-      else {
+      if (st === "lost") {
+        Object.assign(r, {
+          state: "lost", endedAt: nowIso(),
+          error: r.state === "queued" ? `its place in ${host.host}'s queue is gone (the server restarted, or its folder was removed)`
+            : `its wrapper on ${host.host} ended without an exit record (the server restarted, or it was killed)`,
+        });
+      } else {
         const ex = st.ended;
         r.state = ex.timedOut ? "timed_out" : ex.code === 0 && !ex.error ? "done" : "failed";
         r.exit = ex.code;
         r.error = ex.timedOut ? `stopped after ${minutes ?? "its"} min` : ex.error ?? null;
+        // Its start and end as the server wrote them (one clock, as its queue counts the hours).
+        r.startedAt = ex.startedAt || r.startedAt;
         r.endedAt = ex.endedAt;
       }
       if (back.code !== 0) {
@@ -2764,7 +3111,7 @@ export class Experiments {
       unit: idea, purpose: "contract", cwd: dir, title: `Write ${idea}'s contract and evaluator, version ${n + 1}`,
       check: (d) => [
         ...contractProblems(d.contract, develop), ...this.evalFolderProblems(dir, d.contract), ...answersProblems(d.answers, owed, "issue"),
-        ...contractRevisionProblems(previous, n, d, owed, previous ? evalChanged() : []),
+        ...contractRevisionProblems(previous, n, d, owed, previous ? evalChanged() : []), ...this.evidenceRevisionProblems(e, d.contract, previous ? evalChanged() : []),
       ],
     });
     if (e.step !== "contract" || e.contracts.length !== n) return;
@@ -2781,6 +3128,21 @@ export class Experiments {
     e.step = "check";
     this.h.save();
     this.progress();
+  }
+
+  /**
+   * A revision while the evidence layer is frozen (after you confirmed a version) changes that layer only: the decision
+   * layer the selection rests on, and the evaluator, stay as they are.
+   */
+  private evidenceRevisionProblems(e: Experiment, c: ContractOut["contract"], evalChanged: readonly string[]): string[] {
+    if (e.layer !== "evidence" || !e.method) return [];
+    const parts = decisionChanges(this.methodContract(e), c as ContractBody);
+    return [
+      ...(parts.length ? [`the revision changes the decision layer (${parts.join(", ")}): development selected ${e.method.version} under it, so only the ` +
+        `evidence layer may change now (its runs ${evidenceRuns(this.methodContract(e)).join(", ") || "(none)"}, their baselines, and the comparisons they settle); ` +
+        "give the decision layer as it was"] : []),
+      ...(evalChanged.length ? [`eval/ changed (${evalChanged.join(", ")}): the evaluator belongs to the decision layer; restore it`] : []),
+    ];
   }
 
   private evalFolderProblems(dir: string, c: ContractOut["contract"]): string[] {
@@ -2876,14 +3238,23 @@ export class Experiments {
     const dir = this.abs(e.dir);
     const used = (e.rounds ?? []).map((r) => r.version);
     const protocol = this.protocol();
+    const c = this.frozenContract(e)!;
+    const reading = (e.readings ?? []).find((x) => x.round === last.n) ?? null;
     const out = await this.h.call<DevProposalOut>(pi, "dev", "research_dev_proposal", (session) => devProposalPrompt({
       ...this.h.parts(pi), ...session, brief: approvedBrief(s)!, plan, exp: e, dossier: this.dossier(), protocol, ledger: this.ledgerOf(e), exposures: this.exposuresOf(e),
-      runs: this.roundRuns(last), patience: this.patienceLimit(),
+      runs: this.roundRuns(last), patience: this.patienceLimit(), reading,
     }) + (e.devNote ? `\n\n## What the user said, asking for more rounds\n${e.devNote}` : ""), {
       unit: idea, purpose: "dev", cwd: dir, title: `Propose ${idea}'s development round ${n + 1}`,
-      check: (d) => devProposalProblems(d, used, (p) => existsSync(join(dir, ...p.split("/")))),
+      check: (d) => devProposalProblems(d, used, (p) => existsSync(join(dir, ...p.split("/"))), { contract: c, reading: !reading }),
     });
-    if (e.step !== "develop" || (e.rounds?.length ?? 0) !== n || this.currentRound(e) || e.devDue) return;
+    if (e.step !== "develop" || (e.rounds?.length ?? 0) !== n || this.currentRound(e) || e.devDue || e.readingAsked) return;
+    if (out.code_reading !== null) {
+      // The plan did not explain the result: a critic reads the code first, then the PI proposes again with its reading.
+      e.readingAsked = { round: last.n, ask: out.code_reading.trim() };
+      this.h.save();
+      this.progress();
+      return;
+    }
     e.devNote = null;
     if (out.protocol !== null) {
       // The protocol cannot stand: its next version (one more is allowed for it), checked, its assets fetched again; then
@@ -2898,16 +3269,18 @@ export class Experiments {
     }
     const direction = !!e.direction;
     e.direction = null;
+    const diagnostics = (out.diagnostics ?? []).map((x) => ({ run: x.run.trim(), why: x.why.trim() }));
     this.startRound(e, {
       version: out.version.trim(), analysis: out.analysis.trim(), observation: out.observation.trim(), evidence: out.evidence.trim(), change: out.change.trim(),
-      measure: out.measure.trim(), direction,
+      measure: out.measure.trim(), direction, ...(diagnostics.length ? { diagnostics } : {}),
     });
   }
 
   /**
-   * The engineer builds a development round (its runs once each, as templates; agentduo saves code/ and runs the copy on
-   * the dev seeds at once, as the run setup approved), or changes a confirmation's code (a deviation you allowed, or its
-   * environment mended), which is asked about as a batch.
+   * The engineer builds a development round (every core run once, as templates; agentduo saves code/ and runs the copy's
+   * decision runs and diagnostics on the dev seeds at once, as the run setup approved), fixes the rehearsal before the
+   * confirmation, or changes a confirmation's code (a deviation you allowed, or its environment mended), which is asked
+   * about as a batch.
    */
   private async developCodeTurn(idea: string): Promise<void> {
     const s = this.s;
@@ -2918,12 +3291,14 @@ export class Experiments {
     const step = e.step;
     const extended = step === "extended";
     const f = step === "confirm" && e.followup ? this.followup(e.followup) ?? null : null;
-    const confirm = step === "confirm" && !f;
-    const r = confirm || extended || f ? null : this.currentRound(e);
-    if (!confirm && !extended && !f && r?.state !== "proposed") return;
+    // Before the confirmation, a rehearsal run that failed (no deviation: nothing on test was seen); after it, a change you allowed.
+    const rehearsal = step === "confirm" && !f && !e.deviating && !!e.rehearsalFailure;
+    const confirm = step === "confirm" && !f && !rehearsal;
+    const r = confirm || extended || f || rehearsal ? null : this.currentRound(e);
+    if (!confirm && !extended && !f && !rehearsal && r?.state !== "proposed") return;
     const last = e.reviews.at(-1);
     const review = last && last.verdict === "fix" && !last.answered &&
-      (extended ? last.kind === "extended" : f ? false : confirm ? last.kind === "confirm" : last.kind === "dev" && r!.batches.includes(last.batch)) ? last : null;
+      (extended ? last.kind === "extended" : f || rehearsal ? false : confirm ? last.kind === "confirm" : last.kind === "dev" && r!.batches.includes(last.batch)) ? last : null;
     const mb = this.methodBatch(e);
     const later = extended || f ? {
       kind: extended ? "extended" as const : "followup" as const, id: f?.id ?? null, method: e.method?.version ?? "the confirmed version",
@@ -2935,22 +3310,36 @@ export class Experiments {
     const protocol = this.protocol();
     const reusable = r ? c.runs.filter((x) => isCore(x) && x.kind === "baseline" && !this.reuseProblem(e, x.name)).map((x) => x.name) : [];
     const deviation = e.deviating;
+    const failure = rehearsal ? e.rehearsalFailure! : null;
+    const mc = rehearsal ? this.methodContract(e) : c;
+    // The core runs the selected copy has no command for yet (the evidence layer's, once its assets are frozen).
+    const build = rehearsal ? coreContract(mc).runs.filter((x) => !(e.method!.templates ?? []).some((t) => t.name === x.name)).map((x) => x.name) : [];
+    // Built again (a fix, a mended environment, a stop): what its earlier attempt scored, which it may keep.
+    const again = r?.batches.length ? [...new Set(this.roundRuns(r).filter((x) => x.metrics).map((x) => x.name))] : null;
     const out = await this.h.call<EngineerOut>(m, "code", "research_engineer", (session) => developCodePrompt({
       ...this.h.parts(m), ...session, brief: approvedBrief(s)!, plan, exp: e, dossier: this.dossier(), setup: approvedSetup(s), review, protocol, ledger: this.ledgerOf(e),
       exposures: this.exposuresOf(e), round: r, reusable, earlier: s.runs.filter((x) => x.idea === idea && x.kind !== "eval" && x.kind !== "env" && x.kind !== "asset"), later,
+      again, seedFailure: r ? e.seedFailure ?? null : null,
+      rehearsal: rehearsal ? {
+        method: e.method!.version, folder: this.rehearsalFolder(e), failure: failure!, fixed: e.method!.fixed ?? [],
+        build,
+      } : null,
     }) + (e.asked ? `\n\n## The user sent the last batch back\n${e.asked}` : "") + (e.fixNote ? `\n\n## What the user said, letting the fixes go on\n${e.fixNote}` : "") + (deviation?.words ? `\n\n## What the user said, allowing the deviation\n${deviation.words}` : "") + faultPart(e), {
       unit: idea, purpose: "code", cwd: dir,
-      title: extended ? `Build ${idea}'s extended runs` : f ? `Measure what ${idea}'s confirmation lacks (${f.id})` : confirm ? `Fix ${idea}'s confirmation` : `Build ${idea}'s ${r!.version} (round ${r!.n})`,
+      title: extended ? `Build ${idea}'s extended runs` : f ? `Measure what ${idea}'s confirmation lacks (${f.id})` : rehearsal ? (build.length ? `Build ${idea}'s ${build.join(", ")} before the confirmation` : `Fix ${idea}'s rehearsal before the confirmation`)
+        : confirm ? `Fix ${idea}'s confirmation` : `Build ${idea}'s ${r!.version} (round ${r!.n})`,
       check: (d) => [
         ...(existsSync(join(dir, "code")) ? [] : ["write the code into code/ of your folder first: there is no code/ folder"]),
         ...environmentProblems(d.environment, (p) => existsSync(join(dir, ...p.trim().split(/[\\/]/)))),
         ...(later
           ? laterBatchProblems(d.batch.runs, d.reuse, c, { tier: extended ? "extended" : "core", needed: later.runs, seeds: later.seeds.length })
-          : devBatchProblems(d.batch.runs, d.reuse, c, (name) => (confirm ? "a confirmation runs every core run on test" : this.reuseProblem(e, name)))),
+          : devBatchProblems(d.batch.runs, d.reuse, mc, (name) => (rehearsal ? "the rehearsal needs every core run's command" : confirm ? "a confirmation runs every core run on test" : this.reuseProblem(e, name)),
+            { diagnostics: r ? d.diagnostics ?? [] : [], affected: d.affected ?? null, development: !!r })),
         ...answersProblems(d.answers, owed, "finding"),
       ],
     });
-    if (e.step !== step || e.batch || (f ? e.followup !== f.id : extended ? false : confirm ? e.deviating !== deviation : this.currentRound(e) !== r || r!.state !== "proposed")) return;
+    if (e.step !== step || e.batch || (f ? e.followup !== f.id : extended ? false : rehearsal ? e.rehearsalFailure !== failure
+      : confirm ? e.deviating !== deviation : this.currentRound(e) !== r || r!.state !== "proposed")) return;
     if (review) review.answered = out.answers;
     e.notes = out.note;
     e.asked = null;
@@ -2962,24 +3351,63 @@ export class Experiments {
       ? { files: out.environment.files.map((f) => f.trim().replace(/\\/g, "/")).filter(Boolean), check: out.environment.check.trim(), install: out.environment.install.trim(), runs: [] }
       : undefined;
     if (later) this.proposeLater(e, m.name, templates, env ?? (mb?.env ? { ...mb.env, runs: [] } : undefined), f);
+    else if (rehearsal) this.fixRehearsal(e, m.name, templates, env, out.affected ?? null, build);
     else if (confirm) this.proposeDeviation(e, m.name, templates, env);
-    else {
-      const b = this.newBatch(e, "dev", m.name);
-      b.round = r!.n;
-      b.pass = "first";
-      b.code = this.saveCopy(e, b.id, join(e.dir, "code"));
-      if (env) b.env = env;
-      if (out.reuse.length) r!.reused = out.reuse.map((x) => x.trim());
-      else delete r!.reused;
-      this.fill(e, b, templates, devSeeds(c), "dev", join(e.dir, "code"));
-      this.writeSums(e, b, "code");
-      r!.batches.push(b.id);
-      r!.state = "running";
-      this.batchDoc(b, `${idea}'s ${r!.version} (round ${r!.n}) on dev`);
-      this.autoApprove(b);
-    }
+    else this.buildRound(e, r!, m.name, templates, env, out);
     this.h.save();
     this.progress();
+  }
+
+  /** The folder the method's copy ran its last rehearsal in, relative to the experiment's folder ("code" before any). */
+  private rehearsalFolder(e: Experiment): string {
+    const b = [...this.s.batches].reverse().find((x) => x.idea === e.idea && x.pass === "rehearsal" && x.cwd);
+    return b?.cwd ? posix(relative(e.dir, b.cwd)) : "code";
+  }
+
+  /**
+   * A round built: every core run's command kept with it (the others wait for the rehearsal and the confirmation); its
+   * batch runs the decision runs and the diagnostics on the dev seeds, from a saved copy of code/. Built again (a fix, a
+   * mended environment, a stop), it keeps each earlier result whose command is unchanged and that the engineer says the
+   * change does not affect (a baseline it reuses from the earlier attempt too), and runs the rest.
+   */
+  private buildRound(e: Experiment, r: DevRound, by: string, templates: readonly RunTemplate[], env: BatchEnvironment | undefined,
+    out: Pick<EngineerOut, "reuse" | "diagnostics" | "affected">): void {
+    const c = this.frozenContract(e)!;
+    const prior = r.batches.length ? this.roundRuns(r) : [];
+    const priorTemplates = r.batches.length ? this.templates(e, r, c) : [];
+    const forced = new Set(e.seedRuns ?? []);
+    const reuse = [...new Set(out.reuse.map((x) => x.trim()))];
+    // A baseline this round's earlier attempt scored is kept with it; one an accepted earlier round scored is reused from there.
+    const own = reuse.filter((n) => prior.length > 0 && !forced.has(n) && this.scoredOnDev(c, prior, n));
+    const cross = reuse.filter((n) => !own.includes(n));
+    r.templates = [...templates, ...own.map((n) => priorTemplates.find((t) => t.name === n)).filter((t): t is RunTemplate => !!t)];
+    const diagnostics: Diagnostic[] = [...(r.proposal?.diagnostics ?? []), ...(out.diagnostics ?? []).map((d) => ({ run: d.run.trim(), why: d.why.trim() }))]
+      .filter((d, i, all) => all.findIndex((x) => x.run === d.run) === i && r.templates!.some((t) => t.name === d.run));
+    if (diagnostics.length) r.diagnostics = diagnostics;
+    else delete r.diagnostics;
+    if (cross.length) r.reused = cross;
+    else delete r.reused;
+    const decision = decisionRuns(c);
+    const wanted = [...decision, ...diagnostics.map((d) => d.run)].filter((n) => r.templates!.some((t) => t.name === n));
+    const affected = out.affected ? new Set(out.affected.map((x) => x.trim())) : null;
+    const same = (n: string) => priorTemplates.find((t) => t.name === n)?.template === r.templates!.find((t) => t.name === n)?.template;
+    const keeps = prior.length ? wanted.filter((n) => !forced.has(n) && (own.includes(n) || (affected !== null && !affected.has(n) && same(n) && this.scoredOnDev(c, prior, n)))) : [];
+    const runs = r.templates.filter((t) => wanted.includes(t.name) && !keeps.includes(t.name));
+    const b = this.newBatch(e, "dev", by);
+    b.round = r.n;
+    b.pass = "first";
+    b.code = this.saveCopy(e, b.id, join(e.dir, "code"));
+    if (keeps.length) b.keeps = keeps;
+    // Nothing to run (every result kept): the batch carries the new copy, and settles at once.
+    if (runs.length && env) b.env = env;
+    this.fill(e, b, c, runs, devSeeds(c), "dev", join(e.dir, "code"));
+    if (runs.length) this.writeSums(e, b, "code");
+    delete e.seedRuns;
+    e.seedFailure = null;
+    r.batches.push(b.id);
+    r.state = "running";
+    this.batchDoc(b, `${e.idea}'s ${r.version} (round ${r.n}) on dev${keeps.length ? `; kept from its earlier attempt: ${keeps.join(", ")}` : ""}`);
+    this.autoApprove(b);
   }
 
   /**
@@ -2994,7 +3422,7 @@ export class Experiments {
     b.code = this.saveCopy(e, b.id, join(e.dir, "code"));
     if (env) b.env = env;
     const folder = this.restore(e, b, b.code, "confirm");
-    this.fill(e, b, templates, testSeeds(c), "test", b.cwd!);
+    this.fill(e, b, c, templates, testSeeds(c), "test", b.cwd!);
     this.writeSums(e, b, folder);
     const m = e.method!;
     const before = new Map(m.copy.files.map((f) => [f.path, f.sha256]));
@@ -3046,7 +3474,7 @@ export class Experiments {
     if (env) b.env = env;
     const folder = this.restore(e, b, b.code, f ? "followup" : "extended");
     const seeds = f ? [...new Set(f.items.flatMap((x) => x.seeds))].sort((x, y) => x - y) : testSeeds(c);
-    this.fill(e, b, templates, seeds, "test", b.cwd!);
+    this.fill(e, b, c, templates, seeds, "test", b.cwd!);
     this.writeSums(e, b, folder);
     const changed = this.changedFromMethod(e, b.code);
     const from = `${changed.length ? `files changed from ${e.method?.version}: ${changed.join(", ")}` : `${e.method?.version}'s code as it was`}`;
@@ -3070,12 +3498,14 @@ export class Experiments {
     const out = await this.h.call<AssetsOut>(m, "assets", "research_assets", (session) => assetsPrompt({
       ...this.h.parts(m), ...session, brief: approvedBrief(s)!, plan, exp: e, dossier: this.dossier(), setup: u, review, protocol, place: placeOf(u, { idea, kind: "assets" }),
       earlier: s.runs.filter((r) => r.idea === idea && r.kind === "asset"), ledger: this.ledgerOf(e),
+      keepable: s.runs.filter((r) => r.idea === idea && r.kind === "asset" && !this.keepProblems(e, [r.id], [], review).length).map((r) => r.id),
     }) + (e.fixNote ? `\n\n## What the user said, letting the fixes go on\n${e.fixNote}` : ""), {
-      unit: idea, purpose: "assets", cwd: dir, title: `Fetch and check ${idea}'s assets`,
+      unit: idea, purpose: "assets", cwd: dir, title: e.layer === "evidence" ? `Fetch and check ${idea}'s evidence layer before its confirmation` : `Fetch and check ${idea}'s assets`,
       check: (d) => [
         ...(existsSync(join(dir, "code")) ? [] : ["write the scripts into code/ of your folder first: there is no code/ folder"]),
         ...environmentProblems(d.environment, (p) => existsSync(join(dir, ...p.trim().split(/[\\/]/)))),
-        ...assetsProblems(d, c), ...answersProblems(d.answers, owed, "finding"),
+        ...assetsProblems(d, c, e.layer === "evidence" ? "evidence" : "decision"), ...this.keepProblems(e, d.keep ?? [], d.batch.runs, review),
+        ...answersProblems(d.answers, owed, "finding"),
       ],
     });
     if (e.step !== "assets" || e.batch || e.contracts.length !== version) return;
@@ -3084,7 +3514,10 @@ export class Experiments {
     e.fixNote = null;
     e.envFailure = null;
     const b = this.newBatch(e, "assets", m.name);
+    if (e.layer === "evidence") b.layer = "evidence";
     b.assets = out.assets.map((a) => ({ ...a, name: a.name.trim() }));
+    const kept = [...new Set((out.keep ?? []).map((x) => x.trim()))];
+    if (kept.length) b.kept = kept;
     const env = out.environment;
     if (env) b.env = { files: env.files.map((f) => f.trim().replace(/\\/g, "/")).filter(Boolean), check: env.check.trim(), install: env.install.trim(), runs: [] };
     const cwd = join(e.dir, "code");
@@ -3105,6 +3538,7 @@ export class Experiments {
   private async reviewTurn(name: string, idea: string): Promise<void> {
     const s = this.s;
     const e = this.exp(idea);
+    if (e.step === "develop" && e.readingAsked && !this.currentRound(e)) return this.readingTurn(name, idea);
     const m = this.member(name);
     const plan = planOf(s, e)!;
     const kind: RunReview["kind"] = e.step === "audit" ? "audit" : e.step === "asset_review" ? "assets" : e.step === "develop" ? "dev" : e.step === "confirm_review" ? "confirm"
@@ -3118,13 +3552,20 @@ export class Experiments {
     const blocking = this.h.cfg.quality_gates.blocking_severities;
     const dir = this.abs(e.dir);
     const protocol = this.protocol();
-    // What agentduo found wrong with the asset batch: shown to the critic, and good waits until none is left.
-    const found = kind === "assets" ? this.assetProblems(e, b) : [];
+    // What agentduo found wrong with the asset batch: shown to the critic, and good waits until none is left. Of a
+    // confirmation, the runs that gave the same metrics on two seeds (the critic weighs them; nothing waits on them).
+    const twins = kind === "confirm" && !b.followup ? identicalSeeds(coreContract(this.methodContract(e)), runs) : [];
+    const found = kind === "assets" ? this.assetProblems(e, b) : twins.length ? [`${identicalText(twins)}: the seed may not reach ${twins.map((x) => x.name).join(", ")}`] : [];
+    // A later development review reads what changed since the copy it last reviewed, not the whole code again.
+    const codeDiff = round ? this.codeSinceReview(e, round) : null;
+    const rehearsalFix = kind === "confirm" && !b.followup && e.method?.fixed?.length ? e.method.fixed : null;
     const out = await this.h.call<RunReviewOut>(m, "run_review", "research_run_review", (session) => runReviewPrompt({
       ...this.h.parts(m), ...session, brief: approvedBrief(s)!, plan, exp: e, dossier: this.dossier(), kind, batch: b, runs, verdict: kind === "audit" || kind === "confirm" ? e.verdict : null,
       blocking, approved: `${b.decision === "local" ? "run on this machine" : b.decision === "remote" ? `run on ${approvedSetup(s)?.remote?.host ?? "the server"}` : "run elsewhere"}${b.decidedAt ? ` on ${b.decidedAt.slice(0, 16).replace("T", " ")} UTC` : ""}`,
-      protocol, ledger: e.flow ? this.ledgerOf(e) : [], found, round, ...(round ? { comparison: this.comparisonText(e, round) } : {}),
+      protocol, ledger: e.flow ? this.ledgerOf(e) : [], found, round, ...(round ? { comparison: this.comparisonText(e, round), kept: this.attemptBatches(round)[0]?.keeps ?? [], codeDiff } : {}),
+      ...(kind === "assets" ? { keptRuns: this.keptRuns(b) } : {}),
       ...(kind === "extended" || b.followup ? { changed: changed.length ? changed.map((x) => `- ${x}`).join("\n") : `(none: the copy is ${e.method?.version}'s code)` } : {}),
+      rehearsalFix, rehearsalBuilt: rehearsalFix ? e.method?.built ?? null : null,
     }), {
       unit: idea, purpose: "review", cwd: dir,
       title: kind === "dev" ? `Review ${idea}'s round ${round!.n} (${round!.version})` : b.followup ? `Audit the follow-up ${b.followup} (${b.id}) of ${idea}`
@@ -3144,11 +3585,18 @@ export class Experiments {
     const why = first ? `: ${first.key} ${first.issue.trim()}` : "";
     if (kind === "assets") {
       if (out.verdict === "good") {
-        // The protocol frozen with its evaluator and its assets; the fix rounds start again for development.
+        // The protocol frozen with its evaluator and its assets; the fix rounds start again for development. The evidence
+        // layer's freeze adds its assets to the decision layer's, and the selected version goes on to its rehearsal under
+        // this version of the contract (its decision layer is the one the selection rests on).
         this.freeze(e);
         this.h.writeDossierFile("experiments/ASSETS.md", assetsDoc(s));
         e.fixRounds = 0;
-        e.step = "develop";
+        if (e.layer === "evidence" && e.method) {
+          e.method.contract = e.frozen!.version;
+          e.layer = null;
+          e.step = "confirm";
+          s.decisions.push({ kind: "contracts", at: nowIso(), text: `${e.idea}: the evidence layer frozen (contract v${e.frozen!.version}) before ${e.method.version}'s confirmation` });
+        } else e.step = "develop";
         e.batch = null;
       } else if (out.verdict === "bad") {
         // A protocol its assets cannot meet goes back to the PI: a revision answers the review, and is checked and its assets fetched again.
@@ -3249,10 +3697,51 @@ export class Experiments {
     this.progress();
   }
 
+  /**
+   * The code of a round's copy against the copy the critic last reviewed in development, line by line (null: no earlier
+   * review, or a copy gone from the store: the critic reads the whole code).
+   */
+  private codeSinceReview(e: Experiment, r: DevRound): { from: string; to: string; diff: string } | null {
+    const b = this.attemptBatches(r)[0];
+    const now = b?.code;
+    const last = [...e.reviews].reverse().find((x) => x.kind === "dev");
+    const before = last ? this.s.batches.find((x) => x.id === last.batch)?.code : undefined;
+    if (!b || !now || !before || !existsSync(now.path) || !existsSync(before.path)) return null;
+    return { from: last!.batch, to: b.id, diff: before.digest === now.digest ? "" : filesDiff(textFiles(before.path), textFiles(now.path), "code/") };
+  }
+
+  /** A critic reads the code the PI asked about after a poor round the plan did not explain: its reading goes to the PI's next proposal. */
+  private async readingTurn(name: string, idea: string): Promise<void> {
+    const s = this.s;
+    const e = this.exp(idea);
+    const ask = e.readingAsked;
+    const round = ask ? e.rounds?.find((x) => x.n === ask.round) : undefined;
+    if (!ask || !round) return;
+    const m = this.member(name);
+    const blocking = this.h.cfg.quality_gates.blocking_severities;
+    const dir = this.abs(e.dir);
+    const protocol = this.protocol();
+    const out = await this.h.call<RunReviewOut>(m, "run_review", "research_run_review", (session) => codeReadingPrompt({
+      ...this.h.parts(m), ...session, brief: approvedBrief(s)!, plan: planOf(s, e)!, exp: e, dossier: this.dossier(), protocol, ledger: this.ledgerOf(e), round,
+      runs: this.roundRuns(round), ask: ask.ask, blocking, copy: round.copy ? posix(relative(this.abs(e.dir), round.copy.path)) : null,
+    }), {
+      unit: idea, purpose: "review", cwd: dir, title: `Read ${idea}'s code for round ${round.n} (${round.version}), as the PI asked`,
+      check: (d) => [...runReviewProblems(d, blocking, (p) => existsSync(join(dir, p))), ...protocolRefProblems(d.findings, "findings", protocol.items)],
+    });
+    if (e.readingAsked !== ask) return;
+    const engineer = this.member(e.engineer);
+    (e.readings ??= []).push({
+      round: round.n, ask: ask.ask, by: m.name, sameCli: m.backend === engineer.backend, verdict: out.verdict, note: out.note, at: nowIso(),
+      findings: out.findings.map((f) => ({ id: f.key, severity: f.severity, protocol: f.protocol, issue: f.issue.trim(), evidence: f.evidence.trim() })),
+    });
+    e.readingAsked = null;
+    this.h.save();
+    this.progress();
+  }
+
   /** /research abort: every run on this machine (and on the autopilot's server) is stopped. */
   abort(): void {
-    const host = this.serverOf();
-    if (host) stopRemote(host, this.s.runs.filter((r) => r.where === "remote" && r.state === "running").map((r) => this.remoteDir(host, r)), this.h.env);
+    this.cancelRemote(this.s.runs);
     for (const r of this.s.runs) {
       if (r.state === "running" && r.pid && r.where === "local") killRun(r.pid);
       if (!ENDED.has(r.state)) {
@@ -3274,7 +3763,7 @@ export function killRuns(s: ResearchState, workspace: string): void {
   const host = approvedSetup(s)?.remote ?? s.autopilot?.remote ?? null;
   if (host && s.written) {
     const root = join(workspace, s.written.dir, "experiments");
-    const dirs = s.runs.filter((r) => r.where === "remote" && r.state === "running")
+    const dirs = s.runs.filter((r) => r.where === "remote" && (r.state === "running" || (r.state === "queued" && r.sent)))
       .map((r) => `${remoteRoot(host, s.id)}/${posix(relative(root, isAbsolute(r.dir) ? r.dir : join(workspace, r.dir)))}`);
     stopRemote(host, dirs, process.env);
   }

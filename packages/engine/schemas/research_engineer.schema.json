@@ -8,6 +8,8 @@
     "environment",
     "batch",
     "reuse",
+    "diagnostics",
+    "affected",
     "answers",
     "note"
   ],
@@ -127,6 +129,38 @@
         "type": "string"
       },
       "description": "The develop flow: baseline runs (by the contract's name) whose earlier measurements on dev still hold, so they do not run again (the same command, protocol and seeds); otherwise empty"
+    },
+    "diagnostics": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "run",
+          "why"
+        ],
+        "properties": {
+          "run": {
+            "type": "string",
+            "description": "A core run of the contract outside the decision runs (by its name), given in batch.runs"
+          },
+          "why": {
+            "type": "string",
+            "description": "What running it on dev would show this round"
+          }
+        }
+      },
+      "description": "The develop flow: core runs outside the decision runs that this development batch should run on dev too, each with why; otherwise empty"
+    },
+    "affected": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": "string"
+      },
+      "description": "The develop flow, building a round again (a fix, a mended environment) or mending the rehearsal: the runs of batch.runs whose results your change affects (by name); the others keep their earlier results when their command is unchanged. null: every run (and always on a round's first build)"
     },
     "answers": {
       "type": "array",

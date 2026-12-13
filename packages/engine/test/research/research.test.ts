@@ -1632,9 +1632,11 @@ function autopilotDecider(form?: (r: ClarificationRequest) => ClarificationRespo
   return d;
 }
 
+/** The autopilot's form: `where`, the first preset of hours (on a server, one run at a time there: the form asks it), and the budget. */
 const formAnswer = (where: { option: string; text?: string }, budget?: string) => (r: ClarificationRequest): ClarificationResponse => ({
   kind: "answered", answers: r.questions.map((q) => (q.id === "where" ? { questionId: q.id, optionIds: [where.option], otherText: where.text ?? null }
-    : q.id === "budget" && budget ? { questionId: q.id, optionIds: [], otherText: budget } : { questionId: q.id, optionIds: [q.options[0]!.id], otherText: null })),
+    : q.id === "budget" && budget ? { questionId: q.id, optionIds: [], otherText: budget }
+    : { questionId: q.id, optionIds: [q.options[0]!.id], otherText: q.id === "compute" && where.option === "remote" ? "1 at once" : null })),
 });
 
 const autopilotLines = () => events.filter((e) => e.type === "research.autopilot").map((e) => (e as { text: string }).text);
@@ -1749,7 +1751,7 @@ describe("a research run: the autopilot", () => {
     ]);
   }, 120_000);
 
-  it.skipIf(process.platform === "win32").each(["rsync", "tar"] as const)("runs every batch on a server over SSH (%s): asks once whether your key logs in, checks it, copies the code there, starts each run detached, and brings its folder back to score it here", async (transfer) => {
+  it.skipIf(process.platform === "win32").each(["rsync", "tar"] as const)("runs every batch on a server over SSH (%s): asks once whether your key logs in, checks it, copies the code there, hands each batch's runs to the server's queue, and brings each folder back to score it here", async (transfer) => {
     const server = fakeServer(t.path);
     fake.setScenario(stagesStart(toThePaper));
     const d = autopilotDecider(formAnswer({ option: "remote", text: "gpu:runs; export SEEN_SETUP=1" }));
@@ -1775,6 +1777,10 @@ describe("a research run: the autopilot", () => {
     const there = join(server.home, "runs", s.id, "I1", "runs", r.id);
     expect(JSON.parse(readFileSync(join(there, "exit.json"), "utf8"))).toMatchObject({ code: 0, timedOut: false, error: null });
     expect(readFileSync(join(there, "cmd.sh"), "utf8")).toContain("export SEEN_SETUP=1");
+    // Each batch's runs went to the server's queue at once; its runner started them in order, and their times are the server's.
+    expect(remoteRuns.every((x) => x.sent)).toBe(true);
+    expect(readFileSync(join(server.home, "runs", s.id, ".agentduo-queue", "started"), "utf8").trim().split("\n")).toEqual(remoteRuns.map((x) => `runs/${s.id}/I1/runs/${x.id}`));
+    expect(r.startedAt).toBe(JSON.parse(readFileSync(join(there, "exit.json"), "utf8")).startedAt);
     // Its folder came back: what it printed, its outputs, scored here with the frozen evaluator.
     const here = join(workspace, r.dir);
     expect(readFileSync(join(here, "stdout.log"), "utf8")).toContain("ran idea");

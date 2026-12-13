@@ -61,6 +61,9 @@ describe("the autopilot's form", () => {
     expect(parseForm(form({ budget: answer("budget", [], "$30"), paper: answer("paper", ["anon"], "Vietnamese, 8 pages") }), AT))
       .toMatchObject({ budget: { tokens: null, cost: 30 }, paper: "Anonymous, for review: Vietnamese, 8 pages" });
     expect(parseForm(form({ where: answer("where", ["remote"]) }), AT)).toEqual({ problem: expect.stringMatching(/server is missing/) });
+    // On a server, how many runs go at once is asked, never 1 by default.
+    expect(parseForm(form({ where: answer("where", ["remote"], "gpu1:runs"), compute: answer("compute", ["h12"], "20 h") }), AT))
+      .toEqual({ problem: "say under Hours how many runs may run at once on gpu1 (4 at once)" });
     expect(parseForm(form({ compute: answer("compute", [], "until it is done") }), AT)).toEqual({ problem: expect.stringMatching(/how many hours/) });
     expect(parseForm(form({ budget: answer("budget", [], "plenty") }), AT)).toEqual({ problem: expect.stringMatching(/the budget/) });
   });
@@ -86,10 +89,10 @@ describe("the autopilot's form", () => {
       local: { hardware: "a laptop", environment: "a venv", notes: null }, elsewhere: { kind: "server", how: "ssh", hardware: null },
       ideas: [{ idea: "I1", pilot: "local", full: "elsewhere", form: "scripts" }], handover: "together", data: "public", max_run_minutes: 10, max_compute_hours: 99, notes: null,
     };
-    const remote = autopilotSetup(u, autopilot({ place: "remote", remote: { host: "gpu1", dir: "runs", setup: null }, hours: 12, runMinutes: null }));
-    expect(remote).toMatchObject({ ideas: [{ idea: "I1", pilot: "remote", full: "remote" }], handover: "each", max_compute_hours: 12, max_run_minutes: 10, remote: { host: "gpu1" } });
+    const remote = autopilotSetup(u, autopilot({ place: "remote", remote: { host: "gpu1", dir: "runs", setup: null }, hours: 12, runMinutes: null, parallel: 3 }));
+    expect(remote).toMatchObject({ ideas: [{ idea: "I1", pilot: "remote", full: "remote" }], handover: "each", max_compute_hours: 12, max_run_minutes: 10, remote: { host: "gpu1" }, parallel: 3 });
     expect(remote.notes).toContain("on gpu1, in runs");
-    expect(autopilotSetup(u, autopilot())).toMatchObject({ ideas: [{ pilot: "local", full: "local" }], max_run_minutes: 240 });
+    expect(autopilotSetup(u, autopilot({ parallel: 3 }))).toMatchObject({ ideas: [{ pilot: "local", full: "local" }], max_run_minutes: 240, parallel: null });
     expect(autopilotSetup({ ...u, remote: { host: "old", dir: "x", setup: null } }, autopilot()).remote).toBeUndefined();
   });
 });

@@ -683,3 +683,397 @@ describe("the research limits", () => {
     expect(errors({ dev_patience: 0 })).toEqual(["research.limits.dev_patience must be a positive integer"]);
   });
 });
+
+describe("fewer runs: development runs what the selection reads (2026-12-13-research-fewer-runs.md)", () => {
+  /** A core run no rule names, whose result does not depend on the seed, measured alone: it reports, and runs once. */
+  const FIXED = { name: "fixed", kind: "ablation", purpose: "The swap with fixed settings, reported beside", tier: "core", per_seed: false, alone: true };
+  const withFixed = (over: Record<string, unknown> = {}) => researchOut.contract({ runs: [...researchOut.contract().contract.runs, FIXED], ...over });
+  const FIXED_RUN = { name: "fixed", kind: "ablation", purpose: "The swap with fixed settings", command: "node run.mjs fixed {seed} {split} {out}", seed: null, subset: false, minutes: 1 };
+  /** A round's code with the three core runs: its scores on dev and test (a run scores.json lacks fails). */
+  const build3 = (dev: Record<string, Row>, test: Record<string, Row>, over: Record<string, unknown> = {}) => ({
+    output: researchOut.engineer([...DEV_RUNS(), FIXED_RUN], over),
+    write: { "code/run.mjs": RUN, "code/scores.json": JSON.stringify({ dev: { baseline: 0.7, ...dev }, test: { baseline: 0.7, ...test } }) },
+  });
+  const overlap = (a: { startedAt?: string | null; endedAt?: string | null }, b: { startedAt?: string | null; endedAt?: string | null }) =>
+    Date.parse(a.startedAt!) < Date.parse(b.endedAt!) && Date.parse(b.startedAt!) < Date.parse(a.endedAt!);
+
+  it("runs only the decision runs in development; a rehearsal runs the rest once on dev before the confirmation; a seed-independent run runs once on test, alone", async () => {
+    fake.setScenario(developStart({
+      research_contract: [{ output: withFixed(), write: evalFiles() }],
+      research_code: [build3({ idea: 0.8, fixed: 0.76 }, { idea: 0.8, fixed: 0.77 })],
+      research_advisor_development: told(),
+    }));
+    const d = decider({ Ideas: [{ option: [0] }], "Next phase": [{ option: [0] }] });
+    const run = researchRun({ decider: d, limits: { max_parallel_runs: 2 } });
+    stopAtStep(run, "done");
+    expect(await run.run()).toBe("stopped");
+    const s = run.state;
+    const e = s.experiments[0]!;
+    expect(fake.calls("research_code")[0]!.prompt).toContain("once: its result does not depend on the seed");
+    // Development ran the decision runs (the idea, and the baseline its rule compares it with); fixed's command waited with the round.
+    expect(rows(run, "B3")).toEqual([["baseline", 1, "dev"], ["baseline", 2, "dev"], ["idea", 1, "dev"], ["idea", 2, "dev"]]);
+    expect(e.rounds![0]!.templates!.map((x) => x.name)).toEqual(["baseline", "idea", "fixed"]);
+    expect(fake.calls("research_run_review")[1]!.prompt).toContain("Not run in development (their commands wait for the rehearsal before the confirmation): fixed.");
+    // Before the confirmation, agentduo's rehearsal ran fixed once on dev from the selected copy, without asking.
+    expect(s.batches.slice(2).map((b) => [b.id, b.kind, b.pass ?? null, b.by])).toEqual([
+      ["B3", "dev", "first", "engineer-1"], ["B4", "dev", "rehearsal", "agentduo"], ["B5", "confirm", null, "agentduo"],
+    ]);
+    expect(rows(run, "B4")).toEqual([["fixed", 1, "dev"]]);
+    expect(s.batches[3]!.code!.digest).toBe(s.batches[2]!.code!.digest);
+    expect(d.asked.map(header).slice(5)).toEqual(["I1 development", "Batch B5"]);
+    // The confirmation: every core run on test, fixed once; the verdict as before, with fixed's one value for both seeds.
+    expect(rows(run, "B5")).toEqual([["baseline", 1, "test"], ["baseline", 2, "test"], ["idea", 1, "test"], ["idea", 2, "test"], ["fixed", 1, "test"]]);
+    expect(e.method!.rehearsed).toEqual(["baseline", "idea", "fixed"]);
+    expect(e).toMatchObject({ step: "done", verdict: { result: "supported", batch: "B5" }, testLooks: 1 });
+    expect(e.rehearsalFailure ?? null).toBeNull();
+    expect(resultEntries(s, ["I1"])["I1.fixed.acc.mean"]).toMatchObject({ value: "0.77" });
+    expect(s.deviations).toEqual([]);
+    // Two at once here, but nothing beside fixed, which is marked alone.
+    const confirm = s.runs.filter((r) => r.batch === "B5" && r.kind !== "env");
+    const alone = confirm.find((r) => r.name === "fixed")!;
+    expect(alone.alone).toBe(true);
+    expect(confirm.filter((r) => r !== alone).some((r) => overlap(r, alone))).toBe(false);
+    expect(confirm.filter((r) => r !== alone).some((r) => confirm.some((x) => x !== r && x !== alone && overlap(r, x)))).toBe(true);
+  });
+
+  it("sends a run that fails in the rehearsal to its engineer: the fix is no deviation, and the rehearsal runs again for what it affects", async () => {
+    fake.setScenario(developStart({
+      research_contract: [{ output: withFixed(), write: evalFiles() }],
+      // Round 1's scores.json has no fixed: it fails in the rehearsal; the engineer's fix adds it, and says it affects fixed only.
+      research_code: [build3({ idea: 0.8 }, { idea: 0.8 }), build3({ idea: 0.8, fixed: 0.76 }, { idea: 0.8, fixed: 0.77 }, { affected: ["fixed"] })],
+      research_advisor_development: told(),
+    }));
+    const d = decider({ Ideas: [{ option: [0] }], "Next phase": [{ option: [0] }] });
+    const run = researchRun({ decider: d });
+    stopAtStep(run, "done");
+    expect(await run.run()).toBe("stopped");
+    const s = run.state;
+    const e = s.experiments[0]!;
+    expect(s.batches.slice(2).map((b) => [b.id, b.kind, b.pass ?? null, b.by])).toEqual([
+      ["B3", "dev", "first", "engineer-1"], ["B4", "dev", "rehearsal", "agentduo"], ["B5", "dev", "rehearsal", "engineer-1"], ["B6", "confirm", null, "agentduo"],
+    ]);
+    expect(s.runs.filter((r) => r.batch === "B4" && r.kind !== "env").map((r) => [r.name, r.state])).toEqual([["fixed", "failed"]]);
+    expect(fake.calls("research_code")[1]!.prompt).toContain("## The rehearsal before the confirmation failed\nB4, the rehearsal of v1 on dev (seed 1), failed for:\n- R");
+    expect(rows(run, "B5")).toEqual([["fixed", 1, "dev"]]);
+    // The fix is the method's from now on: its files recorded, shown with the confirmation and to its audit; no deviation, no exposure.
+    expect(e.method).toMatchObject({ version: "v1", fixed: ["scores.json"], copy: { digest: s.batches[4]!.code!.digest } });
+    expect(s.batches[5]!.code!.digest).toBe(s.batches[4]!.code!.digest);
+    expect(d.asked.map(header).slice(5)).toEqual(["I1 development", "Batch B6"]);
+    expect(d.asked[6]!.questions[0]!.question).toContain("Its code was mended in the rehearsal on dev (scores.json), before any test result was seen: not a deviation.");
+    expect(fake.calls("research_run_review").at(-1)!.prompt).toContain("## Files the rehearsal's fix changed from the copy selected on dev\n- scores.json");
+    expect(s.deviations).toEqual([]);
+    expect(s.exposures ?? []).toEqual([]);
+    expect(events.some((x) => x.type === "warning" && x.text.includes("not a deviation: nothing on test was seen"))).toBe(true);
+    expect(e).toMatchObject({ step: "done", verdict: { result: "supported", batch: "B6" }, testLooks: 1, rehearsalFailure: null });
+  });
+
+  it("a check pass runs the decision runs only", async () => {
+    fake.setScenario(developStart({
+      research_contract: [{ output: withFixed({ dev_seeds: [1], check_seeds: [2, 3] }), write: evalFiles() }],
+      research_code: [build3({ idea: 0.8, fixed: 0.6 }, { idea: 0.8, fixed: 0.6 })],
+    }));
+    const d = decider({ Ideas: [{ option: [0] }], "Next phase": [{ option: [0] }] });
+    const run = researchRun({ decider: d });
+    stopWhen(run, (e) => e.rounds?.[0]?.state === "closed");
+    expect(await run.run()).toBe("stopped");
+    const s = run.state;
+    expect(s.batches.slice(2).map((b) => [b.id, b.pass, b.by])).toEqual([["B3", "first", "engineer-1"], ["B4", "check", "agentduo"]]);
+    expect(rows(run, "B3")).toEqual([["baseline", 1, "dev"], ["idea", 1, "dev"]]);
+    expect(rows(run, "B4")).toEqual([["baseline", 2, "dev"], ["baseline", 3, "dev"], ["idea", 2, "dev"], ["idea", 3, "dev"]]);
+  });
+
+  it("a fix of a development round runs again only what it affects; the round's measures keep the rest", async () => {
+    fake.setScenario(developStart({
+      research_code: [
+        build({ idea: 0.72 }),
+        { ...build({ idea: 0.73 }), output: researchOut.engineer(DEV_RUNS(), { answers: [{ finding: "f1", answer: "The idea now averages both orders" }], affected: ["idea"] }) },
+      ],
+      research_run_review: [
+        { output: researchOut.runReview("good") },
+        { output: researchOut.runReview("fix", [{ key: "f1", severity: "high", protocol: null, issue: "The idea averages one order only", evidence: "code/run.mjs:3" }]) },
+        { output: researchOut.runReview("good") },
+      ],
+    }));
+    const d = decider({ Ideas: [{ option: [0] }], "Next phase": [{ option: [0] }] });
+    const run = researchRun({ decider: d });
+    stopWhen(run, (e) => e.rounds?.[0]?.state === "closed");
+    expect(await run.run()).toBe("stopped");
+    const s = run.state;
+    const e = s.experiments[0]!;
+    expect(e.rounds![0]).toMatchObject({ batches: ["B3", "B4"], outcome: "accepted" });
+    expect(s.batches[3]).toMatchObject({ id: "B4", kind: "dev", pass: "first", keeps: ["baseline"] });
+    expect(rows(run, "B4")).toEqual([["idea", 1, "dev"], ["idea", 2, "dev"]]);
+    const review = fake.calls("research_run_review")[2]!.prompt;
+    expect(review).toContain("Kept from this round's earlier attempt (the engineer says the fix does not affect them, their commands unchanged): baseline.");
+    expect(review).toContain("## agentduo's comparison\nOn dev seeds 1, 2 (mean over seeds): acc: baseline 0.7000, idea 0.7300.");
+    expect(fake.calls("research_code")[1]!.prompt).toContain("affected");
+  });
+
+  it("stops a development batch whose per-seed run gives the same metrics on two seeds, and sends it back to its engineer", async () => {
+    const perSeed = researchOut.contract({ runs: [
+      { name: "baseline", kind: "baseline", purpose: "Single order", tier: "core" },
+      { name: "idea", kind: "idea", purpose: "Swap and average", tier: "core", per_seed: true },
+    ] });
+    const ideaFirst = [DEV_RUNS()[1]!, DEV_RUNS()[0]!];
+    fake.setScenario(developStart({
+      research_contract: [{ output: perSeed, write: evalFiles() }],
+      research_code: [
+        { ...build({ idea: 0.72 }), output: researchOut.engineer(ideaFirst) },
+        { ...build({ idea: { 1: 0.72, 2: 0.73 } }), output: researchOut.engineer(ideaFirst) },
+      ],
+    }));
+    const d = decider({ Ideas: [{ option: [0] }], "Next phase": [{ option: [0] }] });
+    const run = researchRun({ decider: d });
+    stopWhen(run, (e) => e.rounds?.[0]?.state === "closed");
+    expect(await run.run()).toBe("stopped");
+    const s = run.state;
+    const e = s.experiments[0]!;
+    const b3 = s.batches.find((b) => b.id === "B3")!;
+    const [a, b] = s.runs.filter((r) => r.batch === "B3" && r.name === "idea");
+    expect(b3.stopped).toBe(`idea: ${a!.id} (seed 1) and ${b!.id} (seed 2) gave the same metrics {"acc":0.72}: the seed does not reach this run`);
+    expect(fake.calls("research_code")[1]!.prompt).toContain(`## agentduo stopped the last batch\nagentduo stopped B3: ${b3.stopped}.`);
+    expect(events.some((x) => x.type === "warning" && x.text.startsWith(`B3 (I1): ${b3.stopped}`))).toBe(true);
+    // The fix ran the round again whole (the engineer named nothing it leaves alone); its seeds now differ.
+    expect(e.rounds![0]).toMatchObject({ batches: ["B3", "B4"], outcome: "accepted" });
+    expect(rows(run, "B4")).toEqual([["idea", 1, "dev"], ["idea", 2, "dev"], ["baseline", 1, "dev"], ["baseline", 2, "dev"]]);
+    expect(e).toMatchObject({ seedFailure: null });
+    expect(e.seedRuns).toBeUndefined();
+  });
+
+  it("a poor result goes to the plan first: the PI may ask a critic to read the code, once a round; the next round runs the diagnostics it names, and its review reads the code since the last", async () => {
+    fake.setScenario(developStart({
+      research_contract: [{ output: withFixed(), write: evalFiles() }],
+      research_code: [build3({ idea: 0.65, fixed: 0.6 }, { idea: 0.8 }), build3({ idea: 0.74, fixed: 0.61 }, { idea: 0.8 })],
+      research_dev: [
+        propose("", { code_reading: "v1 trails the baseline though the plan predicts a gain: how does run.mjs average the two orders?" }),
+        propose("", { code_reading: "Read it again" }),
+        propose("v2", { diagnostics: [{ run: "fixed", why: "Whether fixed settings close the gap" }] }),
+      ],
+      research_run_review: [
+        { output: researchOut.runReview("good") }, { output: researchOut.runReview("good") },
+        { output: researchOut.runReview("fix", [{ key: "r1", severity: "high", protocol: null, issue: "run.mjs averages one order twice", evidence: "code/run.mjs:7" }]) },
+        { output: researchOut.runReview("good") },
+      ],
+    }));
+    const d = decider({ Ideas: [{ option: [0] }], "Next phase": [{ option: [0] }] });
+    const run = researchRun({ decider: d });
+    stopWhen(run, (e) => e.rounds?.[1]?.state === "closed");
+    expect(await run.run()).toBe("stopped");
+    const s = run.state;
+    const e = s.experiments[0]!;
+    expect(fake.calls("research_dev")[0]!.prompt).toContain("look for the cause in the plan first");
+    // The critic read the code where the PI pointed; its reading went to the PI's next proposal, and a second reading was refused.
+    const reading = fake.calls("research_run_review")[2]!.prompt;
+    expect(reading).toContain("## What the PI asks you to read\nv1 trails the baseline though the plan predicts a gain");
+    expect(e.readings).toEqual([expect.objectContaining({ round: 1, by: "critic-1", verdict: "fix", findings: [expect.objectContaining({ issue: "run.mjs averages one order twice" })] })]);
+    expect(e.readingAsked ?? null).toBeNull();
+    expect(fake.calls("research_dev")[1]!.prompt).toContain("## The critic's reading of the code (round 1, by critic-1: a fault in the code)");
+    expect(fake.calls("research_dev")[2]!.prompt).toContain("code_reading: the critic already read the code for this round");
+    // Round 2 ran the decision runs and the diagnostic, once (fixed does not depend on the seed).
+    expect(e.rounds![1]).toMatchObject({ version: "v2", diagnostics: [{ run: "fixed", why: "Whether fixed settings close the gap" }] });
+    expect(rows(run, "B4")).toEqual([["baseline", 1, "dev"], ["baseline", 2, "dev"], ["idea", 1, "dev"], ["idea", 2, "dev"], ["fixed", 1, "dev"]]);
+    const review = fake.calls("research_run_review")[3]!.prompt;
+    expect(review).toContain("Diagnostics, run on dev too: fixed (Whether fixed settings close the gap).");
+    expect(review).toContain("## The code since your last review (B3's copy → B4's)\n");
+    expect(review).toContain("scores.json");
+    expect(review).toContain("read the changes above");
+    expect(fake.calls("research_run_review")[1]!.prompt).toContain("read the code (code/)");
+  });
+
+  it("revised during development, the protocol's remeasure runs the decision runs only", async () => {
+    fake.setScenario(developStart({
+      research_contract: [
+        { output: withFixed(), write: evalFiles() },
+        { output: { ...withFixed({ tuning: "Each method with a grid of 4 settings on dev" }), answers: [researchOut.answer("development", "The same budget for both", ["tuning"])] }, write: evalFiles() },
+      ],
+      research_contract_check: [{ output: researchOut.contractCheck("pass") }],
+      research_code: [build3({ idea: 0.72, fixed: 0.6 }, { idea: 0.8 })],
+      research_dev: [propose("", { protocol: "The defaults favour the baseline: both need the same tuning budget", observation: "", evidence: "", change: "", measure: "" })],
+    }));
+    const d = decider({ Ideas: [{ option: [0] }], "Next phase": [{ option: [0] }] });
+    const run = researchRun({ decider: d });
+    stopWhen(run, (e) => e.rounds?.[1]?.state === "closed");
+    expect(await run.run()).toBe("stopped");
+    const s = run.state;
+    const e = s.experiments[0]!;
+    expect(e.rounds![1]).toMatchObject({ version: "v1", contract: 2, remeasure: 1 });
+    const remeasured = s.batches.find((b) => b.round === 2)!;
+    expect(remeasured.by).toBe("agentduo");
+    expect(rows(run, remeasured.id)).toEqual([["baseline", 1, "dev"], ["baseline", 2, "dev"], ["idea", 1, "dev"], ["idea", 2, "dev"]]);
+    expect(e.rounds![1]!.templates!.map((x) => x.name)).toEqual(["baseline", "idea", "fixed"]);
+  });
+});
+
+describe("fewer runs: asset checks run again only where needed", () => {
+  /** The asset scripts: fetch.mjs splits the pairs; base.mjs checks the baseline (`passed` its check). */
+  const FETCH = `import { createHash } from "node:crypto";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+const [, , out] = process.argv;
+mkdirSync("../data", { recursive: true });
+writeFileSync("../data/dev.json", JSON.stringify([{ a: 0 }, { a: 1 }]));
+writeFileSync("../data/test.json", JSON.stringify([{ a: 8 }, { a: 9 }]));
+const sha = (p) => createHash("sha256").update(readFileSync(p)).digest("hex");
+mkdirSync(out, { recursive: true });
+writeFileSync(out + "/assets.json", JSON.stringify({ assets: [
+  { name: "pairs", version: "2024-01", files: [{ path: "data/dev.json", sha256: sha("../data/dev.json") }, { path: "data/test.json", sha256: sha("../data/test.json") }],
+    checks: [{ check: "dev holds 2 pairs", passed: true, detail: "2 pairs" }] },
+] }));
+`;
+  const BASE = (passed: boolean) => `import { mkdirSync, writeFileSync } from "node:fs";
+const [, , out] = process.argv;
+mkdirSync(out, { recursive: true });
+writeFileSync(out + "/assets.json", JSON.stringify({ assets: [
+  { name: "baseline", version: "1.2.0", files: [], checks: [{ check: "reproduces 0.70", passed: ${passed}, detail: "${passed ? "0.70" : "0.61"}" }] },
+] }));
+`;
+  const fetchRun = { name: "fetch", purpose: "Fetch and split the pairs", command: "node fetch.mjs {out}", minutes: 1 };
+  const baseRun = { name: "base", purpose: "Check that the baseline reproduces", command: "node base.mjs {out}", minutes: 1 };
+
+  it("a fix of the asset batch keeps the checks that passed and runs the rest; the ledger holds both", async () => {
+    const answers = [{ finding: "f1", answer: "base.mjs now pins judge-lib 1.2.0" }];
+    fake.setScenario(developStart({
+      research_assets: [
+        { output: researchOut.assets([fetchRun, baseRun]), write: { "code/fetch.mjs": FETCH, "code/base.mjs": BASE(false) } },
+        // R4 failed its check: it cannot be kept.
+        { output: researchOut.assets([baseRun], { keep: ["R3", "R4"], answers }), write: { "code/base.mjs": BASE(true) } },
+        { output: researchOut.assets([baseRun], { keep: ["R3"], answers }) },
+      ],
+      research_run_review: [
+        { output: researchOut.runReview("fix", [{ key: "f1", severity: "high", protocol: "data", issue: "The baseline does not reproduce", evidence: "runs/R4/outputs/assets.json" }]) },
+        { output: researchOut.runReview("good") },
+      ],
+    }));
+    const d = decider({ Ideas: [{ option: [0] }], "Next phase": [{ option: [0] }] });
+    const run = researchRun({ decider: d });
+    stopAtStep(run, "develop");
+    expect(await run.run()).toBe("stopped");
+    const s = run.state;
+    const e = s.experiments[0]!;
+    expect(fake.calls("research_assets")[1]!.prompt).toContain("R3");
+    expect(fake.calls("research_assets")[2]!.prompt).toContain("keep[1] 'R4': a check of it failed: run it again");
+    expect(s.batches.map((b) => [b.id, b.kind])).toEqual([["B1", "eval"], ["B2", "assets"], ["B3", "assets"]]);
+    expect(s.batches[2]).toMatchObject({ kept: ["R3"] });
+    expect(s.runs.filter((r) => r.batch === "B3").map((r) => r.name)).toEqual(["base"]);
+    expect(fake.calls("research_run_review")[1]!.prompt).toContain("## Kept from earlier asset batches (they passed, and did not run again)\n- R3");
+    expect(e).toMatchObject({ step: "develop", frozen: { version: 1 } });
+    const ledger = s.assets!.filter((a) => e.frozen!.assets!.includes(a.id));
+    expect(ledger.map((a) => [a.name, a.found])).toEqual([["pairs", "2024-01"], ["baseline", "1.2.0"]]);
+    expect(e.frozen!.sums!.map((x) => x.path)).toEqual(["data/dev.json", "data/test.json"]);
+  });
+});
+
+describe("the contract's two layers: the evidence layer is fetched and built after development (2026-12-13-research-fewer-runs.md, Part 2)", () => {
+  /** The builder's contract with a strong baseline the verdict does not read: reported beside it, of the evidence layer. */
+  const STRONG = { name: "strong", kind: "baseline", purpose: "A strong baseline, reported beside the verdict", tier: "core", per_seed: null, alone: null, evidence: true };
+  const strongBaseline = (version = "2.0") => ({ run: "strong", source: "the strong-lib package", version, reproduces: null });
+  const layered = (over: Record<string, unknown> = {}) => {
+    const c = researchOut.contract().contract;
+    return researchOut.contract({ runs: [...c.runs, STRONG], baselines: [...c.baselines, strongBaseline()], ...over });
+  };
+  /** The engineer's script for the evidence layer: it checks the strong baseline (no file of its own) and writes assets.json. */
+  const STRONG_ASSETS = `import { mkdirSync, writeFileSync } from "node:fs";
+const [, , out] = process.argv;
+mkdirSync(out, { recursive: true });
+writeFileSync(out + "/assets.json", JSON.stringify({ assets: [{ name: "strong", version: "2.0", files: [], checks: [{ check: "reproduces 0.74", passed: true, detail: "0.74" }] }] }));
+`;
+  const strongAssets = (over: Record<string, unknown> = {}) => ({
+    output: researchOut.assets([{ name: "fetch-strong", purpose: "Install strong-lib and check it reproduces", command: "node strong.mjs {out}", minutes: 1 }], {
+      summary: "strong.mjs checks the strong baseline", files: ["code/strong.mjs"],
+      assets: [{ name: "strong", kind: "baseline", source: "the strong-lib package", version: "2.0", homemade: false, checks: "reproduces 0.74 on the pairs" }], ...over,
+    }),
+    write: { "code/strong.mjs": STRONG_ASSETS },
+  });
+  const STRONG_RUN = { name: "strong", kind: "baseline", purpose: "A strong baseline", command: "node run.mjs strong {seed} {split} {out}", seed: null, subset: false, minutes: 1 };
+  /** The engineer builds strong on the selected copy: its command, and its scores; it affects no other run. */
+  const buildStrong = {
+    output: researchOut.engineer([...DEV_RUNS(), STRONG_RUN], { affected: [] }),
+    write: { "code/run.mjs": RUN, "code/scores.json": JSON.stringify({ dev: { baseline: 0.7, idea: 0.8, strong: 0.74 }, test: { baseline: 0.7, idea: 0.8, strong: 0.75 } }) },
+  };
+
+  it("freezes the decision layer first; once you confirm a version, fetches and freezes the evidence layer, has the engineer build its runs, rehearses them on dev, and confirms every core run", async () => {
+    fake.setScenario(developStart({
+      research_contract: [{ output: layered(), write: evalFiles() }],
+      research_assets: [{ output: researchOut.assets(), write: { "code/assets.mjs": ASSETS() } }, strongAssets()],
+      research_code: [build({ idea: 0.8 }, { idea: 0.8 }), buildStrong],
+      research_advisor_development: told(),
+    }));
+    const d = decider({ Ideas: [{ option: [0] }], "Next phase": [{ option: [0] }] });
+    const run = researchRun({ decider: d });
+    stopAtStep(run, "done");
+    expect(await run.run()).toBe("stopped");
+    const s = run.state;
+    const e = s.experiments[0]!;
+    // The first asset batch fetched the decision layer, told the evidence layer waits; development needed no command for strong.
+    expect(fake.calls("research_assets")[0]!.prompt).toContain("The evidence layer's baselines (strong) are fetched after development, once a version is selected: leave them out of this batch.");
+    expect(fake.calls("research_run_review")[0]!.prompt).toContain("## Not in this batch\nThe evidence layer's baselines (strong)");
+    expect(fake.calls("research_code")[0]!.prompt).toContain("The evidence layer's runs (strong) need no command now");
+    expect(rows(run, "B3")).toEqual([["baseline", 1, "dev"], ["baseline", 2, "dev"], ["idea", 1, "dev"], ["idea", 2, "dev"]]);
+    // You confirmed v1: the evidence layer's asset batch, its review, the freeze of both layers, the engineer's build, its rehearsal, the confirmation.
+    expect(s.batches.map((b) => [b.id, b.kind, b.layer ?? null, b.pass ?? null])).toEqual([
+      ["B1", "eval", null, null], ["B2", "assets", null, null], ["B3", "dev", null, "first"], ["B4", "assets", "evidence", null],
+      ["B5", "dev", null, "rehearsal"], ["B6", "confirm", null, null],
+    ]);
+    expect(fake.calls("research_assets")[1]!.prompt).toContain("## What to do now\nDevelopment selected v1; before its confirmation, fetch the contract's evidence layer: its baselines strong.");
+    expect(fake.calls("research_run_review")[2]!.prompt).toContain("## The evidence layer\nDevelopment selected v1.");
+    expect(s.decisions.some((x) => x.text === "I1: confirm v1 (round 1); the evidence layer first (strong)")).toBe(true);
+    expect(s.decisions.some((x) => x.text === "I1: the evidence layer frozen (contract v1) before v1's confirmation")).toBe(true);
+    const ledger = s.assets!.filter((a) => e.frozen!.assets!.includes(a.id));
+    expect(ledger.map((a) => [a.name, a.batch])).toEqual([["pairs", "B2"], ["baseline", "B2"], ["strong", "B4"]]);
+    expect(e.frozen!.sums!.map((x) => x.path)).toEqual(["data/dev.json", "data/test.json"]);
+    expect(fake.calls("research_code")[1]!.prompt).toContain("## Before the rehearsal: runs to build\nThe evidence layer's runs strong are built now");
+    expect(e.method).toMatchObject({ version: "v1", contract: 1, built: ["strong"], rehearsed: ["baseline", "idea", "strong"] });
+    expect(rows(run, "B5")).toEqual([["strong", 1, "dev"]]);
+    expect(fake.calls("research_run_review").at(-1)!.prompt).toContain("## Files changed in the rehearsal from the copy selected on dev\n- scores.json\n- strong.mjs\n" +
+      "The engineer changed them before the confirmation, to build the evidence layer's strong");
+    expect(d.asked.find((q) => header(q) === "Batch B6")!.questions[0]!.question).toContain("Its code was given the evidence layer's strong in the rehearsal on dev");
+    expect(rows(run, "B6")).toEqual([
+      ["baseline", 1, "test"], ["baseline", 2, "test"], ["idea", 1, "test"], ["idea", 2, "test"], ["strong", 1, "test"], ["strong", 2, "test"],
+    ]);
+    expect(e).toMatchObject({ step: "done", verdict: { result: "supported", batch: "B6" }, testLooks: 1, layer: null });
+    expect(resultEntries(s, ["I1"])["I1.strong.acc.mean"]).toMatchObject({ value: "0.75" });
+    expect(s.deviations).toEqual([]);
+  });
+
+  it("an evidence layer its review finds wanting goes back to the PI, whose revision may change that layer only; the selected version goes on under it, not measured again", async () => {
+    const answer = (parts: string[]) => [researchOut.answer("asset_review", "strong-lib 2.1 reproduces", parts)];
+    const c = researchOut.contract().contract;
+    fake.setScenario(developStart({
+      research_contract: [
+        { output: layered(), write: evalFiles() },
+        // Refused: it changes the dev seeds, a part of the decision layer development selected v1 under.
+        { output: { ...layered({ baselines: [...c.baselines, strongBaseline("2.1")], dev_seeds: [1, 2, 3] }), answers: answer(["baselines", "dev_seeds"]) }, write: evalFiles() },
+        { output: { ...layered({ baselines: [...c.baselines, strongBaseline("2.1")] }), answers: answer(["baselines"]) }, write: evalFiles() },
+      ],
+      research_contract_check: [{ output: researchOut.contractCheck("pass") }],
+      research_assets: [{ output: researchOut.assets(), write: { "code/assets.mjs": ASSETS() } }, strongAssets(), strongAssets()],
+      research_code: [build({ idea: 0.8 }, { idea: 0.8 }), buildStrong],
+      research_run_review: [
+        { output: researchOut.runReview("good") },
+        { output: researchOut.runReview("good") },
+        { output: researchOut.runReview("bad", [{ key: "a1", severity: "high", protocol: "baselines", issue: "strong-lib 2.0 does not reproduce", evidence: "runs/R9/outputs/assets.json" }]) },
+        { output: researchOut.runReview("good") },
+      ],
+      research_advisor_development: told(),
+    }));
+    const d = decider({ Ideas: [{ option: [0] }], "Next phase": [{ option: [0] }] });
+    const run = researchRun({ decider: d });
+    stopAtStep(run, "done");
+    expect(await run.run()).toBe("stopped");
+    const s = run.state;
+    const e = s.experiments[0]!;
+    expect(fake.calls("research_contract")[1]!.prompt).toContain("## The asset review sent the protocol back");
+    expect(fake.calls("research_contract")[2]!.prompt).toContain("the revision changes the decision layer (dev_seeds): development selected v1 under it");
+    expect(e.contracts).toHaveLength(2);
+    expect(e.contracts[1]!.dev_seeds).toEqual([1, 2]);
+    // Checked, its evaluator checked, the evidence layer fetched again and frozen under v2; v1 went on to its rehearsal under v2.
+    expect(s.batches.map((b) => [b.id, b.kind, b.layer ?? null, b.pass ?? null])).toEqual([
+      ["B1", "eval", null, null], ["B2", "assets", null, null], ["B3", "dev", null, "first"], ["B4", "assets", "evidence", null],
+      ["B5", "eval", null, null], ["B6", "assets", "evidence", null], ["B7", "dev", null, "rehearsal"], ["B8", "confirm", null, null],
+    ]);
+    expect(e.rounds!.map((r) => [r.n, r.remeasure ?? null])).toEqual([[1, null]]);
+    expect(e.method).toMatchObject({ version: "v1", round: 1, contract: 2 });
+    expect(e.frozen).toMatchObject({ version: 2 });
+    expect(s.assets!.filter((a) => e.frozen!.assets!.includes(a.id)).map((a) => [a.name, a.batch])).toEqual([["pairs", "B2"], ["baseline", "B2"], ["strong", "B6"]]);
+    expect(e).toMatchObject({ step: "done", verdict: { result: "supported", batch: "B8" } });
+  });
+});

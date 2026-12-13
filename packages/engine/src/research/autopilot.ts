@@ -35,13 +35,13 @@ export function formQuestions(problem: string | null = null): ClarificationQuest
         "with your SSH key only (it never types a password), and needs timeout and rsync there (tar instead, from Windows).",
       options: [
         { id: "local", label: "This machine", description: "Every batch runs here (choose this when agentduo itself runs on the server)" },
-        { id: "remote", label: "A server over SSH", description: "Write host:folder in your words (a name of ~/.ssh/config, or user@host), then ; and a command each run starts with, if any: gpu1:~/runs; conda activate exp" },
+        { id: "remote", label: "A server over SSH", description: "Write host:folder in your words (a name of ~/.ssh/config, or user@host), then ; and a command each run starts with, if any: gpu1:~/runs; conda activate exp. Say under Hours how many runs at once there" },
       ],
     },
     {
       id: "compute", header: "Hours", multiSelect: false,
       question: "How many hours may the runs take in all? Reached, the run stops and tells you; the autopilot never raises it. Your words may give other " +
-        "numbers: 30 h in all, 3 h per run, 2 at once.",
+        "numbers: 30 h in all, 3 h per run, 2 at once. On a server, say how many runs at once there (4 at once): agentduo never assumes one.",
       options: Object.entries(HOURS).map(([id, h]) => ({ id, label: `${h.hours} hours`, description: `Of runs in all; each run stops after ${h.runMinutes / 60} h` })),
     },
     {
@@ -126,6 +126,8 @@ export function parseForm(answers: readonly ClarificationAnswer[], at: string): 
   const given = parseCompute(words("compute"));
   const hours = given.hours ?? preset?.hours ?? null;
   if (!hours || hours <= 0) return { problem: "say how many hours the runs may take in all (12 h, 30 h…)" };
+  // A server runs as many at once as it can hold: only the user knows how many, so it is asked, never one by default.
+  if (remote && !given.parallel) return { problem: `say under Hours how many runs may run at once on ${remote.host} (4 at once)` };
   const budget = words("budget") ? parseBudget(words("budget")) : null;
   const tokens = TOKENS[picked("budget") ?? ""];
   if (!budget && !tokens) return { problem: "say the budget: a number of tokens (80M) or dollars ($40)" };
@@ -171,7 +173,7 @@ export function autopilotText(ap: Autopilot): string {
 export function autopilotSetup(u: Omit<RunSetup, "version">, ap: Autopilot): Omit<RunSetup, "version"> {
   const place = ap.place === "remote" ? "remote" : "local";
   const out: Omit<RunSetup, "version"> = {
-    ...u, ideas: u.ideas.map((x) => ({ ...x, pilot: place, full: place })), handover: "each", max_compute_hours: ap.hours,
+    ...u, ideas: u.ideas.map((x) => ({ ...x, pilot: place, full: place })), handover: "each", max_compute_hours: ap.hours, parallel: place === "remote" ? ap.parallel : null,
     max_run_minutes: ap.runMinutes ?? u.max_run_minutes,
     notes: [u.notes, `The autopilot runs every batch ${placeText(ap)}.`].filter(Boolean).join(" "),
   };

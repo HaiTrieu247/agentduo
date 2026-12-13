@@ -2,8 +2,8 @@
 // review of a pilot and audit of a full batch. Each turn runs in the experiment's folder (research/<slug>/experiments/I1).
 import { digest, goesOn, render } from "../../crew/parts.js";
 import type {
-  Asset, Batch, ContractBody, Deviation, DevRound, EvidenceCheck, EvidenceVersion, Experiment, Exposure, ExpRun, Followup, IdeaPlan, MissingItem, PlanBody, ResearchBrief, RunPlace, RunReview,
-  RunSetup, Verdict,
+  Asset, Batch, CodeReading, ContractBody, Deviation, DevRound, EvidenceCheck, EvidenceVersion, Experiment, Exposure, ExpRun, Followup, IdeaPlan, MissingItem, PlanBody, ResearchBrief, RunPlace,
+  RunReview, RunSetup, Verdict,
 } from "../model.js";
 import { frame, json, planBodyText, type ResearchParts } from "../prompts.js";
 import type { RoundLimit } from "../config.js";
@@ -13,7 +13,7 @@ import { answerLine, ASSET_REVIEW, changesText, CONTRACT_PARTS, DEV_REVISION, EV
 import { protocolPart, type FieldProtocol } from "../protocol.js";
 import { assetLine } from "./assets.js";
 import { clauseText, contractReview } from "./contract.js";
-import { coreContract, devSeeds, minGain, roundLine, testNames, testSeeds } from "./develop.js";
+import { coreContract, decisionRuns, devSeeds, evidenceBaselines, evidenceRuns, minGain, roundLine, testNames, testSeeds } from "./develop.js";
 import { contractText, localLine, stopsText } from "./render.js";
 
 const posix = (p: string): string => p.replace(/\\/g, "/");
@@ -98,7 +98,10 @@ export function contractPrompt(p: ResearchParts & {
     e.contractNote ? `## What the user asked for this version\n${e.contractNote}\nAnswer it in \`answers\` as the issue \`${USER_REQUEST}\`, with the parts you changed for it.` : "",
     e.assetFailure ? `## The asset review sent the protocol back\n${e.assetFailure}\nA protocol its assets cannot meet must change: a dataset that holds ` +
       "what the protocol needs, a baseline that can be reproduced (or one that is, in its place), or what the protocol asks of them, within the " +
-      `approved question. Answer it in \`answers\` as the issue \`${ASSET_REVIEW}\`, with the parts you changed for it.` : "",
+      `approved question. Answer it in \`answers\` as the issue \`${ASSET_REVIEW}\`, with the parts you changed for it.` +
+      (e.layer === "evidence" ? `\nThis was the evidence layer's asset batch, after development selected ${e.method?.version ?? "a version"}: change only the ` +
+        "evidence layer (its runs, their baselines, the comparisons they settle). The decision layer and eval/ stay exactly as they are: agentduo " +
+        "refuses a change there, since the selection rests on them." : "") : "",
     e.devRevision ? `## Development found the protocol cannot stand\nYou wrote, during development: ${e.devRevision}\nRevise the protocol for ` +
       "that only (a dataset, a baseline, what the protocol asks of them), within the approved question; the method is not part of it. The critic " +
       "checks it, its assets are fetched and checked again, and the version selected so far is measured again under it before development goes on. " +
@@ -141,6 +144,16 @@ const DEVELOP_CONTRACT = "This contract is the evaluation protocol, fixed before
   "- `dev_seeds`: the seed ids every development run uses, the method's and the baselines' alike; one seed for a cheap round, and then " +
   "`check_seeds`, other seeds a promising candidate is checked on before it is chosen. `seeds`: how many per run on test.\n" +
   "- `tuning`: the search and budget each method gets, the same for all, on dev only.\n" +
+  "- Each run's `per_seed`: false when its result does not depend on the seed (fixed settings, a search done once, a deterministic " +
+  "method): agentduo runs it once, on the first seed, and counts its values for every seed; true otherwise. The method's own runs (kind " +
+  "idea) always depend on the seed. `alone`: true for a run that measures time or memory, so that nothing else runs beside it.\n" +
+  "Development runs the decision runs only: the method's own core runs and every run `supports` or `constraints` names; the other core " +
+  "runs run once on dev before the confirmation, then on test.\n" +
+  "- Each run's `evidence`: true for a core run that only reports beside the verdict (an external method or a published system to " +
+  "reproduce, a resource measurement no rule names): the contract has two layers. The decision layer (every other run, the datasets, " +
+  "metrics, evaluator and rule) is frozen with its assets before any code of the method; the evidence layer (these runs and every extended " +
+  "run, with their baselines) is fetched and built only once development selected a version, and frozen before the first look at test, so " +
+  "an idea that loses on dev never pays for it. Never true for the method's own run or one the rule or a constraint names; null otherwise.\n" +
   "Every run's command, and the evaluator's, may take {split} (dev or test): agentduo gives dev in development and test only to the confirmation.";
 
 export function contractCheckPrompt(p: ResearchParts & {
@@ -246,12 +259,16 @@ export function engineerPrompt(p: ResearchParts & {
 export function assetsPrompt(p: ResearchParts & {
   brief: ResearchBrief; plan: IdeaPlan; exp: Experiment; dossier: string; setup: RunSetup | null; review: RunReview | null; earlier: ExpRun[]; protocol: FieldProtocol;
   place: RunPlace; ledger: readonly Asset[];
+  /** Earlier asset runs of this protocol version that passed, which the review found nothing wanting in (by id). */
+  keepable?: readonly string[];
 }): string {
   const e = p.exp;
   const c = e.contracts.at(-1)!;
   const fix = p.review;
   const env = e.envFailure ?? null;
   const where = p.setup ? placeWords(p.setup, p.place) : "this machine";
+  const later = evidenceBaselines(c);
+  const evidence = e.layer === "evidence";
   return render([
     ...frame("assets", p, p.brief, "into code/ of your folder"),
     protocolPart(p.protocol),
@@ -265,7 +282,23 @@ export function assetsPrompt(p: ResearchParts & {
       `${fix.note ? `\nNote: ${fix.note}` : ""}\nFix what it found, and answer every finding in \`answers\` (finding: its id): what you changed, or why not.` : "",
     env ? `## The environment was not ready\n${env}\nMend the environment (its files, its check or its install) so that its check passes after the install there, then ` +
       "propose the batch again." : "",
-    "## What to do now\n" +
+    p.keepable?.length ? `## Asset runs that need not run again\n${p.keepable.join(", ")} passed every check, and the review found nothing wanting in them. ` +
+      "Name in `keep` each whose command and scripts you did not change: it does not run again, and agentduo reads its assets.json as it was. " +
+      "Give in batch.runs only the runs that failed, that the review found wanting, or whose command or scripts changed." : "",
+    evidence ? `## What to do now\nDevelopment selected ${e.method?.version ?? "a version"}; before its confirmation, fetch the contract's evidence layer: ` +
+      `its baselines ${later.join(", ")}. The decision layer's assets (the datasets and its baselines) are frozen in the ledger above: do not fetch ` +
+      "them again, and name no dataset. Install each of these baselines at its pinned version (in the batch's environment), and run each check the " +
+      "protocol needs: a baseline reproduces its published number where one is given. Never write a baseline from memory: use the authors' code " +
+      "or a maintained library at the pinned version; a homemade one only when none exists, marked homemade. Name each in `assets` (kind " +
+      "baseline, by its run's name), with each library it relies on.\nThen propose the asset batch: runs, each one command run in code/, that do " +
+      'it and write into {out}/assets.json what they found (`{"assets": [{"name": …, "version": …, "files": [], "checks": [{"check": …, ' +
+      '"passed": true, "detail": …}]}]}`), each check as measured. ' +
+      `The batch runs on ${where} without a question to the user. agentduo records it in the asset ledger, a critic reviews it, and the ` +
+      "freeze adds it to the decision layer's. What the scripts need goes into `environment`, as for any batch. `keep` names earlier asset runs " +
+      "of this layer that need not run again, if any." : "",
+    evidence ? "" : "## What to do now\n" +
+      (later.length ? `The evidence layer's baselines (${later.join(", ")}) are fetched after development, once a version is selected: leave ` +
+        "them out of this batch.\n" : "") +
       "Fetch the protocol's assets and check them, before any development: the method is not built yet. Write into code/ the scripts that fetch " +
       "each dataset from its source at its version into data/ of your folder (../data from code/), prepare its dev and test split as the protocol's " +
       "datasets name them, install each baseline at its pinned version (in the batch's environment), and run each check the protocol needs: a " +
@@ -283,7 +316,7 @@ export function assetsPrompt(p: ResearchParts & {
       "ledger, a critic reviews it, and the protocol is then frozen with these files' SHA-256, which every later batch checks where it runs.\n" +
       "What the scripts need goes into `environment`, as for any batch: its files in code/ (requirements.txt pinning each baseline's version), a " +
       "`check` that exits 0 only when all of it is there, and an `install`, run in code/ before the batch's runs on the machine it runs on. " +
-      "environment is null only when nothing beyond the language itself is needed.",
+      "environment is null only when nothing beyond the language itself is needed. `keep` is empty on a first asset batch.",
     json,
   ], p);
 }
@@ -293,8 +326,16 @@ export function runReviewPrompt(p: ResearchParts & {
   approved: string; protocol: FieldProtocol; ledger?: readonly Asset[]; found?: readonly string[];
   /** A development round under review, and agentduo's comparison of it (its values on dev, its class, its gain). */
   round?: DevRound | null; comparison?: string;
+  /** Of a round: the runs its last attempt kept from the one before, and the code since the copy the critic last reviewed. */
+  kept?: readonly string[]; codeDiff?: { from: string; to: string; diff: string } | null;
+  /** Of an asset batch: the earlier asset runs it kept. */
+  keptRuns?: readonly ExpRun[];
   /** After the confirmation: the files of the batch's copy that differ from the confirmed method's. */
   changed?: string;
+  /** Of a confirmation: the files the engineer's fix of the rehearsal changed from the copy selected on dev. */
+  rehearsalFix?: readonly string[] | null;
+  /** Of a confirmation: the evidence layer's runs the engineer built into the copy before the rehearsal. */
+  rehearsalBuilt?: readonly string[] | null;
 }): string {
   const e = p.exp;
   const c = e.contracts[(e.frozen?.version ?? e.contracts.length) - 1]! as ContractBody;
@@ -332,9 +373,16 @@ function assetReviewPrompt(p: Parameters<typeof runReviewPrompt>[0], c: Contract
     { key: `plan:${e.idea}`, text: `## The frozen plan of ${planIdea(e)}\n${planBodyText(frozenBody(p.plan))}` },
     { key: `contract:${e.idea}:${e.contracts.length}`, text: `## The protocol (contract v${e.contracts.length}, to be frozen with these assets)\n${contractText(c)}` },
     `## ${p.batch.id}: the asset batch, as the run setup approved it (${p.approved})\n${p.runs.map(runLine).join("\n")}`,
+    p.keptRuns?.length ? `## Kept from earlier asset batches (they passed, and did not run again)\n${p.keptRuns.map(runLine).join("\n")}` : "",
     `## The asset ledger: what its runs' assets.json reported\n${(p.ledger ?? []).map(assetLine).join("\n") || "(nothing)"}`,
     p.found?.length ? `## agentduo's findings\nWhat a freeze needs and the batch did not give:\n${p.found.map((x) => `- ${x}`).join("\n")}` : "",
     earlier ? `## Your earlier asset review (${earlier.batch}, ${earlier.verdict})\n${earlier.findings.map((f) => `- ${f.id} [${f.severity}] ${f.issue}`).join("\n") || "(no finding)"}` : "",
+    p.batch.layer === "evidence"
+      ? `## The evidence layer\nDevelopment selected ${e.method?.version ?? "a version"}. This batch fetches the contract's evidence layer only (its baselines ` +
+        `${evidenceBaselines(c).join(", ")}); the decision layer's assets above were frozen before development and are not reviewed again. bad here ` +
+        "sends the evidence layer back to the PI: the decision layer stays as it is."
+      : evidenceBaselines(c).length ? `## Not in this batch\nThe evidence layer's baselines (${evidenceBaselines(c).join(", ")}) are fetched once development ` +
+        "selected a version, before the confirmation: their absence here is no finding." : "",
     "## What to do now\n" +
       "Review the asset batch against the field protocol, before the protocol is frozen: read the scripts (code/), the runs' logs and assets.json " +
       "(runs/), and the data (data/). Provenance: each asset from its source at its pinned version, nothing written from memory, a homemade one " +
@@ -366,11 +414,16 @@ const roundsPart = (e: Experiment, c: ContractBody): string =>
 export function devProposalPrompt(p: ResearchParts & {
   brief: ResearchBrief; plan: IdeaPlan; exp: Experiment; dossier: string; protocol: FieldProtocol; ledger: readonly Asset[]; exposures: readonly Exposure[]; runs: ExpRun[];
   patience: number;
+  /** The critic's reading of the code you asked for after the last round (null: none asked, or not yet). */
+  reading?: CodeReading | null;
 }): string {
   const e = p.exp;
   const c = e.contracts[(e.frozen?.version ?? e.contracts.length) - 1]!;
   const last = e.rounds?.at(-1);
   const used = (e.rounds ?? []).map((r) => r.version);
+  const decision = decisionRuns(c);
+  const others = coreContract(c).runs.map((x) => x.name).filter((n) => !decision.includes(n) && !evidenceRuns(c).includes(n));
+  const reading = p.reading ?? null;
   return render([
     ...frame("dev", p, p.brief),
     protocolPart(p.protocol),
@@ -382,16 +435,29 @@ export function devProposalPrompt(p: ResearchParts & {
     last ? `## The runs of round ${last.n} (${last.version})\n${p.runs.map(runLine).join("\n")}` : "",
     e.direction ? `## The user asked for a change of direction\n${e.direction.words ?? "(no words of their own)"}\nPropose a larger change of the method ` +
       "this time: another way to reach the same comparisons. The protocol stays as it is." : "",
+    reading ? `## The critic's reading of the code (round ${reading.round}, by ${reading.by}: ${reading.verdict === "good" ? "nothing in the code explains the result" : "a fault in the code"})\n` +
+      `You asked: ${reading.ask}\n${reading.findings.map((f) => `- ${f.id} [${f.severity}] ${f.issue} (evidence: ${f.evidence})`).join("\n") || "(no finding)"}` +
+      `${reading.note ? `\nNote: ${reading.note}` : ""}\nPropose the next round with it: a fault it found is fixed in the next version (say so in \`change\`). ` +
+      "No second reading for this round." : "",
     "## What to do now\n" +
       `First the analysis of round ${last?.n ?? 1} (${last?.version ?? "v1"}): what its paired measurements on dev showed against the incumbent and ` +
-      "the baselines, which errors remain and why. Then propose the next version: the observation that motivates its change (what a run, a log " +
+      "the baselines, which errors remain and why. When the result is poor (no gain, or the method behind a baseline), look for the cause in " +
+      "the plan first: what it assumes about the data or the method, a setting it fixes, a step it leaves out. When the plan explains it, " +
+      "propose the change of the plan that answers it, and the engineer changes the code to follow it. Only when the plan does not explain it " +
+      `${reading ? "(the critic has read the code since: its reading is above)" : "ask for a reading of the code instead of a round: write in `code_reading` what a critic should read and why the plan does not explain the result, with the other fields of a round empty; the critic reads it and you propose again with its reading"}. ` +
+      "Then propose the next version: the observation that motivates its change (what a run, a log " +
       "or an error case shows, and where: `evidence` starts with a file of your folder), the change itself, and what measurement would show " +
       `whether it helped. One change a round, so the paired comparison says what it did. A new version name (${used.join(", ")} are taken). ` +
+      `A round runs on dev the decision runs (${decision.join(", ")}: what the selection reads)` +
+      (others.length ? `; the other core runs (${others.join(", ")}) wait for the rehearsal before the confirmation. When this change needs one of them on dev ` +
+        "to be understood, name it in `diagnostics` with why; otherwise leave diagnostics empty. " : ". ") +
+      (evidenceRuns(c).length ? `The evidence layer's runs (${evidenceRuns(c).join(", ")}) are fetched and built only once development selected a version: ` +
+        "never a diagnostic. " : "") +
       `The engineer builds it, agentduo runs it beside the baselines on the dev seeds (${devSeeds(c).join(", ")}${c.check_seeds?.length ? `, then a ` +
       `promising one on the check seeds ${c.check_seeds.join(", ")}` : ""}) and compares it, paired by seed, with the incumbent: it replaces it only ` +
       `with a higher class (the dev target met, then the constraints held) or a gain of at least ${minGain(c)} in ${c.primary?.metric ?? "the primary metric"}. ` +
       `After ${p.patience} closed rounds without that, or once a version meets the dev target, the user is asked what next. Development ` +
-      "never looks at test: nothing you propose may use test examples, labels or results. `protocol` is null for a round. Only when development " +
+      "never looks at test: nothing you propose may use test examples, labels or results. `protocol` and `code_reading` are null for a round. Only when development " +
       "showed that the frozen protocol itself cannot stand (a dataset unusable as it is, a baseline unsuitable for the comparison) write why in " +
       "`protocol` instead, with the other fields empty: you then revise the protocol, a critic checks it, its assets are checked again, and the " +
       "version selected so far is measured again under it.",
@@ -405,16 +471,33 @@ export function developCodePrompt(p: ResearchParts & {
   ledger: readonly Asset[]; exposures: readonly Exposure[]; round: DevRound | null; reusable: readonly string[];
   /** After the confirmation: the extended runs, or a follow-up (F1) measuring what the confirmation lacks. */
   later?: { kind: "extended" | "followup"; id: string | null; method: string; folder: string; runs: string[]; seeds: number[]; items: readonly MissingItem[] } | null;
+  /** A round built again: the runs its earlier attempt scored, which keep their results unless the change affects them (null: its first build). */
+  again?: readonly string[] | null;
+  /** agentduo stopped the round's last batch: a run gave the same metrics on two seeds. */
+  seedFailure?: string | null;
+  /**
+   * Before the confirmation: the rehearsal on dev failed, and the engineer fixes it (no deviation); `build`: the core
+   * runs the selected copy has no command for yet (the evidence layer's, once its assets are frozen), to add.
+   */
+  rehearsal?: { method: string; folder: string; failure: string; fixed: readonly string[]; build?: readonly string[] } | null;
 }): string {
   const e = p.exp;
   const later = p.later ?? null;
-  const c = e.contracts[(e.frozen?.version ?? e.contracts.length) - 1]!;
+  const rehearsal = p.rehearsal ?? null;
+  // The rehearsal runs under the protocol the method was selected under.
+  const c = e.contracts[((rehearsal ? e.method?.contract : null) ?? e.frozen?.version ?? e.contracts.length) - 1]!;
   const fix = p.review && p.review.verdict === "fix" ? p.review : null;
   const env = e.envFailure ?? null;
   const r = p.round;
   const form = p.setup?.ideas.find((x) => x.idea === e.idea)?.form ?? "scripts";
   const core = coreContract(c).runs;
   const tests = testNames(c);
+  const decision = decisionRuns(c);
+  const evidence = evidenceRuns(c).filter((n) => core.some((x) => x.name === n));
+  const others = core.map((x) => x.name).filter((n) => !decision.includes(n) && !evidence.includes(n));
+  const once = core.filter((x) => x.kind !== "idea" && x.per_seed === false).map((x) => x.name);
+  const asked = r?.proposal?.diagnostics ?? [];
+  const build = rehearsal?.build ?? [];
   return render([
     ...frame("code", p, p.brief, "into code/ of your folder"),
     protocolPart(p.protocol),
@@ -432,7 +515,26 @@ export function developCodePrompt(p: ResearchParts & {
       `${fix.findings.map((f) => `- ${f.id} [${f.severity}] ${f.issue} (evidence: ${f.evidence})`).join("\n")}${fix.note ? `\nNote: ${fix.note}` : ""}\n` +
       "Fix what it found, and answer every finding in `answers` (finding: its id): what you changed, or why not." : "",
     env ? `## The environment was not ready\n${env}\nMend it (its files, its check or its install, or the files the protocol froze), then give the runs again.` : "",
-    "## What to do now\n" + (later
+    p.seedFailure ? `## agentduo stopped the last batch\n${p.seedFailure}` : "",
+    rehearsal ? `## ${build.length ? "Before the rehearsal: runs to build" : "The rehearsal before the confirmation failed"}\n${rehearsal.failure}` +
+      (rehearsal.fixed.length ? `\nFiles your earlier fixes of the rehearsal changed from the selected copy: ${rehearsal.fixed.join(", ")}.` : "") : "",
+    "## What to do now\n" + (rehearsal && build.length
+      ? `Build ${build.join(", ")} on ${rehearsal.method}, the version development selected: its saved copy's code is in ${rehearsal.folder}/ (leave that ` +
+        "folder as it is). Start code/ from it (copy its files into code/ when code/ holds a later version), add only what these runs need (their " +
+        "baselines are in the asset ledger above, installed at their pinned versions), and change nothing of the method the selection on dev rests on. " +
+        `Then give every core run's command (${core.map((x) => x.name).join(", ")}), as for a round; \`reuse\` and \`diagnostics\` empty. Name in ` +
+        "`affected` the runs your change affects besides these (null: every one). agentduo saves a copy of code/, which becomes the version the " +
+        "confirmation runs (the files you changed are recorded and shown to its audit; not a deviation, since no test result was seen), and the " +
+        "rehearsal runs them once on dev before the confirmation. "
+      : rehearsal
+      ? `Fix what the rehearsal found. It ran ${rehearsal.method}'s saved copy (its code in ${rehearsal.folder}/; leave that folder as it is) once on dev, ` +
+        "before the confirmation, for the core runs that never ran with it in development. Start code/ from it (copy its files into code/ when code/ " +
+        "holds a later version), fix only what makes these runs fail, and change nothing of the method the selection on dev rests on. Then give every " +
+        `core run's command again (${core.map((x) => x.name).join(", ")}), as for a round; \`reuse\` and \`diagnostics\` empty. Name in \`affected\` the runs ` +
+        "your fix affects besides those that failed (null: every one). agentduo saves a copy of code/, which becomes the version the confirmation runs " +
+        "(the files you changed are recorded; not a deviation, since no test result was seen), and the rehearsal runs again for what failed and what " +
+        "you affected. "
+      : later
       ? (later.kind === "extended"
         ? `${fix ? "Fix the extended runs" : env ? "Mend the environment of the extended runs" : `Build the protocol's extended runs (${later.runs.join(", ")})`} on ` +
           `the confirmed method, ${later.method}: its code ran in ${later.folder}/ (leave that folder as it is). Start code/ from it (copy its files into code/ ` +
@@ -448,12 +550,24 @@ export function developCodePrompt(p: ResearchParts & {
           `false, \`reuse\` empty. agentduo runs each on seed(s) ${later.seeds.join(", ")} with {split} = test once the user approves the batch; for the ` +
           "metrics it names, its values replace the confirmation's for every run and seed it measured, and the verdict is computed again from them. ")
       : r
-      ? `${fix ? "Fix the code" : env ? "Mend the environment" : `Build ${r.version} in code/ (as ${form})`}, then give the round's runs: each core run of the ` +
-        `protocol once (${core.map((x) => x.name).join(", ")}), as one command run in code/ that takes {seed} and {split} and writes into {out}; seed null, subset ` +
-        `false. agentduo runs each on the dev seeds (${devSeeds(c).join(", ")}) with {split} = dev${c.check_seeds?.length ? `, and a promising version again on the ` +
-        `check seeds (${c.check_seeds.join(", ")})` : ""}, from a copy of code/ it saves (the copy is what ran, and what a confirmation runs again). ` +
+      ? `${fix ? "Fix the code" : env ? "Mend the environment" : p.seedFailure ? "Fix where the seed is lost" : `Build ${r.version} in code/ (as ${form})`}, then give the ` +
+        `round's commands: each core run of the protocol once (${core.map((x) => x.name).filter((n) => !evidence.includes(n)).join(", ")}), as one command run in code/ that takes {split} and ` +
+        `writes into {out}, and {seed} when its result depends on the seed; seed null, subset false. agentduo keeps every command with the round, and runs ` +
+        `on the dev seeds (${devSeeds(c).join(", ")}) with {split} = dev only the decision runs (${decision.join(", ")}: what the selection reads)` +
+        `${c.check_seeds?.length ? `, a promising version's again on the check seeds (${c.check_seeds.join(", ")})` : ""}, from a copy of code/ it saves (the ` +
+        "copy is what ran, and what the confirmation runs again). " +
+        (others.length ? `The other core runs (${others.join(", ")}) run once on dev in the rehearsal before the confirmation, then on test: write their ` +
+          "commands with the same care. " : "") +
+        (evidence.length ? `The evidence layer's runs (${evidence.join(", ")}) need no command now: their baselines are fetched once development ` +
+          "selected a version, and you build them then. " : "") +
+        (once.length ? `${once.join(", ")} ${once.length > 1 ? "do" : "does"} not depend on the seed: agentduo runs ${once.length > 1 ? "each" : "it"} once, on the first seed. ` : "") +
+        (asked.length ? `The PI asks to run on dev too: ${asked.map((d) => `${d.run} (${d.why})`).join("; ")}. ` : "") +
+        "To run another core run on dev this round, name it in `diagnostics` with why; otherwise leave diagnostics empty. " +
         (p.reusable.length ? `A baseline whose earlier runs still hold (${p.reusable.join(", ")}: the same command, protocol and seeds) need not run again: ` +
-          "name it in `reuse` instead. " : "")
+          "name it in `reuse` instead. " : "") +
+        (p.again ? `Built again: the earlier attempt scored ${p.again.join(", ")}. Name in \`affected\` the runs of batch.runs your change affects: they run ` +
+          "again; a run you leave out, whose command you did not change, keeps its earlier results (the critic sees which). null runs every one again. "
+          : "`affected` is null: the round has not run yet. ")
       : `${fix ? "Fix the code" : "Mend the environment"} of the confirmation, as the user allowed: a deviation the paper states. Then give every core run of the ` +
         `protocol once (${core.map((x) => x.name).join(", ")}), as above; agentduo runs each on the test seeds (${testSeeds(c).join(", ")}) from a new saved copy, once ` +
         "the user approves the batch; `reuse` stays empty. ") +
@@ -470,6 +584,9 @@ function developReviewPrompt(p: Parameters<typeof runReviewPrompt>[0], c: Contra
   const e = p.exp;
   const dev = p.kind === "dev";
   const r = p.round ?? null;
+  const decision = decisionRuns(c);
+  const others = coreContract(c).runs.map((x) => x.name).filter((n) => !decision.includes(n) && !(r?.diagnostics ?? []).some((d) => d.run === n));
+  const diff = dev ? p.codeDiff ?? null : null;
   return render([
     ...frame("run_review", p, p.brief),
     protocolPart(p.protocol),
@@ -480,13 +597,31 @@ function developReviewPrompt(p: Parameters<typeof runReviewPrompt>[0], c: Contra
     dev ? roundsPart(e, c) : "",
     dev && r ? `## Round ${r.n}: ${r.version}\n${r.proposal ? `Proposed: ${r.proposal.change} (why: ${r.proposal.observation}, ${r.proposal.evidence})` : "The idea as planned."}` : "",
     `## ${dev ? `Round ${r?.n}'s runs on dev` : `${p.batch.id}: ${p.kind === "extended" ? "the extended runs" : p.batch.followup ? `the follow-up ${p.batch.followup}` : "the confirmation"} on test, as approved (${p.approved})`}\n${p.runs.map(runLine).join("\n")}`,
+    dev && r ? "## What ran, and what did not run again\n" + [
+      `Decision runs (what the selection reads), run on dev: ${decision.join(", ")}.`,
+      r.diagnostics?.length ? `Diagnostics, run on dev too: ${r.diagnostics.map((d) => `${d.run} (${d.why})`).join("; ")}.` : "",
+      others.length ? `Not run in development (their commands wait for the rehearsal before the confirmation): ${others.filter((n) => !evidenceRuns(c).includes(n)).join(", ") || "none"}.` +
+        (others.some((n) => evidenceRuns(c).includes(n)) ? ` The evidence layer (${others.filter((n) => evidenceRuns(c).includes(n)).join(", ")}) is fetched and built after development.` : "") : "",
+      r.reused?.length ? `Reused from an earlier round, not run again: ${r.reused.join(", ")}.` : "",
+      p.kept?.length ? `Kept from this round's earlier attempt (the engineer says the fix does not affect them, their commands unchanged): ${p.kept.join(", ")}.` : "",
+    ].filter(Boolean).join("\n") : "",
+    diff ? `## The code since your last review (${diff.from}'s copy → ${diff.to}'s)\n${diff.diff || "(no file changed)"}` : "",
     p.changed ? `## Files that differ from the confirmed method's code\n${p.changed}` : "",
+    p.rehearsalFix?.length && p.rehearsalBuilt?.length
+      ? `## Files changed in the rehearsal from the copy selected on dev\n${p.rehearsalFix.map((x) => `- ${x}`).join("\n")}\n` +
+        `The engineer changed them before the confirmation, to build the evidence layer's ${p.rehearsalBuilt.join(", ")} (or to fix a run that failed ` +
+        "in the rehearsal on dev; no test result was seen): not a deviation, but read them, and check that the decision layer's runs still run as " +
+        "development selected them."
+      : p.rehearsalFix?.length ? `## Files the rehearsal's fix changed from the copy selected on dev\n${p.rehearsalFix.map((x) => `- ${x}`).join("\n")}\n` +
+      "The engineer changed them before the confirmation, when a run failed in the rehearsal on dev (no test result was seen): not a deviation, but read them." : "",
+    !dev && p.found?.length ? `## agentduo's findings\n${p.found.map((x) => `- ${x}`).join("\n")}` : "",
     p.comparison ? `## agentduo's comparison\n${p.comparison}` : "",
     p.verdict ? `## agentduo's verdict on ${p.batch.id}: ${p.verdict.result}\n${p.verdict.reasons.map((x) => `- ${x}`).join("\n")}` : "",
     earlier ? `## Your earlier ${dev ? "round review" : "audit"} (${earlier.batch}, ${earlier.verdict})\n${earlier.findings.map((f) => `- ${f.id} [${f.severity}] ${f.issue}`).join("\n") || "(no finding)"}` : "",
     "## What to do now\n" + (dev
-      ? "Review the round against the field protocol: read the code (code/), the runs' logs and outputs (runs/). Is the comparison fair (the same split, " +
-        "seeds, tuning budget and measurement for the method and every baseline; a reused baseline still the same)? Did anything from test reach " +
+      ? `Review the round against the field protocol: ${diff ? "read the changes above (the rest of code/ you read in an earlier review: read it again only " +
+        "where a change leads you)" : "read the code (code/)"}, the runs' logs and outputs (runs/). Is the comparison fair (the same split, ` +
+        "seeds, tuning budget and measurement for the method and every baseline; a reused or kept result still the same)? Did anything from test reach " +
         "development (a file read, a statistic, a choice): that is a finding of item leakage and the round's verdict is bad, its scores unusable. " +
         "good: the round's scores can be compared; fix: a bug or an unfair comparison the engineer must fix and run again; bad: its scores cannot be used."
       : p.kind === "extended"
@@ -504,6 +639,42 @@ function developReviewPrompt(p: Parameters<typeof runReviewPrompt>[0], c: Contra
         "result supported.") +
       ` A fix or bad needs a finding of severity ${p.blocking.join(" or ")}. Each finding's evidence starts with a file of this folder, with its line when ` +
       "it has one (`code/train.py:42`, `runs/R3/stderr.log:12`): agentduo checks that the file exists.",
+    json,
+  ], p);
+}
+
+/**
+ * A critic reads the code the PI asked about, after a round whose poor result the plan did not explain: what in the code
+ * explains it, if anything (`research_run_review`: good, nothing does; fix, a fault does). It changes nothing.
+ */
+export function codeReadingPrompt(p: ResearchParts & {
+  brief: ResearchBrief; plan: IdeaPlan; exp: Experiment; dossier: string; protocol: FieldProtocol; ledger: readonly Asset[]; round: DevRound; runs: ExpRun[]; ask: string;
+  blocking: readonly string[];
+  /** The round's saved copy, from the experiment's folder (null: none saved). */
+  copy: string | null;
+}): string {
+  const e = p.exp;
+  const r = p.round;
+  const c = e.contracts[r.contract - 1]!;
+  return render([
+    ...frame("run_review", p, p.brief),
+    protocolPart(p.protocol),
+    folderSection(e, p.dossier),
+    { key: `plan:${e.idea}`, text: `## The frozen plan of ${planIdea(e)}\n${planBodyText(frozenBody(p.plan))}` },
+    { key: `contract:${e.idea}:${r.contract}`, text: `## The protocol (frozen)\n${contractText(c)}` },
+    ledgerPart(e, p.ledger),
+    roundsPart(e, c),
+    `## Round ${r.n}: ${r.version}\n${r.proposal ? `Proposed: ${r.proposal.change} (why: ${r.proposal.observation}, ${r.proposal.evidence})` : "The idea as planned."}`,
+    `## Round ${r.n}'s runs on dev\n${p.runs.map(runLine).join("\n")}`,
+    `## What the PI asks you to read\n${p.ask}`,
+    "## What to do now\n" +
+      `The PI found round ${r.n}'s result poor, and the plan does not explain it. Read the code the round ran (${p.copy ? `its saved copy, ${p.copy}/; ` : ""}code/ ` +
+      "holds it unless it changed since) where the PI points, and the runs' logs, for a fault that explains the result: the method not doing what the " +
+      "plan and the round's proposal say, a setting the protocol fixes left at another value, a bug in how a run reads its data or writes its output. " +
+      "You change nothing, and you judge no idea: only whether the code does what the plan says. good: nothing in the code explains the result (the " +
+      "cause is in the plan or the method itself); fix: a fault does, each one a finding with its evidence; bad is not used here. A fix needs a finding of " +
+      `severity ${p.blocking.join(" or ")}. Each finding's evidence starts with a file of this folder, with its line (\`code/train.py:42\`): agentduo checks ` +
+      "that the file exists. The PI proposes the next round with your reading.",
     json,
   ], p);
 }

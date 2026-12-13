@@ -1,12 +1,16 @@
 // Runs of an experiment on a server over SSH (docs/superpowers/specs/2026-12-01-agentduo-research-autopilot-design.md):
-// agentduo copies the experiments folder there (every run's own folder left out), starts each approved command
-// detached under a small sh wrapper of its own (`run.sh`: `timeout`, what it prints into stdout.log and stderr.log, and
-// exit.json when it ends, as the wrapper on this machine writes), looks whether runs ended with one ssh call, and brings
-// each ended run's folder back to score it here. It logs in with the user's key only (BatchMode: it never types a
+// agentduo copies the experiments folder there (every run's own folder left out), hands every run that may start to a
+// queue of the research run's own there (`.agentduo-queue/`, amendment 2026-12-13-research-fewer-runs.md, Part 2): each
+// approved command under a small sh wrapper of its own (`run.sh`: `timeout`, what it prints into stdout.log and
+// stderr.log, and exit.json when it ends, as the wrapper on this machine writes), started by a detached queue runner
+// (`queue.sh`) in order, as many at once as agentduo said, until the run's hours are spent, whether agentduo looks or
+// not. agentduo looks whether runs started or ended with one ssh call, and brings each ended run's folder back to score
+// it here. It logs in with the user's key only (BatchMode: it never types a
 // password), needs nothing on the server but sh, timeout and the copier (rsync; tar from Windows), and every command it
 // sends is agentduo's own: the approved command, as approved, only inside cmd.sh. Folders go with rsync from macOS and
 // Linux, and with tar through ssh from Windows, whose own ssh and tar are all it needs there (rsync is not, and would read
-// C:\ as a host). `AGENTDUO_SSH`, `AGENTDUO_RSYNC` and `AGENTDUO_TRANSFER` name other programs and ways (tests).
+// C:\ as a host). `AGENTDUO_SSH`, `AGENTDUO_RSYNC` and `AGENTDUO_TRANSFER` name other programs and ways, and
+// `AGENTDUO_QUEUE_TICK` the queue runner's pause in seconds (tests).
 import { spawn } from "node:child_process";
 import { mkdirSync, readdirSync } from "node:fs";
 import type { ExitRecord } from "./procs.js";
@@ -229,7 +233,10 @@ export function cmdScript(spec: RemoteRunSpec, setup: string | null): string {
   ].join("\n");
 }
 
-/** run.sh: runs cmd.sh under timeout, detached; writes its pid, its logs, and exit.json when it ends (stopped: TERM). */
+/**
+ * run.sh: runs cmd.sh under timeout, detached; writes its pid, when it started (`started`, and `start.epoch` and
+ * `end.epoch` in seconds), its logs, and exit.json when it ends (stopped: TERM).
+ */
 export function runScript(spec: RemoteRunSpec): string {
   const limit = Math.max(0, Math.round(spec.timeoutSec));
   return [
@@ -239,6 +246,9 @@ export function runScript(spec: RemoteRunSpec): string {
     'cd "$(dirname "$0")" || exit 1',
     "echo $$ > pid",
     'started=$(date -u +%Y-%m-%dT%H:%M:%SZ)',
+    // When it started (agentduo's look reads it), and in seconds for the queue runner's count of the run's hours.
+    'echo "$started" > started',
+    "date +%s > start.epoch",
     "error=null",
     "child=",
     "trap 'error=\"\\\"stopped\\\"\"; [ -n \"$child\" ] && kill -TERM \"$child\" 2>/dev/null' TERM INT HUP",
@@ -250,65 +260,218 @@ export function runScript(spec: RemoteRunSpec): string {
     "timed=false",
     `if [ ${limit} -gt 0 ] && [ "$code" -eq 124 ]; then timed=true; fi`,
     'ended=$(date -u +%Y-%m-%dT%H:%M:%SZ)',
+    "date +%s > end.epoch",
     "printf '{\"code\": %s, \"signal\": null, \"timedOut\": %s, \"error\": %s, \"startedAt\": \"%s\", \"endedAt\": \"%s\"}\\n' \"$code\" \"$timed\" \"$error\" \"$started\" \"$ended\" > exit.json.tmp && mv exit.json.tmp exit.json",
     "",
   ].join("\n");
 }
 
-/** Starts runs on the server, detached: each one's pid there, or why it could not start. */
-export async function launch(host: RemoteHost, specs: readonly RemoteRunSpec[], env: NodeJS.ProcessEnv, signal?: AbortSignal):
-  Promise<{ unreachable: string } | Map<string, { pid: number } | { error: string }>> {
+/** A run as the server's queue takes it: its place in the queue (agentduo's order), and whether nothing may run beside it. */
+export interface QueuedRunSpec extends RemoteRunSpec {
+  order: number;
+  alone: boolean;
+}
+
+/**
+ * What the queue runner may start: how many runs at once, and the seconds of runs left before the run's hours are
+ * reached (null: no limit), with the folders of the runs whose seconds agentduo counted already (it brought them back).
+ * The runner counts every other run it started, from its start.epoch to its end.epoch (or now).
+ */
+export interface QueueSettings {
+  parallel: number;
+  budget: { sec: number; counted: readonly string[] } | null;
+}
+
+/** The research run's queue on the server, beside its experiments folder (`root`). */
+export const queueDir = (root: string): string => `${plain(root)}/.agentduo-queue`;
+
+const EOF_QUEUE = "AGENTDUO_QUEUE_EOF";
+const EOF_LIST = "AGENTDUO_LIST_EOF";
+
+/** The runner's pause between looks, in seconds (`AGENTDUO_QUEUE_TICK` in tests; a fraction only where the server's sleep takes one). */
+const tickOf = (env: NodeJS.ProcessEnv): string => (/^\d+(\.\d+)?$/.test(env.AGENTDUO_QUEUE_TICK ?? "") ? env.AGENTDUO_QUEUE_TICK! : "5");
+
+/**
+ * queue.sh, the queue runner (one per research run: its pid in runner/), run from the login folder it is given. It starts
+ * the queue's entries in order (each a run's folder, and `alone` or `-`), as many at once as `parallel` says, one marked
+ * alone with nothing beside it and nothing after it until it ended; while `budget` is there, none once the seconds of
+ * the runs it started that agentduo did not count reach it. A run cancelled while it waited (no `queued` marker, or a
+ * `cancelled` one) is dropped. It writes a run's pid before it takes the run's `queued` marker away, so a look never
+ * finds a run neither queued nor started. It ends when nothing waits or runs, or when the budget is spent and nothing
+ * runs: agentduo starts it again when it hands runs over, or looks while runs wait.
+ */
+export function queueScript(q: string, tick: string): string {
+  return [
+    "#!/bin/sh",
+    "# agentduo's queue runner of a research run: it starts the runs waiting in entries/, in order (see agentduo's remote.ts).",
+    'cd "$1" || exit 1',
+    `q=${q}`,
+    'if ! mkdir "$q/runner" 2>/dev/null; then',
+    '  p=$(cat "$q/runner/pid" 2>/dev/null)',
+    '  if [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then exit 0; fi',
+    '  rm -rf "$q/runner"; mkdir "$q/runner" 2>/dev/null || exit 0',
+    "fi",
+    'echo $$ > "$q/runner/pid"',
+    "# Whether the runs it started that agentduo did not count are within the budget (always, when none is set). sh has",
+    "# no local variables: its names are its own (w_…).",
+    "within() {",
+    '  [ -f "$q/budget" ] || return 0',
+    '  w_left=$(cat "$q/budget"); w_now=$(date +%s); w_spent=0',
+    '  if [ -f "$q/started" ]; then',
+    "    while read -r w_dir; do",
+    '      [ -n "$w_dir" ] || continue',
+    '      if [ -f "$q/counted" ] && grep -qxF "$w_dir" "$q/counted"; then continue; fi',
+    '      w_start=$(cat "$w_dir/start.epoch" 2>/dev/null); [ -n "$w_start" ] || continue',
+    '      w_end=$(cat "$w_dir/end.epoch" 2>/dev/null); [ -n "$w_end" ] || w_end=$w_now',
+    "      w_spent=$((w_spent + w_end - w_start))",
+    '    done < "$q/started"',
+    "  fi",
+    '  [ "$w_spent" -lt "$w_left" ]',
+    "}",
+    "while :; do",
+    "  # The runs it started that still run (no exit record yet, their wrapper alive).",
+    '  n=0; alone=0; : > "$q/active.tmp"',
+    '  if [ -f "$q/active" ]; then',
+    "    while read -r d f; do",
+    '      if [ -n "$d" ] && [ ! -f "$d/exit.json" ] && [ -f "$d/pid" ] && kill -0 "$(cat "$d/pid")" 2>/dev/null; then',
+    '        echo "$d $f" >> "$q/active.tmp"; n=$((n + 1)); [ "$f" = alone ] && alone=1',
+    "      fi",
+    '    done < "$q/active"',
+    "  fi",
+    '  mv "$q/active.tmp" "$q/active"',
+    '  next=$(ls "$q/entries" 2>/dev/null | head -n 1)',
+    '  if [ -z "$next" ]; then',
+    '    if [ "$n" -eq 0 ]; then',
+    "      # Before it ends, a run handed over meanwhile is its own again (or another runner's, that took the place).",
+    '      rm -rf "$q/runner"',
+    '      if [ -n "$(ls "$q/entries" 2>/dev/null)" ] && mkdir "$q/runner" 2>/dev/null; then echo $$ > "$q/runner/pid"; continue; fi',
+    "      exit 0",
+    "    fi",
+    `    sleep ${tick}; continue`,
+    "  fi",
+    '  d=$(sed -n 1p "$q/entries/$next"); f=$(sed -n 2p "$q/entries/$next")',
+    '  if [ -z "$d" ] || [ -f "$d/cancelled" ] || [ ! -f "$d/queued" ]; then rm -f "$q/entries/$next"; continue; fi',
+    '  max=$(cat "$q/parallel" 2>/dev/null); [ -n "$max" ] || max=1',
+    `  if [ "$alone" -eq 1 ] || [ "$n" -ge "$max" ] || { [ "$f" = alone ] && [ "$n" -gt 0 ]; }; then sleep ${tick}; continue; fi`,
+    "  if ! within; then",
+    '    if [ "$n" -eq 0 ]; then rm -rf "$q/runner"; exit 0; fi',
+    `    sleep ${tick}; continue`,
+    "  fi",
+    '  ( cd "$d" && exec nohup sh run.sh > /dev/null 2>&1 < /dev/null ) &',
+    '  echo $! > "$d/pid"',
+    "  # Cancelled between the look above and the start: the canceller stops what it finds, this what it did not.",
+    '  if [ -f "$d/cancelled" ]; then kill -TERM "$(cat "$d/pid")" 2>/dev/null; fi',
+    '  rm -f "$d/queued"',
+    '  echo "$d $f" >> "$q/active"; echo "$d" >> "$q/started"',
+    '  rm -f "$q/entries/$next"',
+    "done",
+    "",
+  ].join("\n");
+}
+
+/** The lines that write the queue's settings: the budget before the counted runs, so a runner reading between the two holds rather than starts. */
+function settingsLines(q: string, settings: QueueSettings): string[] {
+  return [
+    `mkdir -p ${q}/entries`,
+    `echo ${Math.max(1, Math.floor(settings.parallel))} > ${q}/parallel`,
+    ...(settings.budget ? [
+      `echo ${Math.floor(settings.budget.sec)} > ${q}/budget.tmp && mv ${q}/budget.tmp ${q}/budget`,
+      `cat > ${q}/counted.tmp <<'${EOF_LIST}'`, ...settings.budget.counted.map(plain), EOF_LIST, `mv ${q}/counted.tmp ${q}/counted`,
+    ] : [`rm -f ${q}/budget ${q}/counted`]),
+  ];
+}
+
+/** The lines that start the runner when runs wait and none is alive (`top`, the login folder, set before them). */
+function runnerLines(q: string): string[] {
+  return [
+    `if [ -n "$(ls ${q}/entries 2>/dev/null)" ] && ! { [ -f ${q}/runner/pid ] && kill -0 "$(cat ${q}/runner/pid)" 2>/dev/null; }; then`,
+    `nohup sh ${q}/queue.sh "$top" > ${q}/runner.log 2>&1 < /dev/null &`,
+    "fi",
+  ];
+}
+
+/**
+ * Hands runs to the server's queue (`root`: the research run's folder there): each run's cmd.sh and run.sh written, a
+ * `queued` marker in its folder and its entry in the queue, the settings, queue.sh, and the runner started unless one
+ * runs. Each run queued, or why it could not be; a run already alive there is left as it is.
+ */
+export async function enqueue(host: RemoteHost, root: string, specs: readonly QueuedRunSpec[], settings: QueueSettings, env: NodeJS.ProcessEnv,
+  signal?: AbortSignal): Promise<{ unreachable: string } | Map<string, true | { error: string }>> {
   for (const spec of specs) {
     if (spec.command.split("\n").includes(EOF_CMD) || (host.setup ?? "").includes(EOF_CMD)) throw new Error(`${spec.label}: its command holds the line ${EOF_CMD}`);
   }
-  // Each run's pid is written here, before the call returns, so a look right after it never finds a run that has not
-  // yet written its own (lost); every folder is relative to the folder the login starts in (top).
-  const script = ["top=$(pwd)", ...specs.map((spec) => [
-    `if mkdir -p ${plain(spec.dir)}/outputs && cd ${plain(spec.dir)}; then`,
-    "rm -f exit.json exit.json.tmp pid",
-    `cat > cmd.sh <<'${EOF_CMD}'`,
-    cmdScript(spec, host.setup).replace(/\n$/, ""),
-    EOF_CMD,
-    `cat > run.sh <<'${EOF_RUN}'`,
-    runScript(spec).replace(/\n$/, ""),
-    EOF_RUN,
-    "nohup sh run.sh > /dev/null 2>&1 < /dev/null &",
-    "echo $! > pid",
-    `echo "started ${spec.dir} $!"`,
-    'cd "$top" || exit 1',
-    `else echo "failed ${spec.dir}"; fi`,
-  ].join("\n"))].join("\n");
+  const q = queueDir(root);
+  const script = [
+    "top=$(pwd)",
+    ...settingsLines(q, settings),
+    // Through a new file: a runner reading the old one as it runs keeps it (sh reads a script as it goes).
+    `cat > ${q}/queue.sh.tmp <<'${EOF_QUEUE}'`,
+    queueScript(q, tickOf(env)).replace(/\n$/, ""),
+    EOF_QUEUE,
+    `mv ${q}/queue.sh.tmp ${q}/queue.sh`,
+    ...specs.map((spec) => [
+      `if mkdir -p ${plain(spec.dir)}/outputs && cd ${plain(spec.dir)}; then`,
+      'if [ -f pid ] && [ ! -f exit.json ] && kill -0 "$(cat pid)" 2>/dev/null; then :; else',
+      "rm -f exit.json exit.json.tmp pid started start.epoch end.epoch cancelled",
+      `cat > cmd.sh <<'${EOF_CMD}'`,
+      cmdScript(spec, host.setup).replace(/\n$/, ""),
+      EOF_CMD,
+      `cat > run.sh <<'${EOF_RUN}'`,
+      runScript(spec).replace(/\n$/, ""),
+      EOF_RUN,
+      ": > queued",
+      'cd "$top" || exit 1',
+      `printf '%s\\n%s\\n' ${plain(spec.dir)} ${spec.alone ? "alone" : "-"} > ${q}/entry.tmp && ` +
+        `mv ${q}/entry.tmp ${q}/entries/${String(Math.max(0, Math.floor(spec.order))).padStart(8, "0")}`,
+      "fi",
+      'cd "$top" || exit 1',
+      `echo "queued ${plain(spec.dir)}"`,
+      `else cd "$top" || exit 1; echo "failed ${plain(spec.dir)}"; fi`,
+    ].join("\n")),
+    ...runnerLines(q),
+  ].join("\n");
   const o = await ssh(host, script, env, signal);
   if (unreachable(o)) return { unreachable: reasonOf(o) };
-  const out = new Map<string, { pid: number } | { error: string }>();
+  const out = new Map<string, true | { error: string }>();
   for (const spec of specs) {
-    const line = o.stdout.split("\n").find((l) => l.startsWith(`started ${spec.dir} `) || l === `failed ${spec.dir}`);
-    const pid = line?.startsWith("started ") ? Number(line.split(" ").at(-1)) : NaN;
-    out.set(spec.dir, Number.isInteger(pid) && pid > 0 ? { pid } : { error: line ? `could not make its folder ${spec.dir} there` : reasonOf(o) });
+    const line = o.stdout.split("\n").find((l) => l === `queued ${spec.dir}` || l === `failed ${spec.dir}`);
+    out.set(spec.dir, line === `queued ${spec.dir}` ? true : { error: line ? `could not make its folder ${spec.dir} there` : reasonOf(o) });
   }
   return out;
 }
 
-/** Where a run on the server stands: ended (its exit record), still running, or gone without one (lost). */
-export type RemoteState = { ended: ExitRecord } | "running" | "lost";
+/** Where a run on the server stands: waiting in the queue, running (since when, as it wrote), ended (its exit record), or gone without one (lost). */
+export type RemoteState = { ended: ExitRecord } | { running: string | null } | "queued" | "lost";
 
-/** Looks at runs on the server with one call: by folder, ended (with its exit record), running, or lost. */
-export async function poll(host: RemoteHost, dirs: readonly string[], env: NodeJS.ProcessEnv, signal?: AbortSignal):
-  Promise<{ unreachable: string } | Map<string, RemoteState>> {
-  // Running unless its exit record is there; looked for again once the wrapper is gone, since it may have written the
-  // record and ended between the two looks (it writes the record before it ends: gone without one is lost).
-  const script = dirs.map((d) => [
-    `if [ ! -f ${plain(d)}/exit.json ] && [ -f ${plain(d)}/pid ] && kill -0 "$(cat ${plain(d)}/pid)" 2>/dev/null; then echo "running ${plain(d)}"`,
-    `elif [ -f ${plain(d)}/exit.json ]; then printf 'exit %s ' ${plain(d)}; tr -d '\\n' < ${plain(d)}/exit.json; echo`,
-    `else echo "lost ${plain(d)}"; fi`,
-  ].join("\n")).join("\n");
+/**
+ * Looks at runs on the server with one call: by folder, queued, running, ended (with its exit record), or lost. With
+ * `queue`, it writes the queue's settings first (when given) and starts its runner when runs wait and none runs.
+ */
+export async function poll(host: RemoteHost, dirs: readonly string[], env: NodeJS.ProcessEnv, signal?: AbortSignal,
+  queue?: { root: string; settings: QueueSettings | null }): Promise<{ unreachable: string } | Map<string, RemoteState>> {
+  // Queued while its marker is there (the runner takes it away only once the run's pid is written); then running unless
+  // its exit record is there, looked for again once the wrapper is gone, since it may have written the record and ended
+  // between the two looks (it writes the record before it ends: gone without one is lost).
+  const q = queue ? queueDir(queue.root) : null;
+  const script = [
+    ...(q ? ["top=$(pwd)", ...(queue!.settings ? settingsLines(q, queue!.settings) : [])] : []),
+    ...dirs.map((d) => [
+      `if [ -f ${plain(d)}/queued ]; then echo "queued ${plain(d)}"`,
+      `elif [ ! -f ${plain(d)}/exit.json ] && [ -f ${plain(d)}/pid ] && kill -0 "$(cat ${plain(d)}/pid)" 2>/dev/null; then echo "running ${plain(d)} $(cat ${plain(d)}/started 2>/dev/null)"`,
+      `elif [ -f ${plain(d)}/exit.json ]; then printf 'exit %s ' ${plain(d)}; tr -d '\\n' < ${plain(d)}/exit.json; echo`,
+      `else echo "lost ${plain(d)}"; fi`,
+    ].join("\n")),
+    ...(q ? runnerLines(q) : []),
+  ].join("\n");
   const o = await ssh(host, script || "true", env, signal);
   if (unreachable(o)) return { unreachable: reasonOf(o) };
   const out = new Map<string, RemoteState>();
   for (const line of o.stdout.split("\n")) {
     const [word, dir, ...rest] = line.split(" ");
     if (!dir || !dirs.includes(dir)) continue;
-    if (word === "running") out.set(dir, "running");
+    const since = rest.join(" ").trim();
+    if (word === "queued") out.set(dir, "queued");
+    else if (word === "running") out.set(dir, { running: /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(since) ? since : null });
     else if (word === "lost") out.set(dir, "lost");
     else if (word === "exit") {
       try {
@@ -316,17 +479,22 @@ export async function poll(host: RemoteHost, dirs: readonly string[], env: NodeJ
         out.set(dir, typeof rec.endedAt === "string" ? { ended: rec } : "lost");
       } catch {
         // Half written: looked at again next time.
-        out.set(dir, "running");
+        out.set(dir, { running: null });
       }
     }
   }
   return out;
 }
 
-/** Stops runs on the server (their wrapper ends the command and writes its exit record); does not wait. */
+/**
+ * Stops runs on the server: one waiting in the queue is taken out of it (`cancelled`, its `queued` marker gone: the
+ * runner drops it, or stops it if it was starting it), one running is stopped (its wrapper ends the command and writes
+ * its exit record); does not wait.
+ */
 export function stopRemote(host: RemoteHost, dirs: readonly string[], env: NodeJS.ProcessEnv): void {
   if (!dirs.length) return;
-  const script = dirs.map((d) => `[ -f ${plain(d)}/pid ] && kill -TERM "$(cat ${plain(d)}/pid)" 2>/dev/null`).join("\n");
+  const script = dirs.map((d) => `if [ -d ${plain(d)} ]; then : > ${plain(d)}/cancelled; rm -f ${plain(d)}/queued; ` +
+    `[ -f ${plain(d)}/pid ] && kill -TERM "$(cat ${plain(d)}/pid)" 2>/dev/null; fi`).join("\n");
   const child = spawn(sshProgram(env), [...SSH_OPTIONS, "--", host.host, "sh -s"], { env, stdio: ["pipe", "ignore", "ignore"], detached: true, windowsHide: true });
   child.on("error", () => undefined);
   child.stdin.on("error", () => undefined);

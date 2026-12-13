@@ -65,6 +65,7 @@ function protocolProblems(c: ContractBody, briefComparisons: readonly string[], 
   const problems: string[] = [];
   c.runs.forEach((r, i) => {
     if (r.tier !== "core" && r.tier !== "extended") problems.push(`contract.runs[${i}].tier must be core or extended`);
+    if (r.kind === "idea" && r.per_seed === false) problems.push(`contract.runs[${i}].per_seed is false, but ${r.name} is the method's own run: its result depends on the seed (true)`);
   });
   for (const kind of ["baseline", "idea"] as const) {
     if (c.runs.some((r) => r.kind === kind) && !c.runs.some((r) => r.kind === kind && r.tier === "core")) problems.push(`contract.runs needs a core ${kind} run`);
@@ -74,6 +75,13 @@ function protocolProblems(c: ContractBody, briefComparisons: readonly string[], 
   for (const name of [...new Set(ruled)]) {
     if (names.has(name) && !isCore(c, name)) problems.push(`the rule or a constraint names ${name}, an extended run: every run the core verdict rests on is core`);
   }
+  // The evidence layer reports beside the verdict: never the method's own run, nor a run the verdict or development reads.
+  c.runs.forEach((r, i) => {
+    if (r.evidence !== true) return;
+    if (r.kind === "idea") problems.push(`contract.runs[${i}].evidence is true, but ${r.name} is the method's own run: it is of the decision layer (null)`);
+    else if (ruled.includes(r.name)) problems.push(`contract.runs[${i}].evidence is true, but the rule or a constraint names ${r.name}: it is of the decision layer (null)`);
+    else if (r.tier === "extended") problems.push(`contract.runs[${i}].evidence is true on an extended run: every extended run is of the evidence layer already (null)`);
+  });
   (c.constraints ?? []).forEach((x, i) => {
     const at = `contract.constraints[${i}]`;
     if (!names.has(x.of)) problems.push(`${at}.of '${x.of}' is not a run of contract.runs`);
@@ -269,7 +277,9 @@ export function verdictOf(c: ContractBody, runs: readonly ExpRun[], o: { batch: 
   if (!o.pilot) {
     for (const r of c.runs) {
       const n = runs.filter((x) => x.name === r.name && x.metrics).length;
-      if (n < c.seeds) reasons.push(`${r.name}: ${n} of ${c.seeds} seed(s) scored`);
+      // A run whose result does not depend on the seed runs once: its values count for every seed.
+      const needed = r.kind !== "idea" && r.per_seed === false ? 1 : c.seeds;
+      if (n < needed) reasons.push(`${r.name}: ${n} of ${needed} seed(s) scored`);
     }
   }
   const holds = (x: RuleClause): boolean | null => {
@@ -328,7 +338,12 @@ export type ContractOut = { contract: ContractBody; answers: RevisionOut[]; note
 export type ContractCheckOut = { verdict: "pass" | "revise"; issues: Array<ReviewIssueOut<IssueSeverity> & { kind: ContractIssueKind; protocol: string | null }> };
 export type EnvironmentOut = { files: string[]; check: string; install: string };
 export type EngineerOut = {
-  summary: string; files: string[]; environment: EnvironmentOut | null; batch: { runs: BatchRunOut[] }; reuse: string[]; answers: Array<{ finding: string; answer: string }>; note: string | null;
+  summary: string; files: string[]; environment: EnvironmentOut | null; batch: { runs: BatchRunOut[] }; reuse: string[];
+  /** The develop flow: core runs outside the decision runs this development batch runs too, each with why. */
+  diagnostics: Array<{ run: string; why: string }>;
+  /** The develop flow, building again: the runs the change affects (null: every one). */
+  affected: string[] | null;
+  answers: Array<{ finding: string; answer: string }>; note: string | null;
 };
 export type RunReviewOut = {
   verdict: RunReview["verdict"]; findings: Array<{ key: string; severity: IssueSeverity; protocol: string | null; issue: string; evidence: string }>; note: string | null;

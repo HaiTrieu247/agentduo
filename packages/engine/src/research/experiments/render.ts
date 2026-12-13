@@ -27,7 +27,8 @@ export function setupText(u: RunSetup, s: ResearchState): string {
     `## Run setup v${u.version}`,
     localLine(u),
     u.elsewhere.kind === "none" ? "Elsewhere: nowhere (every batch runs on this machine)." : `Elsewhere: ${u.elsewhere.kind}${u.elsewhere.hardware ? `, ${u.elsewhere.hardware}` : ""}${u.elsewhere.how ? `: ${u.elsewhere.how}` : ""}.`,
-    u.remote ? `The server: ${u.remote.host}, in ${u.remote.dir}${u.remote.setup ? `; each run starts with \`${u.remote.setup}\`` : ""}. agentduo copies the experiments ` +
+    u.remote ? `The server: ${u.remote.host}, in ${u.remote.dir}${u.remote.setup ? `; each run starts with \`${u.remote.setup}\`` : ""}` +
+      `${u.parallel ? `; ${u.parallel} run(s) at once there` : ""}. agentduo copies the experiments ` +
       "folder there over SSH, runs each command in its experiment's code/ folder, and brings each run's folder back to score it here." : "",
     // The list ends with a blank line, so the lines after it are not read as part of its last item (the chat draws this
     // text as Markdown).
@@ -49,7 +50,8 @@ export function contractText(c: ContractBody): string {
   const list = <T>(title: string, xs: readonly T[] | undefined, line: (x: T) => string) => (xs?.length ? `${title}:\n${xs.map((x) => `- ${line(x)}`).join("\n")}` : "");
   return [
     `Metrics:\n${c.metrics.map((m) => `- ${m.key} (${m.better} is better): ${m.description}${m.reference ? ` [reference: ${m.reference}]` : ""}`).join("\n")}`,
-    `Required runs:\n${c.runs.map((r) => `- ${r.name} (${r.kind}${r.tier ? `, ${r.tier}` : ""}): ${r.purpose}`).join("\n")}`,
+    `Required runs:\n${c.runs.map((r) => `- ${r.name} (${r.kind}${r.tier ? `, ${r.tier}` : ""}${r.kind !== "idea" && r.per_seed === false ? ", once: its result does not depend on the seed" : ""}` +
+      `${r.alone ? ", alone: nothing else runs beside it" : ""}${r.evidence === true ? ", evidence layer: fetched and built after development" : ""}): ${r.purpose}`).join("\n")}`,
     list("The brief's comparisons it settles", c.comparisons, (x) => `${x.brief}: ${x.runs.join(", ")} on ${x.metrics.join(", ")}: ${x.how}`),
     list("Datasets", c.datasets, (d) => `${d.name}: ${d.source}, version ${d.version}, ${d.license}; needs ${d.needs}; dev ${d.dev.join(", ")}; test ${d.test.join(", ")}`),
     list("Baselines' implementations", c.baselines, (b) => `${b.run}: ${b.source} ${b.version}${b.reproduces ? `; reproduces ${b.reproduces}` : ""}`),

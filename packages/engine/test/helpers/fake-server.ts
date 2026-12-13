@@ -64,5 +64,6 @@ export function fakeServer(root: string): { env: Record<string, string>; home: s
     'cp -R "$src". "$dst"',
     "",
   ].join("\n"));
-  return { env: { AGENTDUO_SSH: join(bin, "ssh"), AGENTDUO_RSYNC: join(bin, "rsync"), FAKE_SERVER_HOME: home, FAKE_SERVER_TOOLS: tools }, home };
+  // The queue runner there looks every 0.2 s (5 s on a real server).
+  return { env: { AGENTDUO_SSH: join(bin, "ssh"), AGENTDUO_RSYNC: join(bin, "rsync"), FAKE_SERVER_HOME: home, FAKE_SERVER_TOOLS: tools, AGENTDUO_QUEUE_TICK: "0.2" }, home };
 }

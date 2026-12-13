@@ -10,6 +10,8 @@
     "change",
     "measure",
     "note",
+    "diagnostics",
+    "code_reading",
     "protocol"
   ],
   "properties": {
@@ -42,6 +44,35 @@
         "string",
         "null"
       ]
+    },
+    "diagnostics": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "run",
+          "why"
+        ],
+        "properties": {
+          "run": {
+            "type": "string",
+            "description": "A core run of the protocol outside the decision runs (by its name)"
+          },
+          "why": {
+            "type": "string",
+            "description": "What running it on dev would show for this change"
+          }
+        }
+      },
+      "description": "Core runs outside the decision runs the round should run on dev too, each with why (empty: the decision runs alone)"
+    },
+    "code_reading": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "Instead of a round: what in the code a critic should read, and why the plan does not explain the poor result; then version, observation, evidence, change and measure are empty. Null for a round"
     },
     "protocol": {
       "type": [

@@ -118,18 +118,34 @@ A server is reached with the user's key only, so the autopilot asks about it bef
 - Copies (`transferOf`): `rsync -az -e ssh` from macOS and Linux; from Windows, `tar` through `ssh` (`piped`: Windows 10
   and 11 have both, and rsync would read `C:\` as a host), the server then needing `tar`. `AGENTDUO_TRANSFER` names one.
 - `push`: the experiments folder into `<folder>/<run id>/`, every experiment's `runs/` and every `.git` left out.
-- `launch`: for each run, `cmd.sh` (the setup in braces, which ends the run when it fails; `cd` into the command's
-  folder; the approved command, as approved) and `run.sh` (agentduo's wrapper: `timeout -k 30 <limit> bash cmd.sh`,
-  `stdout.log`, `stderr.log`, a TERM trap, and `exit.json` written through a temporary file before it ends), started
-  with `nohup … &`; its pid written by the launch itself, so a look right after it finds it.
-- `poll`, one ssh call for every running run: running while the wrapper lives and no exit record is there; ended with
-  its record (looked for again once the wrapper is gone, since it may have ended between the two looks); lost
-  otherwise. Each ended run's folder comes back with `fetch` and is scored here with the frozen evaluator, as a run on
-  this machine.
-- The `remote` job loops start, poll, wait (`remotePollMs`, a minute) until something changed. Out of reach: told once,
-  tried every minute, and after 30 minutes the run stops (its runs there go on; `/resume` looks again).
-- `/research abort` and an abort of the run send `kill -TERM` to the wrappers (`stopRemote`): each writes its exit
-  record with `error: "stopped"`.
+- `enqueue` (amended 2026-12-13, `docs/superpowers/plans/2026-12-13-research-fewer-runs.md`, Part 2): every run that
+  may start (a batch's once its environment is ready there; one environment step at a time) is handed over at once,
+  to a queue of the research run's own beside its folder there (`<folder>/<run id>/.agentduo-queue/`). For each run,
+  `cmd.sh` (the setup in braces, which ends the run when it fails; `cd` into the command's folder; the approved
+  command, as approved), `run.sh` (agentduo's wrapper: `timeout -k 30 <limit> bash cmd.sh`, `stdout.log`, `stderr.log`,
+  a TERM trap, `started`, `start.epoch` and `end.epoch`, and `exit.json` written through a temporary file before it
+  ends), a `queued` marker in its folder, and an entry (its folder, `alone` or not) named by its order. The run is
+  `sent` and stays `queued` here until a look finds it started.
+- The queue runner (`queue.sh`, one per research run, detached, its pid in `runner/`) starts the entries in order,
+  `parallel` at once, a run marked `alone` with nothing beside it and nothing after it until it ended, whether
+  agentduo looks or not. Its hours: `budget` is the limit's seconds less what agentduo counted (and its running time
+  here), `counted` the runs agentduo brought back; the runner adds the others it started (`start.epoch` to `end.epoch`
+  or now) and starts none once they reach it (no limit: no file). It writes a run's pid before it takes its `queued`
+  marker away, and ends when nothing waits or runs, or when the budget is spent and nothing runs.
+- `poll`, one ssh call for every run running or waiting there: queued while its marker is there; running while the
+  wrapper lives and no exit record is there (since its `started`); ended with its record (looked for again once the
+  wrapper is gone, since it may have ended between the two looks); lost otherwise. The same call writes the queue's
+  settings when they changed (the hours counted or raised, the runs at once) and starts the runner again while runs
+  wait and none runs. Each ended run's folder comes back with `fetch` and is scored here with the frozen evaluator, as
+  a run on this machine; its start and end are the server's.
+- The `remote` job loops hand over, poll, wait (`remotePollMs`, a minute) until something changed; with the hours
+  reached and nothing running there, it stops so the run asks (`heldByCompute`). Out of reach: told once, tried every
+  minute, and after 30 minutes the run stops (its runs there go on, and the queue keeps starting them within its
+  hours; `/resume` looks again). Esc and a closed app leave the queue going.
+- A stop (`/research abort`, an abort of a paused run, the identical-seeds stop, a skipped run) goes through
+  `stopRemote`: a waiting run is taken out of the queue (`cancelled`, its marker gone; the runner drops it, or stops
+  it if it was starting it), and a running one gets `kill -TERM` (its wrapper writes its exit record with
+  `error: "stopped"`).
 - Slurm, Colab and password logins are out of scope.
 
 ## Screens
@@ -145,9 +161,10 @@ A server is reached with the user's key only, so the autopilot asks about it bef
 ## Tests
 
 `test/research/autopilot.test.ts` (the form, every rule, the SSH key question and each system's guide),
-`test/research/experiments/remote.test.ts` (a fake ssh and rsync, `test/helpers/fake-server.ts`: launch with a setup,
-several runs, a time limit, a stop, lost, unreachable, the copy without runs' folders, the tar way, a copier missing
-here), `test/research/research.test.ts` "the autopilot" (from the gate to DONE with nothing asked after the form; a form
+`test/research/experiments/remote.test.ts` (a fake ssh and rsync, `test/helpers/fake-server.ts`: a run handed over with
+a setup, several runs, a time limit, a stop, lost, unreachable, the queue starting runs in order and `parallel` at once
+with an `alone` one while nothing looks, its hours, a waiting run stopped, an abort of a paused run, the copy without
+runs' folders, the tar way, a copier missing here), `test/research/research.test.ts` "the autopilot" (from the gate to DONE with nothing asked after the form; a form
 answered again; a retry; a limit and `/resume`; Esc, off and on; every batch on a server, with rsync and with tar; the
 guide, then *Done*; a failed check, the guide with its error, another server; *Run on this machine instead*; *Turn the
 autopilot off*; turned on later at a pilot handed over to Colab, its own setup, the pilot run on its server), the chat (`/research autopilot`, a run that goes on when its conversation opens), the host session's

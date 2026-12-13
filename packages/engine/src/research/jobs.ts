@@ -125,7 +125,8 @@ export function jobResult(kind: string, data: unknown): string {
       return `${plural(d.assets.length, "asset")}; a batch of ${plural(d.batch.runs.length, "run")} to fetch and check them`;
     }
     case "dev": {
-      const d = data as { version: string; protocol: string | null };
+      const d = data as { version: string; protocol: string | null; code_reading?: string | null };
+      if (d.code_reading) return "asks the critic to read the code";
       return d.protocol !== null ? "a revision of the protocol" : `a proposal of ${d.version.trim()}`;
     }
     case "evidence": {

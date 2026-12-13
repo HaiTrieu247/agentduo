@@ -7,6 +7,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Asset, AssetPlan, ContractBody, ExpRun, ResearchState } from "../model.js";
 import type { EnvironmentOut } from "./contract.js";
+import { evidenceBaselines } from "./develop.js";
 
 export interface AssetRunOut {
   name: string;
@@ -17,6 +18,8 @@ export interface AssetRunOut {
 
 export type AssetsOut = {
   summary: string; files: string[]; assets: AssetPlan[]; environment: EnvironmentOut | null; batch: { runs: AssetRunOut[] };
+  /** Earlier asset runs of this protocol version whose results still hold (by id): they do not run again. */
+  keep: string[];
   answers: Array<{ finding: string; answer: string }>; note: string | null;
 };
 
@@ -33,8 +36,12 @@ const inside = (p: string): boolean => !!p && !p.startsWith("/") && !/^[A-Za-z]:
 const norm = (p: string): string => p.trim().replace(/\\/g, "/").replace(/^\.\//, "");
 const SHA256 = /^[0-9a-f]{64}$/;
 
-/** What is wrong with the engineer's assets turn: every dataset and baseline of the protocol named, and a batch that writes assets.json. */
-export function assetsProblems(d: Pick<AssetsOut, "assets" | "batch">, c: ContractBody): string[] {
+/**
+ * What is wrong with the engineer's assets turn: every dataset and baseline of the protocol's layer named, and a batch
+ * that writes assets.json. The decision layer (the first freeze): the datasets and every baseline but the evidence
+ * layer's, which wait for development to select a version; the evidence layer: its baselines only.
+ */
+export function assetsProblems(d: Pick<AssetsOut, "assets" | "batch">, c: ContractBody, layer: "decision" | "evidence" = "decision"): string[] {
   const problems: string[] = [];
   const names = d.assets.map((a) => a.name.trim());
   if (!d.assets.length) problems.push("assets is empty: name every dataset, baseline, metric implementation and library the protocol relies on");
@@ -48,9 +55,19 @@ export function assetsProblems(d: Pick<AssetsOut, "assets" | "batch">, c: Contra
   });
   const of = (kind: Asset["kind"]) => new Set(d.assets.filter((a) => a.kind === kind).map((a) => a.name.trim()));
   const datasets = of("dataset");
-  for (const ds of c.datasets ?? []) if (!datasets.has(ds.name)) problems.push(`assets has no dataset named '${ds.name}', a dataset of the contract`);
   const baselines = of("baseline");
-  for (const b of c.baselines ?? []) if (!baselines.has(b.run)) problems.push(`assets has no baseline named '${b.run}', a baseline run of the contract`);
+  const later = evidenceBaselines(c);
+  if (layer === "evidence") {
+    for (const name of datasets) problems.push(`assets names the dataset '${name}': the datasets were frozen with the decision layer; fetch only the evidence layer's baselines`);
+    for (const run of later) if (!baselines.has(run)) problems.push(`assets has no baseline named '${run}', a baseline of the contract's evidence layer`);
+  } else {
+    for (const ds of c.datasets ?? []) if (!datasets.has(ds.name)) problems.push(`assets has no dataset named '${ds.name}', a dataset of the contract`);
+    for (const b of c.baselines ?? []) {
+      if (later.includes(b.run)) {
+        if (baselines.has(b.run)) problems.push(`assets names '${b.run}', a baseline of the evidence layer: it is fetched once development selected a version, not now`);
+      } else if (!baselines.has(b.run)) problems.push(`assets has no baseline named '${b.run}', a baseline run of the contract`);
+    }
+  }
   const runs = d.batch.runs;
   if (!runs.length) problems.push("batch.runs is empty: give the runs that fetch and check the assets");
   runs.forEach((r, i) => {

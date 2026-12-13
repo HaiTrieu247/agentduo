@@ -190,6 +190,40 @@ a split, metric, evaluator, baseline, seed set or selection rule changes, remeas
 on the new comparison before ranking another candidate. Other old candidates must be remeasured to compete.
 Start patience anew from that reference. Earlier scores keep their protocol version in the ledger and paper.
 
+### Fewer runs (amended 2026-12-13)
+
+Plan and decisions: `docs/superpowers/plans/2026-12-13-research-fewer-runs.md`. Development selects a version and the
+confirmation gives the verdict, so a run that does not serve the selection does not run in development, and a result
+already measured is not measured again:
+
+- **Decision runs.** A development batch, its check pass and a remeasure run only the decision runs (the method's runs
+  of kind `idea` and every run a `supports` or `constraints` clause names) and the diagnostics a round names (a core
+  run, with why, from the PI's proposal or the engineer's answer). The engineer still writes every core run's command;
+  the round keeps them (`DevRound.templates`).
+- **The rehearsal.** Before the confirmation, the selected copy runs once on dev (first dev seed) every core run it
+  never ran in development. A failure goes to the engineer; the fix is the method's (`method.fixed`), not a deviation,
+  counted in the fix rounds, and shown to the confirmation's audit.
+- **Seeds.** A contract run may say `per_seed: false` (never a run of kind `idea`): it runs once and its value counts
+  for every seed. A run that says `per_seed: true` and gives the same metrics on two seeds stops its development batch
+  and goes back to the engineer.
+- **Fixes and assets.** A fix of a round runs again only what the engineer says it affects (`affected`); the rest keep
+  their results (`Batch.keeps`). An asset batch after a review keeps the earlier checks that passed (`keep`).
+- **The code review.** The critic reads the whole code in the first reviewed round, then the changes since its last
+  review. When a result is poor, the PI looks for the cause in the plan first, and only then asks a critic to read the
+  code (`code_reading`, once per round).
+- **Places.** On a server the number of runs at once is asked (`RunSetup.parallel`); a run marked `alone` runs with
+  nothing else at its place. Runs go to the server's own queue at once and keep starting while agentduo does not
+  look, within the run's hours (the autopilot design's "Runs on a server").
+- **Two layers.** The PI writes the whole contract and the critic checks it whole, but a core run marked `evidence`
+  (one that reports beside the verdict: an external method, a reproduction, a measurement no rule names; never the
+  method's own run or one a rule or constraint names) and every extended run form the evidence layer. Its baselines
+  are not fetched in the first asset batch, and development needs no command for its runs. Once the user confirms a
+  version, an asset batch of the evidence layer fetches them, a critic reviews it, and the freeze adds them to the
+  decision layer's assets; the rehearsal then has the engineer build those runs on the selected copy (not a
+  deviation), and the confirmation runs every core run. A bad review of that batch sends the protocol back to the PI,
+  whose revision may change the evidence layer only (its runs, their baselines, the comparisons): the selected
+  version is confirmed under it with no remeasure. An idea that loses on dev never pays for the evidence layer.
+
 ## Test isolation
 
 agentduo cannot stop code from reading a file. What it does:

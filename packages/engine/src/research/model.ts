@@ -454,6 +454,8 @@ export interface RunSetup {
   max_run_minutes: number | null;
   /** Hours of runs on this machine in all (null: research.limits.max_compute_hours). */
   max_compute_hours: number | null;
+  /** Runs at once on the server (the autopilot's form; absent or null: none runs there). */
+  parallel?: number | null;
   notes: string | null;
 }
 
@@ -473,6 +475,19 @@ export interface RequiredRun {
   purpose: string;
   /** core: settles the prediction (every run the rule names); extended: run after the verdict (absent in the older flow: core). */
   tier?: "core" | "extended";
+  /**
+   * false: its result does not depend on the seed (fixed settings, a search done once): it runs once, on the first seed,
+   * and its values count for every seed. Absent or null (an older contract): it depends on the seed. A run of kind idea always does.
+   */
+  per_seed?: boolean | null;
+  /** It measures time or memory: no other run runs at its place while it runs (absent or null: it may share). */
+  alone?: boolean | null;
+  /**
+   * true: a core run of the evidence layer (it reports beside the verdict: an external method, a reproduction, a
+   * resource measurement no rule names). Its baseline is fetched, and its command written, only once development
+   * selected a version, before the confirmation. Absent or null: the decision layer. Every extended run is evidence too.
+   */
+  evidence?: boolean | null;
 }
 
 /** A comparison of the approved brief an experiment settles, mapped to its core runs and metrics. */
@@ -665,6 +680,41 @@ export interface DevProposal {
   measure: string;
   /** A larger change of the method, as you asked (Change direction). */
   direction: boolean;
+  /** Core runs outside the decision runs it asks to run on dev too, each with why (absent: none). */
+  diagnostics?: Diagnostic[];
+}
+
+/** A core run outside the decision runs that a development round runs too, and why (the PI's or the engineer's). */
+export interface Diagnostic {
+  run: string;
+  why: string;
+}
+
+/** A command of the engineer's for one core run: agentduo fills in {seed}, {split} and {out} for each run of it. */
+export interface RunTemplate {
+  name: string;
+  kind: "baseline" | "idea" | "ablation";
+  purpose: string;
+  template: string;
+  minutes: number | null;
+}
+
+/**
+ * A critic's reading of the code that the PI asked for after a poor round the plan did not explain: what in the code
+ * explains it, if anything. The PI's next proposal reads it.
+ */
+export interface CodeReading {
+  /** The closed round whose result it is about. */
+  round: number;
+  /** What the PI asked to be read, and why. */
+  ask: string;
+  by: string;
+  sameCli: boolean;
+  /** good: nothing in the code explains the result; fix: a fault does (its findings). */
+  verdict: "good" | "fix" | "bad";
+  findings: RunFinding[];
+  note: string | null;
+  at: string;
 }
 
 /** A development round: a version of the method, built by the engineer and run on dev beside the baselines. */
@@ -695,8 +745,18 @@ export interface DevRound {
   /** What agentduo found, in a line, for DEVELOPMENT.md and the PI's next proposal. */
   note: string | null;
   at: string;
-  /** Core baselines it did not run: their measures come from the latest earlier round under the same protocol that ran them. */
+  /**
+   * Core baselines it did not run: their measures come from the latest earlier batch under the same protocol that scored
+   * them with the same command (an accepted round's, or an earlier attempt of this one).
+   */
   reused?: string[];
+  /**
+   * The engineer's command for every core run it gave in its last build (absent in an older run: its runs' own). A
+   * development batch runs the decision runs and the diagnostics only; the others wait for the rehearsal and the confirmation.
+   */
+  templates?: RunTemplate[];
+  /** The core runs outside the decision runs it runs on dev too, each with why (absent: none). */
+  diagnostics?: Diagnostic[];
   /** It measures again, under a revised protocol, the version selected before the revision (that round's number): agentduo's, no engineer turn. */
   remeasure?: number;
 }
@@ -802,8 +862,35 @@ export interface Experiment {
    * measured again under the new protocol (`DevRound.remeasure`).
    */
   devRevision?: string | null;
-  /** The version chosen for confirmation: its round, saved copy and protocol version. */
-  method?: { round: number; version: string; copy: SavedCopy; contract: number; at: string } | null;
+  /**
+   * The version chosen for confirmation: its round, saved copy and protocol version. Before the confirmation, the
+   * rehearsal runs on dev, once, each core run that did not run with this copy in development (`rehearsed`: those that
+   * did, or passed the rehearsal); a run it fails goes back to the engineer, whose fix is a new copy (`fixed`: the files
+   * it changed from the selected copy) and new commands (`templates`). Absent `rehearsed`: an older run, no rehearsal.
+   * `built`: the evidence layer's runs the engineer gave commands to then (their assets frozen after the selection).
+   */
+  method?: {
+    round: number; version: string; copy: SavedCopy; contract: number; at: string;
+    templates?: RunTemplate[]; rehearsed?: string[]; fixed?: string[]; built?: string[];
+  } | null;
+  /** Why the rehearsal before the confirmation failed (the runs, their logs), for the engineer's next turn (null once it ran). */
+  rehearsalFailure?: string | null;
+  /**
+   * agentduo stopped the last development batch: a run gave the same metrics on two different seeds (the seed did not
+   * reach it). The runs and seeds, for the engineer's next turn (null once it ran); `seedRuns` are run again whatever
+   * the engineer says it affects.
+   */
+  seedFailure?: string | null;
+  seedRuns?: string[];
+  /** The PI asked for a reading of the code after a closed round (its words), which a critic answers before the next proposal. */
+  readingAsked?: { round: number; ask: string } | null;
+  /**
+   * "evidence": the experiment is freezing its contract's evidence layer (its assets, a revision of it) after you
+   * confirmed a version, before the rehearsal; absent once it is frozen, or when nothing of it was owed.
+   */
+  layer?: "evidence" | null;
+  /** The critic's readings of the code, oldest first. */
+  readings?: CodeReading[];
   /** Why the confirmation cannot start (its saved copy missing or changed), for you and the screens. */
   confirmPending?: string | null;
   /**
@@ -835,7 +922,7 @@ export interface Experiment {
    * It stopped because the critic still asked for a fix at its last allowed round, of its pilot or of its full batch's
    * audit: no verdict (absent: it did not; an older run's says so in `ended`: `stoppedAtFixes`).
    */
-  fixStopped?: "pilot" | "audit" | "assets" | "dev" | "confirm";
+  fixStopped?: "pilot" | "audit" | "assets" | "dev" | "confirm" | "rehearsal";
   /** The fix rounds you allowed when you let its fixes go on (absent: the run's `max_fix_rounds`). */
   fixAllowed?: RoundLimit;
   /** Its `fixRounds` when you were last asked whether the fixes go on. */
@@ -894,6 +981,13 @@ export interface ExpRun {
   /** The engineer's estimate. */
   minutes: number | null;
   where: RunPlace | null;
+  /** Its contract run is marked alone (it measures time or memory): nothing else runs at its place beside it. */
+  alone?: boolean;
+  /**
+   * Handed to the server's queue (`experiments/remote.ts`): still `queued` until the server says it started, which its
+   * queue runner does without agentduo; a stop takes it out of that queue.
+   */
+  sent?: boolean;
   state: ExpRunState;
   /** Its folder, relative to the workspace (…/runs/R12). */
   dir: string;
@@ -933,9 +1027,19 @@ export interface Batch {
   runs: string[];
   /** A confirm batch that fills a follow-up's measurements (F1). */
   followup?: string;
-  /** A development batch's round, and which pass of it (the first, on the dev seeds; the check, on the check seeds). */
+  /**
+   * A development batch's round, and which pass of it: the first, on the dev seeds; the check, on the check seeds; the
+   * rehearsal before the confirmation (the method's round, the core runs that did not run with its copy, once, on dev).
+   */
   round?: number;
-  pass?: "first" | "check";
+  pass?: "first" | "check" | "rehearsal";
+  /**
+   * A first pass after an earlier attempt of its round: the runs whose earlier results it keeps (their command unchanged,
+   * the fix not affecting them), merged into the round's measures (absent: it keeps none).
+   */
+  keeps?: string[];
+  /** Why agentduo stopped it before its runs ended (a run gave the same metrics on two seeds). */
+  stopped?: string;
   /** The saved copy its runs run (a development or confirm batch). */
   code?: SavedCopy;
   /** The folder its runs and its environment run in, relative to the workspace (absent: the experiment's code/). */
@@ -961,6 +1065,10 @@ export interface Batch {
   assets?: AssetPlan[];
   /** What agentduo could not read of its runs' assets.json (an asset batch), for the critic's review. */
   unread?: string[];
+  /** Earlier asset runs of the same protocol version whose results it keeps (by id): they passed, and do not run again. */
+  kept?: string[];
+  /** An asset batch of the contract's evidence layer (its baselines, after development): the freeze adds them to the decision layer's. */
+  layer?: "evidence";
   /**
    * The frozen files its runs need unchanged (the experiment's frozen `sums`), written into this file (relative to the
    * workspace) and checked where it runs before its environment (`frozen files check`).
