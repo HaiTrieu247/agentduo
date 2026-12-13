@@ -1284,11 +1284,15 @@ describe("Chat: the pipeline", () => {
   it("applies a change made during a run from that run's next agent call", async () => {
     const chat = newChat();
     fake.setScenario({ ...happy(), planner: [{ sleep: 1500, output: plan() }] });
-    bus.on((e) => {
-      if (e.type === "phase.started" && e.phase === "PLAN") setTimeout(() => void chat.submit("/claude model opus"), 300);
-    });
+    // The change comes while the planner's call runs: the fake logs a call as it starts, before its sleep (the PLAN
+    // phase's baseline gates come first, so a fixed delay after the phase starts may land before the call).
+    const change = (async () => {
+      while (!fake.calls("planner").length) await new Promise((r) => setTimeout(r, 20));
+      await chat.submit("/claude model opus");
+    })();
     await chat.submit("/pipeline Make app.txt fixed");
     await chat.idle();
+    await change;
     // Claude plans and builds: the change reaches the implementation, which goes on in the planning session.
     expect(argsOf("planner")).not.toContain("--model");
     expect(after(argsOf("implementer"), "--model")).toBe("opus");

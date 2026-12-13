@@ -123,8 +123,9 @@ A server is reached with the user's key only, so the autopilot asks about it bef
   to a queue of the research run's own beside its folder there (`<folder>/<run id>/.agentduo-queue/`). For each run,
   `cmd.sh` (the setup in braces, which ends the run when it fails; `cd` into the command's folder; the approved
   command, as approved), `run.sh` (agentduo's wrapper: `timeout -k 30 <limit> bash cmd.sh`, `stdout.log`, `stderr.log`,
-  a TERM trap, `started`, `start.epoch` and `end.epoch`, and `exit.json` written through a temporary file before it
-  ends), a `queued` marker in its folder, and an entry (its folder, `alone` or not) named by its order. The run is
+  a TERM trap set before it writes `started`, so a stop at any moment from then on is recorded and one before its
+  command starts means the command never runs, `start.epoch` and `end.epoch`, and `exit.json` written through a
+  temporary file before it ends), a `queued` marker in its folder, and an entry (its folder, `alone` or not) named by its order. The run is
   `sent` and stays `queued` here until a look finds it started.
 - The queue runner (`queue.sh`, one per research run, detached, its pid in `runner/`) starts the entries in order,
   `parallel` at once, a run marked `alone` with nothing beside it and nothing after it until it ended, whether

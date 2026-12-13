@@ -8,7 +8,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } fro
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import * as vscode from "vscode";
-import { approval, critique, finding, impl, plan, review } from "@agentduo/engine/testing/builders";
+import { critique, finding, impl, plan, review } from "@agentduo/engine/testing/builders";
 import { png } from "@agentduo/engine/testing/images";
 import { ARTIFACT_SCHEME, artifactLocation, SNAPSHOT_SCHEME, snapshotLocation } from "../src/artifacts.js";
 import type { TestApi } from "../src/extension.js";
@@ -182,28 +182,30 @@ const checks: Array<[string, (api: TestApi, ext: vscode.Extension<TestApi>) => P
     await until("the first conversation again", () => answers(api).length === said);
   }],
   ["opens a diff, and after the run's next round shows that round's snapshot, not the editor's cached document", async (api) => {
+    // The review blocks on F1 after round 1 and after its one fix round (scripts/test.mjs gives every mode one), so the
+    // run stops at a decision after round 2; resumed, round 3 is approved.
     writeFileSync(process.env.FAKE_SCENARIO!, JSON.stringify({
-      planner: [{ output: plan() }], plan_reviewer: [{ output: critique(true) }], plan_finalizer: [{ output: approval(true) }],
-      implementer: [{ write: { "app.txt": "round 1\n" }, output: impl() }, { write: { "app.txt": "round 2\n" }, output: impl("completed", ["F1"]) }],
-      code_reviewer: [{ output: review(false, [finding("F1")]) }, { output: review(true, [], ["F1"]) }],
+      planner: [{ output: plan() }], plan_reviewer: [{ output: critique(true) }],
+      implementer: [1, 2, 3].map((n) => ({ write: { "app.txt": `round ${n}\n` }, output: impl("completed", n > 1 ? ["F1"] : []) })),
+      code_reviewer: [{ output: review(false, [finding("F1")]) }, { output: review(false, [finding("F1")]) }, { output: review(true, [], ["F1"]) }],
     }));
     await api.submit("Make app.txt fixed", "pipeline");
-    await until("the decision after round 1", () => api.state()?.decision, 60_000);
+    await until("the decision after round 2", () => api.state()?.decision, 60_000);
     const first = await api.openDiff("app.txt");
     assert.equal(await read(first.base), "");
-    assert.equal(await read(first.snapshot), "round 1\n");
+    assert.equal(await read(first.snapshot), "round 2\n");
 
     await api.decide("resume");
-    await until("DONE after round 2", () => api.state()?.timeline.some((i) => i.kind === "finish" && i.phase === "DONE"), 60_000);
+    await until("DONE after round 3", () => api.state()?.timeline.some((i) => i.kind === "finish" && i.phase === "DONE"), 60_000);
     const second = await api.openDiff("app.txt");
     assert.notEqual(second.snapshot.toString(), first.snapshot.toString());
-    assert.equal(await read(second.snapshot), "round 2\n");
-    assert.equal(await read(first.snapshot), "round 1\n", "an open diff of round 1 keeps showing round 1");
+    assert.equal(await read(second.snapshot), "round 3\n");
+    assert.equal(await read(first.snapshot), "round 2\n", "an open diff of round 2 keeps showing round 2");
     const tab = vscode.window.tabGroups.activeTabGroup.activeTab?.input;
     assert.ok(tab instanceof vscode.TabInputTextDiff, "a diff editor is active");
     assert.equal(tab.modified.toString(), second.snapshot.toString());
     const shown = vscode.workspace.textDocuments.find((d) => d.uri.toString() === tab.modified.toString());
-    assert.equal(shown?.getText(), "round 2\n");
+    assert.equal(shown?.getText(), "round 3\n");
   }],
 ];
 

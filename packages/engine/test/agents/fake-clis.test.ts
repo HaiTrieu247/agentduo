@@ -3,7 +3,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { runProcess, windowsShimCommand } from "../../src/agents/process.js";
+import { CMD_LINE_MAX, runProcess, shimTarget, windowsShimCommand } from "../../src/agents/process.js";
 import { envValue, resolveBinary } from "../../src/agents/resolve.js";
 import { FakeClis, fakeShim } from "../helpers/fake-clis.js";
 import { tempDir } from "../helpers/tmp.js";
@@ -66,5 +66,39 @@ describe("Windows: finding and starting CLI shims", () => {
   it("quotes the shim's command line for cmd.exe: spaces, quotes and shell characters stay one word each", () => {
     expect(windowsShimCommand("C:\\Users\\Mai Anh\\AppData\\Roaming\\npm\\codex.cmd", ["exec", "--cd", "C:\\Dự án\\x", 'say "hi"', "a&b", "plain"]))
       .toBe('"C:\\Users\\Mai Anh\\AppData\\Roaming\\npm\\codex.cmd" exec --cd "C:\\Dự án\\x" "say ""hi""" "a&b" plain');
+  });
+
+  it("reads what a shim runs, for a command line too long for cmd.exe: npm's, with or without node.exe beside it, and the fake CLIs'", () => {
+    // npm's cmd-shim, as `npm install -g @anthropic-ai/claude-code` writes it.
+    const npm = [
+      "@ECHO off", "GOTO start", ":find_dp0", "SET dp0=%~dp0", "EXIT /b", ":start", "SETLOCAL", "CALL :find_dp0", "",
+      'IF EXIST "%dp0%\\node.exe" (', '  SET "_prog=%dp0%\\node.exe"', ") ELSE (", '  SET "_prog=node"', "  SET PATHEXT=%PATHEXT:;.JS;=;%", ")", "",
+      'endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\\node_modules\\@anthropic-ai\\claude-code\\cli.js" %*', "",
+    ].join("\r\n");
+    const shim = "C:\\Users\\Mai Anh\\AppData\\Roaming\\npm\\claude.cmd";
+    const cli = "C:\\Users\\Mai Anh\\AppData\\Roaming\\npm\\node_modules\\@anthropic-ai\\claude-code\\cli.js";
+    expect(shimTarget(shim, npm, () => false)).toEqual({ cmd: "node", args: [cli], env: {} });
+    expect(shimTarget(shim, npm, (p) => p === "C:\\Users\\Mai Anh\\AppData\\Roaming\\npm\\node.exe"))
+      .toEqual({ cmd: "C:\\Users\\Mai Anh\\AppData\\Roaming\\npm\\node.exe", args: [cli], env: {} });
+    const fake = fakeShim("claude", { exec: "C:\\Program Files\\agentduo\\agentduo.exe", env: { ELECTRON_RUN_AS_NODE: "1" } }, "win32", "C:\\fake agent.mjs");
+    expect(shimTarget("C:\\bin\\claude.cmd", fake.text))
+      .toEqual({ cmd: "C:\\Program Files\\agentduo\\agentduo.exe", args: ["C:\\fake agent.mjs", "claude"], env: { ELECTRON_RUN_AS_NODE: "1" } });
+    // Anything else goes through cmd.exe as always.
+    expect(shimTarget("C:\\bin\\x.cmd", '@echo off\r\n"%APPDATA%\\tool\\x.exe" %*\r\n')).toBeNull();
+    expect(shimTarget("C:\\bin\\x.cmd", "@echo off\r\nx.exe %* --more\r\n")).toBeNull();
+    expect(shimTarget("C:\\bin\\x.cmd", "@echo off\r\necho hi\r\n")).toBeNull();
+  });
+
+  it.runIf(process.platform === "win32")("gives a .cmd shim an argument longer than cmd.exe takes, whole (a JSON schema for Claude)", async () => {
+    const dir = tmp();
+    writeFileSync(join(dir, "echo.mjs"), "process.stdout.write(JSON.stringify(process.argv.slice(2)));\n");
+    writeFileSync(join(dir, "echo.cmd"), `@echo off\r\n"${process.execPath}" "${join(dir, "echo.mjs")}" %*\r\n`);
+    const schema = JSON.stringify({ type: "object", properties: Object.fromEntries(Array.from({ length: 400 }, (_, i) => [`field_${i}`, { type: "string", description: `say "hi" & 50% <${i}>` }])) });
+    expect(schema.length).toBeGreaterThan(CMD_LINE_MAX);
+    const short = await runProcess(join(dir, "echo.cmd"), ["-p", "plain words"], { cwd: dir, timeoutMs: 15_000 });
+    expect(JSON.parse(short.stdout)).toEqual(["-p", "plain words"]);
+    const long = await runProcess(join(dir, "echo.cmd"), ["-p", "--json-schema", schema], { cwd: dir, timeoutMs: 15_000 });
+    expect(long.code).toBe(0);
+    expect(JSON.parse(long.stdout)).toEqual(["-p", "--json-schema", schema]);
   });
 });

@@ -430,10 +430,14 @@ describe("a team run", () => {
       "team_work:dev-1": [{ output: teamWork(), write: { "app.txt": "fixed\n" }, sleep: 3000 }],
     }));
     const first = teamRun({ decider: decider() });
-    bus.on((e) => {
-      if (e.type === "team.member" && e.member === "dev-1" && e.job === "work" && e.state === "busy") setTimeout(() => first.stop(), 300);
-    });
+    // Stopped while dev-1's first call runs: the fake logs a call as it starts, before its sleep (a fixed delay after
+    // dev-1 goes busy may come before the call, under load).
+    const stop = (async () => {
+      while (!fake.calls("team_work").some((c) => c.member === "dev-1")) await new Promise((r) => setTimeout(r, 20));
+      first.stop();
+    })();
     expect(await first.run()).toBe("stopped");
+    await stop;
     // Settings since: dev-1 on another model and effort, dev-2 on the other CLI.
     const cfg = testConfig(fake, { gates: [] });
     cfg.team.members = cfg.team.members.map((e, i) => (i === 2 ? { ...e, model: "fable", effort: "low" } : i === 3 ? { ...e, cli: "codex" as const } : e));

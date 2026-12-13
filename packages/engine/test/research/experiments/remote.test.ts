@@ -1,9 +1,10 @@
+import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { RemoteHost } from "../../../src/research/model.js";
 import {
-  checkServer, enqueue, fetch, poll, push, queueDir, remoteRoot, serverTools, stopRemote, transferOf, type QueuedRunSpec, type QueueSettings, type RemoteState,
+  checkServer, enqueue, fetch, poll, push, queueDir, remoteRoot, runScript, serverTools, stopRemote, transferOf, type QueuedRunSpec, type QueueSettings, type RemoteState,
 } from "../../../src/research/experiments/remote.js";
 import { killRuns } from "../../../src/research/experiments/stage.js";
 import type { ExpRun, ResearchState } from "../../../src/research/model.js";
@@ -110,6 +111,23 @@ describe.skipIf(process.platform === "win32")("runs on a server over SSH", () =>
     expect(await ended(host(), stopped)).toEqual({ ended: expect.objectContaining({ error: "stopped", timedOut: false }) });
     expect(await ended(host(), limited)).toEqual({ ended: expect.objectContaining({ code: 124, timedOut: true, error: null }) });
   }, 30_000);
+
+  it("a stop the moment a run says it started is recorded, and its command does not go on", async () => {
+    // The wrapper handles a stop before it writes `started`: stopped there, it never dies without its exit record, nor
+    // starts its command unstopped.
+    for (let i = 0; i < 10; i++) {
+      const dir = join(t.path, `early-${i}`);
+      mkdirSync(dir);
+      writeFileSync(join(dir, "cmd.sh"), "sleep 20\n");
+      writeFileSync(join(dir, "run.sh"), runScript({ dir, cwd: ".", command: "sleep 20", timeoutSec: 60, label: "early" }));
+      const child = spawn("sh", ["run.sh"], { cwd: dir, stdio: "ignore" });
+      const deadline = Date.now() + 5_000;
+      while (!existsSync(join(dir, "started")) && Date.now() < deadline) { /* as soon as it says so */ }
+      child.kill("SIGTERM");
+      await until(() => existsSync(join(dir, "exit.json")), 5_000);
+      expect(JSON.parse(readFileSync(join(dir, "exit.json"), "utf8"))).toEqual(expect.objectContaining({ error: "stopped", timedOut: false }));
+    }
+  }, 60_000);
 
   it("a run with neither its wrapper nor an exit record is lost; a server out of reach says so", async () => {
     mkdirSync(join(server.home, "runs/R-5/I1/runs/R1"), { recursive: true });

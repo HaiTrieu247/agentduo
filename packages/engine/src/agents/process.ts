@@ -1,4 +1,6 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
+import { win32 } from "node:path";
 
 export interface RunOptions {
   cwd: string;
@@ -82,18 +84,87 @@ export function windowsShimCommand(cmd: string, args: string[]): string {
 }
 
 /**
+ * cmd.exe refuses a command line over 8191 characters ("The command line is too long"), which a JSON schema given to
+ * Claude inline (--json-schema) can pass; this leaves room for Node's `cmd.exe /d /s /c "…"` around it.
+ */
+export const CMD_LINE_MAX = 8000;
+
+/** The program a .cmd shim starts, its own words before the caller's, and the variables it sets. */
+export interface ShimTarget {
+  cmd: string;
+  args: string[];
+  env: Record<string, string>;
+}
+
+/**
+ * What a .cmd shim runs, read from its text, so a command line too long for cmd.exe can go to that program directly
+ * (CreateProcess takes 32767 characters): the last line that passes `%*` (npm's shims, the tests' fake CLIs), its words
+ * before `%*` after its last `&`, with the shim's folder for %~dp0 / %dp0%, and npm's %_prog% as the node.exe beside the
+ * shim, else node; `set "K=V"` lines outside a block give the variables. Null for anything else (a variable left in a
+ * word, words after `%*`): the call goes through cmd.exe as always.
+ */
+export function shimTarget(shim: string, text: string, exists: (path: string) => boolean = existsSync): ShimTarget | null {
+  const dir = win32.dirname(shim);
+  const dp0 = dir.endsWith("\\") ? dir : `${dir}\\`;
+  const lines = text.split(/\r?\n/).map((l) => l.trim());
+  const env: Record<string, string> = {};
+  let depth = 0;
+  for (const l of lines) {
+    if (l.startsWith(")")) depth = Math.max(0, depth - 1);
+    const set = depth === 0 ? /^@?set\s+"([^="%]+)=([^"%]*)"$/i.exec(l) : null;
+    if (set) env[set[1]!] = set[2]!;
+    if (l.endsWith("(")) depth += 1;
+  }
+  const line = [...lines].reverse().find((l) => /(^|\s)%\*$/.test(l));
+  if (!line) return null;
+  // The command after the line's last `&` outside quotes (npm's line runs `title …` first).
+  let start = 0;
+  let quoted = false;
+  for (let i = 0; i < line.length; i++) {
+    if (line[i] === '"') quoted = !quoted;
+    else if (line[i] === "&" && !quoted) start = i + 1;
+  }
+  const words = [...line.slice(start).trim().replace(/^@/, "").matchAll(/"([^"]*)"|(\S+)/g)].map((m) => m[1] ?? m[2]!);
+  if (words.pop() !== "%*" || !words.length) return null;
+  const node = `${dp0}node.exe`;
+  const resolved = words.map((w) => {
+    const swapped = w.replace(/%~dp0\\?|%dp0%\\?/gi, dp0).replace(/%_prog%/gi, () => (exists(node) ? node : "node"));
+    return swapped === w ? w : win32.normalize(swapped);
+  });
+  if (resolved.some((w) => w.includes("%"))) return null;
+  return { cmd: resolved[0]!, args: resolved.slice(1), env };
+}
+
+/** How to start `cmd`: directly; a .cmd/.bat shim through cmd.exe, or, with a command line too long for it, its program. */
+function startOf(cmd: string, args: string[], opts: RunOptions): { command: string; args: string[]; shell: boolean; env: NodeJS.ProcessEnv } {
+  const env = opts.env ?? process.env;
+  // Node refuses to spawn .cmd/.bat shims without a shell (CVE-2024-27980).
+  if (!isWindows || !/\.(cmd|bat)$/i.test(cmd)) return { command: cmd, args, shell: opts.shell ?? false, env };
+  const line = windowsShimCommand(cmd, args);
+  if (line.length > CMD_LINE_MAX) {
+    let text: string | null = null;
+    try {
+      text = readFileSync(cmd, "utf8");
+    } catch {
+      // unreadable: cmd.exe says why it cannot run it
+    }
+    const target = text === null ? null : shimTarget(cmd, text);
+    if (target) return { command: target.cmd, args: [...target.args, ...args], shell: opts.shell ?? false, env: { ...env, ...target.env } };
+  }
+  return { command: line, args: [], shell: true, env };
+}
+
+/**
  * Spawn a process in its own process group, feed `input` on stdin, report complete stdout lines as they
  * arrive, and enforce a timeout / abort signal by killing the whole tree.
  */
 export function runProcess(cmd: string, args: string[], opts: RunOptions): Promise<RunResult> {
   return new Promise((resolvePromise, reject) => {
-    // Node refuses to spawn .cmd/.bat shims without a shell (CVE-2024-27980).
-    const winShim = isWindows && /\.(cmd|bat)$/i.test(cmd);
-    const command = winShim ? windowsShimCommand(cmd, args) : cmd;
-    const child = spawn(command, winShim ? [] : args, {
+    const start = startOf(cmd, args, opts);
+    const child = spawn(start.command, start.args, {
       cwd: opts.cwd,
-      env: opts.env ?? process.env,
-      shell: opts.shell || winShim,
+      env: start.env,
+      shell: start.shell,
       detached: !isWindows,
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,

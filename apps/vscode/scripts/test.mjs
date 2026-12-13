@@ -30,9 +30,12 @@ try {
   mkdirSync(join(repo, ".agentduo"), { recursive: true });
   writeFileSync(join(repo, "README.md"), "x\n");
   writeFileSync(join(repo, ".gitignore"), ".agentduo/runs/\n");
-  // One review round, so a run with changes requested stops at a decision between its two implementation rounds.
+  // One fix round in every mode, so a run whose review still blocks after it stops at a decision between two
+  // implementation rounds, whichever mode the first plan picks.
+  const modes = [["fast", 1], ["balanced", 2], ["deep", 3]]
+    .map(([mode, versions]) => `    ${mode}:\n      plan_versions: ${versions}\n      fix_rounds: 1\n`).join("");
   writeFileSync(join(repo, ".agentduo", "config.yaml"),
-    `codex:\n  bin: ${JSON.stringify(join(bin, "codex"))}\nclaude:\n  bin: ${JSON.stringify(join(bin, "claude"))}\nlimits:\n  max_review_rounds: 1\n`);
+    `codex:\n  bin: ${JSON.stringify(join(bin, "codex"))}\nclaude:\n  bin: ${JSON.stringify(join(bin, "claude"))}\npipeline:\n  modes:\n${modes}`);
   run("git", ["init", "-q", "-b", "main"], { cwd: repo });
   run("git", ["add", "-A"], { cwd: repo });
   run("git", ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init"], { cwd: repo });

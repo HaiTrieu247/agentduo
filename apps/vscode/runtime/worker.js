@@ -14275,6 +14275,8 @@ import { resolve as resolve13 } from "path";
 
 // packages/engine/src/agents/process.ts
 import { spawn, spawnSync } from "child_process";
+import { existsSync, readFileSync } from "fs";
+import { win32 } from "path";
 var DEFAULT_MAX_BUFFER_CHARS = 16 * 1024 * 1024;
 var isWindows = process.platform === "win32";
 var active = /* @__PURE__ */ new Set();
@@ -14310,14 +14312,59 @@ function quoteWindows(arg) {
 function windowsShimCommand(cmd, args) {
   return [cmd, ...args].map(quoteWindows).join(" ");
 }
+var CMD_LINE_MAX = 8e3;
+function shimTarget(shim, text3, exists = existsSync) {
+  const dir = win32.dirname(shim);
+  const dp0 = dir.endsWith("\\") ? dir : `${dir}\\`;
+  const lines = text3.split(/\r?\n/).map((l) => l.trim());
+  const env = {};
+  let depth = 0;
+  for (const l of lines) {
+    if (l.startsWith(")")) depth = Math.max(0, depth - 1);
+    const set = depth === 0 ? /^@?set\s+"([^="%]+)=([^"%]*)"$/i.exec(l) : null;
+    if (set) env[set[1]] = set[2];
+    if (l.endsWith("(")) depth += 1;
+  }
+  const line = [...lines].reverse().find((l) => /(^|\s)%\*$/.test(l));
+  if (!line) return null;
+  let start = 0;
+  let quoted = false;
+  for (let i = 0; i < line.length; i++) {
+    if (line[i] === '"') quoted = !quoted;
+    else if (line[i] === "&" && !quoted) start = i + 1;
+  }
+  const words2 = [...line.slice(start).trim().replace(/^@/, "").matchAll(/"([^"]*)"|(\S+)/g)].map((m) => m[1] ?? m[2]);
+  if (words2.pop() !== "%*" || !words2.length) return null;
+  const node = `${dp0}node.exe`;
+  const resolved2 = words2.map((w) => {
+    const swapped = w.replace(/%~dp0\\?|%dp0%\\?/gi, dp0).replace(/%_prog%/gi, () => exists(node) ? node : "node");
+    return swapped === w ? w : win32.normalize(swapped);
+  });
+  if (resolved2.some((w) => w.includes("%"))) return null;
+  return { cmd: resolved2[0], args: resolved2.slice(1), env };
+}
+function startOf(cmd, args, opts) {
+  const env = opts.env ?? process.env;
+  if (!isWindows || !/\.(cmd|bat)$/i.test(cmd)) return { command: cmd, args, shell: opts.shell ?? false, env };
+  const line = windowsShimCommand(cmd, args);
+  if (line.length > CMD_LINE_MAX) {
+    let text3 = null;
+    try {
+      text3 = readFileSync(cmd, "utf8");
+    } catch {
+    }
+    const target = text3 === null ? null : shimTarget(cmd, text3);
+    if (target) return { command: target.cmd, args: [...target.args, ...args], shell: opts.shell ?? false, env: { ...env, ...target.env } };
+  }
+  return { command: line, args: [], shell: true, env };
+}
 function runProcess(cmd, args, opts) {
   return new Promise((resolvePromise, reject) => {
-    const winShim = isWindows && /\.(cmd|bat)$/i.test(cmd);
-    const command2 = winShim ? windowsShimCommand(cmd, args) : cmd;
-    const child = spawn(command2, winShim ? [] : args, {
+    const start = startOf(cmd, args, opts);
+    const child = spawn(start.command, start.args, {
       cwd: opts.cwd,
-      env: opts.env ?? process.env,
-      shell: opts.shell || winShim,
+      env: start.env,
+      shell: start.shell,
       detached: !isWindows,
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true
@@ -14438,13 +14485,13 @@ function runProcess(cmd, args, opts) {
 
 // packages/engine/src/config/configuration.ts
 var import_yaml3 = __toESM(require_dist(), 1);
-import { existsSync as existsSync10, readFileSync as readFileSync7 } from "fs";
+import { existsSync as existsSync11, readFileSync as readFileSync8 } from "fs";
 import { isAbsolute as isAbsolute5, join as join10, resolve as resolve5 } from "path";
 import { isDeepStrictEqual as isDeepStrictEqual2 } from "util";
 
 // packages/engine/src/config/config.ts
 var import_yaml = __toESM(require_dist(), 1);
-import { existsSync, readFileSync } from "fs";
+import { existsSync as existsSync2, readFileSync as readFileSync2 } from "fs";
 import { homedir } from "os";
 import { join, resolve } from "path";
 
@@ -15325,7 +15372,7 @@ function userConfigPath(env = process.env, platform = process.platform) {
 function readYaml(path) {
   let parsed;
   try {
-    parsed = import_yaml.default.parse(readFileSync(path, "utf8"));
+    parsed = import_yaml.default.parse(readFileSync2(path, "utf8"));
   } catch (err) {
     throw new ConfigError(`${path}: ${err.message}`);
   }
@@ -15349,10 +15396,10 @@ function loadConfig(opts) {
   const sources = [];
   let data = defaultConfig();
   const dirPath = opts.configPath ? resolve(opts.configPath) : join(opts.dir, ".agentduo", "config.yaml");
-  if (opts.configPath && !existsSync(dirPath)) throw new ConfigError(`config file not found: ${dirPath}`);
+  if (opts.configPath && !existsSync2(dirPath)) throw new ConfigError(`config file not found: ${dirPath}`);
   const userPath = userConfigPath(opts.env ?? process.env, opts.platform ?? process.platform);
   for (const path of userPath === dirPath ? [dirPath] : [userPath, dirPath]) {
-    if (!existsSync(path)) continue;
+    if (!existsSync2(path)) continue;
     data = mergeFile(data, path, warnings);
     sources.push(path);
   }
@@ -15362,7 +15409,7 @@ function loadConfig(opts) {
 }
 function configFromFiles(files) {
   let data = defaultConfig();
-  for (const path of new Set(files)) if (existsSync(path)) data = mergeFile(data, path, []);
+  for (const path of new Set(files)) if (existsSync2(path)) data = mergeFile(data, path, []);
   return data;
 }
 function configFromLayers(layers, warnings = []) {
@@ -15492,16 +15539,16 @@ function configErrors(cfg) {
 }
 
 // packages/engine/src/system/environment.ts
-import { existsSync as existsSync8, statSync as statSync3 } from "fs";
+import { existsSync as existsSync9, statSync as statSync3 } from "fs";
 import { isAbsolute as isAbsolute4, join as join9, resolve as resolve4 } from "path";
 
 // packages/engine/src/agents/resolve.ts
-import { accessSync, constants, existsSync as existsSync2, readdirSync } from "fs";
+import { accessSync, constants, existsSync as existsSync3, readdirSync } from "fs";
 import { homedir as homedir2 } from "os";
 import { extname, isAbsolute, join as join2 } from "path";
 function isExecutable(path, platform) {
   try {
-    if (platform === "win32") return existsSync2(path);
+    if (platform === "win32") return existsSync3(path);
     accessSync(path, constants.X_OK);
     return true;
   } catch {
@@ -15557,7 +15604,7 @@ function resolveBinary(configured, backend, env = process.env, platform = proces
 }
 
 // packages/engine/src/paths.ts
-import { existsSync as existsSync3, readFileSync as readFileSync2, realpathSync } from "fs";
+import { existsSync as existsSync4, readFileSync as readFileSync3, realpathSync } from "fs";
 import { homedir as homedir3 } from "os";
 import { basename, dirname, isAbsolute as isAbsolute2, join as join3, relative, resolve as resolve2, sep } from "path";
 import { fileURLToPath } from "url";
@@ -15568,14 +15615,14 @@ function packageRoot() {
   let dir = dirname(fileURLToPath(import.meta.url));
   for (; ; ) {
     const pkg = join3(dir, "package.json");
-    if (existsSync3(pkg) && SCHEMA_PACKAGES.has(JSON.parse(readFileSync2(pkg, "utf8")).name)) return root = dir;
+    if (existsSync4(pkg) && SCHEMA_PACKAGES.has(JSON.parse(readFileSync3(pkg, "utf8")).name)) return root = dir;
     const parent = dirname(dir);
     if (parent === dir) throw new Error("agentduo package root not found");
     dir = parent;
   }
 }
 function packageVersion() {
-  return JSON.parse(readFileSync2(join3(packageRoot(), "package.json"), "utf8")).version;
+  return JSON.parse(readFileSync3(join3(packageRoot(), "package.json"), "utf8")).version;
 }
 var homeFolder = (env) => env.HOME || homedir3();
 var isHomeFolder = (dir, env) => resolve2(dir) === resolve2(homeFolder(env));
@@ -15610,12 +15657,12 @@ function isWithin(path, dir) {
 }
 
 // packages/engine/src/system/doctor.ts
-import { existsSync as existsSync7 } from "fs";
+import { existsSync as existsSync8 } from "fs";
 import { isAbsolute as isAbsolute3, join as join8, posix as posix2, relative as relative2 } from "path";
 
 // packages/engine/src/agents/schema.ts
 var import_ajv = __toESM(require_ajv(), 1);
-import { readFileSync as readFileSync3 } from "fs";
+import { readFileSync as readFileSync4 } from "fs";
 import { join as join4 } from "path";
 var SCHEMA_NAMES = [
   "plan",
@@ -15673,7 +15720,7 @@ function schemaPath(name2) {
 function loadSchema(name2) {
   let schema = schemas.get(name2);
   if (!schema) {
-    schema = JSON.parse(readFileSync3(schemaPath(name2), "utf8"));
+    schema = JSON.parse(readFileSync4(schemaPath(name2), "utf8"));
     schemas.set(name2, schema);
   }
   return schema;
@@ -15744,7 +15791,7 @@ function strictProblems(schema, path = "$") {
 // packages/engine/src/git/git.ts
 import { execFile } from "child_process";
 import { randomUUID } from "crypto";
-import { existsSync as existsSync4 } from "fs";
+import { existsSync as existsSync5 } from "fs";
 import { copyFile, mkdtemp, readdir, rename, rm, stat, utimes } from "fs/promises";
 import { tmpdir } from "os";
 import { join as join5, posix } from "path";
@@ -15885,12 +15932,12 @@ var Git = class {
     const env = { GIT_INDEX_FILE: index };
     try {
       const real = join5((await this.run(["rev-parse", "--absolute-git-dir"])).stdout.trim(), "index");
-      if (existsSync4(real)) {
+      if (existsSync5(real)) {
         await copyFile(real, index);
         const { atime, mtime } = await stat(real);
         await utimes(index, atime, mtime);
       }
-      if (!existsSync4(real) || (await this.run(["ls-files", "-u", "--", ":/"], { env })).stdout) {
+      if (!existsSync5(real) || (await this.run(["ls-files", "-u", "--", ":/"], { env })).stdout) {
         const head = await this.head();
         await this.run(head ? ["read-tree", head] : ["read-tree", "--empty"], { env });
       }
@@ -15914,7 +15961,7 @@ var Git = class {
     try {
       let gone = [];
       let seeded2 = false;
-      if (existsSync4(cache)) {
+      if (existsSync5(cache)) {
         await copyFile(cache, index);
         const { atime, mtime } = await stat(cache);
         await utimes(index, atime, mtime);
@@ -16078,11 +16125,11 @@ var Git = class {
 // packages/engine/src/git/run-git.ts
 import { execFile as execFile2 } from "child_process";
 import { randomUUID as randomUUID2 } from "crypto";
-import { accessSync as accessSync2, constants as constants2, existsSync as existsSync6, lstatSync, mkdirSync as mkdirSync2, readFileSync as readFileSync5, rmSync, statSync as statSync2 } from "fs";
+import { accessSync as accessSync2, constants as constants2, existsSync as existsSync7, lstatSync, mkdirSync as mkdirSync2, readFileSync as readFileSync6, rmSync, statSync as statSync2 } from "fs";
 import { dirname as dirname3, join as join7, resolve as resolve3 } from "path";
 
 // packages/engine/src/workflow/state.ts
-import { appendFileSync, closeSync, existsSync as existsSync5, mkdirSync, openSync, readdirSync as readdirSync2, readFileSync as readFileSync4, renameSync, statSync, unlinkSync, writeFileSync } from "fs";
+import { appendFileSync, closeSync, existsSync as existsSync6, mkdirSync, openSync, readdirSync as readdirSync2, readFileSync as readFileSync5, renameSync, statSync, unlinkSync, writeFileSync } from "fs";
 import { basename as basename2, dirname as dirname2, join as join6 } from "path";
 var STATE_VERSION = 1;
 var pad = (n) => String(Math.floor(Math.abs(n))).padStart(2, "0");
@@ -16118,7 +16165,7 @@ function lockOwner(path) {
   let raw;
   let mtime;
   try {
-    raw = readFileSync4(path, "utf8");
+    raw = readFileSync5(path, "utf8");
     mtime = statSync(path).mtimeMs;
   } catch (e) {
     if (e.code === "ENOENT") return { kind: "gone" };
@@ -16161,7 +16208,7 @@ function reclaimLock(path, stale) {
   }
   closeSync(fd);
   try {
-    if (readFileSync4(path, "utf8") === stale) unlinkSync(path);
+    if (readFileSync5(path, "utf8") === stale) unlinkSync(path);
   } catch (e) {
     if (e.code !== "ENOENT") throw e;
   } finally {
@@ -16196,7 +16243,7 @@ function acquireLock(path, busy2) {
 }
 function releaseLock(path) {
   try {
-    if (readFileSync4(path, "utf8").trim() === String(process.pid)) unlinkSync(path);
+    if (readFileSync5(path, "utf8").trim() === String(process.pid)) unlinkSync(path);
   } catch {
   }
 }
@@ -16211,7 +16258,7 @@ function lockHolder(path) {
 function ensureRunsDir(runsDir) {
   mkdirSync(runsDir, { recursive: true });
   const ignore = join6(runsDir, ".gitignore");
-  if (!existsSync5(ignore)) writeFileSync(ignore, "*\n");
+  if (!existsSync6(ignore)) writeFileSync(ignore, "*\n");
 }
 var workspaceBusy = (pid) => pid ? `another agentduo is working in this workspace (pid ${pid}); wait for it to finish or stop it there first` : "another agentduo is starting work in this workspace; try again in a moment";
 function acquireWorkspaceLock(runsDir) {
@@ -16283,7 +16330,7 @@ var RunStore = class _RunStore {
   static create(runsDir, task, limits, now2 = /* @__PURE__ */ new Date()) {
     const base2 = `${stamp(now2)}-${slugify(task)}`;
     let id = base2;
-    for (let n = 2; existsSync5(join6(runsDir, id)); n++) id = `${base2}-${n}`;
+    for (let n = 2; existsSync6(join6(runsDir, id)); n++) id = `${base2}-${n}`;
     const store = new _RunStore(runsDir, id);
     mkdirSync(join6(store.dir, "logs"), { recursive: true });
     const state = newState(id, task, limits);
@@ -16296,16 +16343,16 @@ var RunStore = class _RunStore {
     let id = taskId;
     if (!id || id === "latest") {
       const latest = join6(runsDir, _RunStore.LATEST);
-      if (!existsSync5(latest)) throw new Error(`no runs found in ${runsDir}`);
-      id = readFileSync4(latest, "utf8").trim();
+      if (!existsSync6(latest)) throw new Error(`no runs found in ${runsDir}`);
+      id = readFileSync5(latest, "utf8").trim();
     }
     const store = new _RunStore(runsDir, id);
-    if (!existsSync5(store.path("state.json"))) throw new Error(`run '${id}' not found in ${runsDir}`);
+    if (!existsSync6(store.path("state.json"))) throw new Error(`run '${id}' not found in ${runsDir}`);
     return store;
   }
   static list(runsDir) {
-    if (!existsSync5(runsDir)) return [];
-    return readdirSync2(runsDir, { withFileTypes: true }).filter((d) => d.isDirectory() && existsSync5(join6(runsDir, d.name, "state.json"))).map((d) => d.name).sort().flatMap((name2) => {
+    if (!existsSync6(runsDir)) return [];
+    return readdirSync2(runsDir, { withFileTypes: true }).filter((d) => d.isDirectory() && existsSync6(join6(runsDir, d.name, "state.json"))).map((d) => d.name).sort().flatMap((name2) => {
       try {
         return [new _RunStore(runsDir, name2).loadState()];
       } catch {
@@ -16323,7 +16370,7 @@ var RunStore = class _RunStore {
     this.locked = false;
   }
   loadState() {
-    const state = JSON.parse(readFileSync4(this.path("state.json"), "utf8"));
+    const state = JSON.parse(readFileSync5(this.path("state.json"), "utf8"));
     if (state.version !== STATE_VERSION) throw new Error(`unsupported state version ${state.version}`);
     return state;
   }
@@ -16335,7 +16382,7 @@ var RunStore = class _RunStore {
     return join6(this.dir, name2);
   }
   exists(name2) {
-    return existsSync5(this.path(name2));
+    return existsSync6(this.path(name2));
   }
   writeJson(name2, data) {
     const path = this.path(name2);
@@ -16344,7 +16391,7 @@ var RunStore = class _RunStore {
     return path;
   }
   readJson(name2) {
-    return JSON.parse(readFileSync4(this.path(name2), "utf8"));
+    return JSON.parse(readFileSync5(this.path(name2), "utf8"));
   }
   writeText(name2, text3) {
     const path = this.path(name2);
@@ -16352,7 +16399,7 @@ var RunStore = class _RunStore {
     return path;
   }
   readText(name2) {
-    return readFileSync4(this.path(name2), "utf8");
+    return readFileSync5(this.path(name2), "utf8");
   }
   appendText(name2, text3) {
     mkdirSync(dirname2(this.path(name2)), { recursive: true });
@@ -16398,7 +16445,7 @@ function discover(workspace, env) {
 }
 function unusable(root2) {
   let dir = resolve3(root2);
-  while (!existsSync6(dir)) {
+  while (!existsSync7(dir)) {
     const parent = dirname3(dir);
     if (parent === dir) return "no folder of it exists";
     dir = parent;
@@ -16465,10 +16512,10 @@ function openInternal(meta, state, workspace, env) {
     throw bad("it is missing (deleted or moved); the run cannot go on without its snapshots. Abort it, or start a new run");
   }
   if (!stat2.isDirectory()) throw bad("it is not a folder");
-  if (!["HEAD", "config", "objects"].every((name2) => existsSync6(join7(gitDir, name2)))) throw bad("it is not a git repository");
+  if (!["HEAD", "config", "objects"].every((name2) => existsSync7(join7(gitDir, name2)))) throw bad("it is not a git repository");
   let marker;
   try {
-    marker = JSON.parse(readFileSync5(join7(gitDir, MARKER), "utf8"));
+    marker = JSON.parse(readFileSync6(join7(gitDir, MARKER), "utf8"));
   } catch {
     throw bad(`it has no readable ${MARKER}`);
   }
@@ -16603,7 +16650,7 @@ async function runDoctor(o) {
   }
   for (const gate of o.cfg.gates) {
     const exe = firstToken(gate.command);
-    const found = !!exe && (resolveBinary(exe, "codex", env) !== null || existsSync7(join8(o.dir, exe)));
+    const found = !!exe && (resolveBinary(exe, "codex", env) !== null || existsSync8(join8(o.dir, exe)));
     add(found, `gate '${gate.name}': ${gate.command}${found ? "" : ` \u2014 '${exe}' not found`}`, false);
   }
   if (isRepo) {
@@ -16626,7 +16673,7 @@ function expandHome(path, env) {
 }
 async function prepareEnvironment(o) {
   const workspace = resolve4(o.cwd, o.dir ?? ".");
-  if (!existsSync8(workspace)) throw new EnvironmentError(`no such directory: ${workspace}`);
+  if (!existsSync9(workspace)) throw new EnvironmentError(`no such directory: ${workspace}`);
   if (!statSync3(workspace).isDirectory()) throw new EnvironmentError(`not a directory: ${workspace}`);
   const git = new Git(workspace);
   const snapshots = await preflightSnapshots(workspace, o.env);
@@ -16681,7 +16728,7 @@ async function diagnose(env, processEnv) {
 
 // packages/engine/src/config/settings.ts
 var import_yaml2 = __toESM(require_dist(), 1);
-import { existsSync as existsSync9, readFileSync as readFileSync6 } from "fs";
+import { existsSync as existsSync10, readFileSync as readFileSync7 } from "fs";
 import { isDeepStrictEqual } from "util";
 var CODEX_PERMISSIONS = { "read-only": "read-only", auto: "workspace-write", "full-access": "danger-full-access" };
 var name = (arg) => arg.split("=")[0];
@@ -17000,8 +17047,8 @@ function stepsLine(cfg) {
   return steps.length ? [`Steps   ${steps.join(" \xB7 ")}`] : [];
 }
 function configDocument(file) {
-  if (!existsSync9(file)) return new import_yaml2.default.Document({});
-  const doc = import_yaml2.default.parseDocument(readFileSync6(file, "utf8"));
+  if (!existsSync10(file)) return new import_yaml2.default.Document({});
+  const doc = import_yaml2.default.parseDocument(readFileSync7(file, "utf8"));
   if (doc.errors.length) throw new ConfigError(`${file}: ${doc.errors[0].message.split("\n")[0]}`);
   return doc;
 }
@@ -17074,11 +17121,11 @@ function configFiles(o) {
   return { global: userConfigPath(o.env), project };
 }
 function readLayer(scope, path) {
-  const info = { scope, path, exists: existsSync10(path), error: null };
+  const info = { scope, path, exists: existsSync11(path), error: null };
   if (!info.exists) return { info, raw: {} };
   let text3;
   try {
-    text3 = readFileSync7(path, "utf8");
+    text3 = readFileSync8(path, "utf8");
   } catch (e) {
     return { info: { ...info, error: { message: e.message, line: null, col: null } }, raw: {} };
   }
@@ -17243,7 +17290,7 @@ function clearConfiguration(o, scope, key) {
   const k = settingKey(key);
   if (!k) throw new ConfigurationError(`'${key}' is not a setting agentduo can change`);
   const file = fileFor(o, scope);
-  if (!existsSync10(file)) return readConfiguration(o);
+  if (!existsSync11(file)) return readConfiguration(o);
   const doc = documentOf(file);
   const paths = [k.path, ...REPLACED_KEYS[k.key] ?? []].filter((p) => doc.hasIn(p));
   if (!paths.length) return readConfiguration(o);
@@ -17846,12 +17893,12 @@ import { join as join34, resolve as resolve11 } from "path";
 
 // packages/engine/src/agents/runner.ts
 import { randomUUID as randomUUID3 } from "crypto";
-import { appendFileSync as appendFileSync2, createWriteStream, existsSync as existsSync13, mkdirSync as mkdirSync5, rmSync as rmSync3, writeFileSync as writeFileSync4 } from "fs";
+import { appendFileSync as appendFileSync2, createWriteStream, existsSync as existsSync14, mkdirSync as mkdirSync5, rmSync as rmSync3, writeFileSync as writeFileSync4 } from "fs";
 import { join as join14 } from "path";
 
 // packages/engine/src/inputs/attachments.ts
 import { randomBytes } from "crypto";
-import { closeSync as closeSync2, copyFileSync, existsSync as existsSync11, mkdirSync as mkdirSync3, openSync as openSync2, readdirSync as readdirSync3, readFileSync as readFileSync8, readSync, renameSync as renameSync2, rmSync as rmSync2, statSync as statSync4, unlinkSync as unlinkSync2, writeFileSync as writeFileSync2 } from "fs";
+import { closeSync as closeSync2, copyFileSync, existsSync as existsSync12, mkdirSync as mkdirSync3, openSync as openSync2, readdirSync as readdirSync3, readFileSync as readFileSync9, readSync, renameSync as renameSync2, rmSync as rmSync2, statSync as statSync4, unlinkSync as unlinkSync2, writeFileSync as writeFileSync2 } from "fs";
 import { basename as basename3, extname as extname2, isAbsolute as isAbsolute6, join as join11, posix as posix3, relative as relative3, resolve as resolve6, sep as sep2 } from "path";
 var AttachmentError = class extends Error {
   name = "AttachmentError";
@@ -18032,7 +18079,7 @@ function existingAttachmentFile(runsDir, a) {
 }
 function readIds(file) {
   try {
-    const ids = JSON.parse(readFileSync8(file, "utf8"));
+    const ids = JSON.parse(readFileSync9(file, "utf8"));
     return Array.isArray(ids) ? ids.filter(isAttachmentId) : [];
   } catch {
     return [];
@@ -18088,7 +18135,7 @@ var AttachmentStore = class {
     if (!isAttachmentId(a.id)) throw new AttachmentError(`${a.name}: not an attachment of agentduo's`);
     const target = join11(this.root, a.id, safeFileName(a.name));
     const ref = { ...a, path: this.ref(target) };
-    if (existsSync11(target) && statSync4(target).size === a.size) return ref;
+    if (existsSync12(target) && statSync4(target).size === a.size) return ref;
     const source = existingAttachmentFile(this.runsDir, a);
     mkdirSync3(join11(this.root, a.id), { recursive: true });
     const tmp = join11(this.root, a.id, `${PARTIAL}${randomBytes(4).toString("hex")}`);
@@ -18129,7 +18176,7 @@ var AttachmentStore = class {
    * it may be making now. Returns how many it removed.
    */
   recover() {
-    if (!existsSync11(this.root)) return 0;
+    if (!existsSync12(this.root)) return 0;
     let removed = 0;
     const kept = /* @__PURE__ */ new Set();
     for (const name2 of readdirSync3(this.root)) {
@@ -18141,7 +18188,7 @@ var AttachmentStore = class {
         continue;
       }
       for (const id of ids) {
-        if (existsSync11(join11(this.root, id))) removed++;
+        if (existsSync12(join11(this.root, id))) removed++;
         this.remove(id);
       }
       rmSync2(join11(this.root, name2), { force: true });
@@ -18198,10 +18245,10 @@ var AttachmentStore = class {
 };
 
 // packages/engine/src/agents/claude.ts
-import { readFileSync as readFileSync10 } from "fs";
+import { readFileSync as readFileSync11 } from "fs";
 
 // packages/engine/src/agents/session-totals.ts
-import { mkdirSync as mkdirSync4, readFileSync as readFileSync9, renameSync as renameSync3, writeFileSync as writeFileSync3 } from "fs";
+import { mkdirSync as mkdirSync4, readFileSync as readFileSync10, renameSync as renameSync3, writeFileSync as writeFileSync3 } from "fs";
 import { join as join12 } from "path";
 var SessionTotals = class _SessionTotals {
   constructor(dir) {
@@ -18217,7 +18264,7 @@ var SessionTotals = class _SessionTotals {
     const file = this.file(sessionId);
     if (!file) return void 0;
     try {
-      const total = Number(readFileSync9(file, "utf8").trim());
+      const total = Number(readFileSync10(file, "utf8").trim());
       return Number.isFinite(total) && total >= 0 ? total : void 0;
     } catch {
       return void 0;
@@ -18566,7 +18613,7 @@ var ClaudeBackend = class {
   /** The prompt as one stream-json user message; images come first, as base64 image blocks (Anthropic's advice). */
   hostInput(prompt, images = []) {
     const content = images.length ? [
-      ...images.map((img) => ({ type: "image", source: { type: "base64", media_type: img.mediaType, data: readFileSync10(img.file).toString("base64") } })),
+      ...images.map((img) => ({ type: "image", source: { type: "base64", media_type: img.mediaType, data: readFileSync11(img.file).toString("base64") } })),
       { type: "text", text: prompt }
     ] : prompt;
     return `${JSON.stringify({ type: "user", message: { role: "user", content }, parent_tool_use_id: null, session_id: "" })}
@@ -18638,7 +18685,7 @@ var ClaudeBackend = class {
 };
 
 // packages/engine/src/agents/codex.ts
-import { existsSync as existsSync12, readFileSync as readFileSync11 } from "fs";
+import { existsSync as existsSync13, readFileSync as readFileSync12 } from "fs";
 function unwrapShell(command2) {
   const quoted = /^\S*?(?:ba|z)?sh -lc '([\s\S]*)'$/.exec(command2);
   if (quoted) return quoted[1].replace(/'\\''/g, "'");
@@ -18806,7 +18853,7 @@ var CodexBackend = class {
   }
   finalize(parser, _stdout, lastMessageFile, mode = "structured") {
     const p = parser;
-    const fromFile = lastMessageFile && existsSync12(lastMessageFile) ? readFileSync11(lastMessageFile, "utf8") : "";
+    const fromFile = lastMessageFile && existsSync13(lastMessageFile) ? readFileSync12(lastMessageFile, "utf8") : "";
     const text3 = fromFile.trim() ? fromFile : p.lastAgentMessage ?? "";
     const meta = { tokens: p.tokens || void 0, sessionId: p.threadId ?? void 0, permissionDenials: [] };
     if (mode === "text" && p.failed) throw new AgentFailure(`codex failed: ${p.error}`, meta, true);
@@ -19093,7 +19140,7 @@ var AgentRunner = class {
     const idleTimeoutMs = this.cfg.limits.agent_idle_timeout_sec * 1e3;
     mkdirSync5(this.logDir, { recursive: true });
     let prefix = o.logPrefix;
-    for (let n = 2; existsSync13(join14(this.logDir, `${prefix}.a1.prompt.md`)); n++) prefix = `${o.logPrefix}-${n}`;
+    for (let n = 2; existsSync14(join14(this.logDir, `${prefix}.a1.prompt.md`)); n++) prefix = `${o.logPrefix}-${n}`;
     const started = Date.now();
     let cost = 0;
     let costSeen = false;
@@ -19414,7 +19461,7 @@ Return ONLY a JSON object that matches the required schema exactly.
 
 // packages/engine/src/chat/conversation.ts
 import { randomBytes as randomBytes2 } from "crypto";
-import { existsSync as existsSync15, mkdirSync as mkdirSync7, readdirSync as readdirSync5, readFileSync as readFileSync12, renameSync as renameSync4, rmSync as rmSync4, statSync as statSync6 } from "fs";
+import { existsSync as existsSync16, mkdirSync as mkdirSync7, readdirSync as readdirSync5, readFileSync as readFileSync13, renameSync as renameSync4, rmSync as rmSync4, statSync as statSync6 } from "fs";
 import { join as join18 } from "path";
 
 // packages/engine/src/inputs/mentions.ts
@@ -19542,7 +19589,7 @@ function taggedPaths(text3, workspace) {
 }
 
 // packages/engine/src/workflow/context.ts
-import { existsSync as existsSync14 } from "fs";
+import { existsSync as existsSync15 } from "fs";
 import { isAbsolute as isAbsolute8, join as join15, posix as posix4 } from "path";
 var MAX_REPO_NOTES = 60;
 var MAX_NOTES_PER_TURN = 12;
@@ -19569,7 +19616,7 @@ ${text3}`;
 }
 function notePath(raw, workspace) {
   const path = workspacePath(raw, workspace);
-  return path && existsSync14(join15(workspace, path)) ? path : null;
+  return path && existsSync15(join15(workspace, path)) ? path : null;
 }
 function workspacePath(raw, workspace) {
   let path = raw.trim().replace(/\\/g, "/");
@@ -21282,7 +21329,7 @@ function readConversation(runsDir, id) {
 }
 function readRecord(file) {
   try {
-    const r = JSON.parse(readFileSync12(file, "utf8"));
+    const r = JSON.parse(readFileSync13(file, "utf8"));
     return r && r.version === 1 && typeof r.id === "string" && Array.isArray(r.exchanges) ? r : null;
   } catch {
     return null;
@@ -21292,7 +21339,7 @@ var archiveMark = (runsDir, id) => join18(conversationsDir(runsDir), id, ARCHIVE
 function archiveTime(runsDir, id) {
   const file = archiveMark(runsDir, id);
   try {
-    const text3 = readFileSync12(file, "utf8").trim();
+    const text3 = readFileSync13(file, "utf8").trim();
     return Number.isNaN(Date.parse(text3)) ? statSync6(file).mtime.toISOString() : text3;
   } catch {
     return null;
@@ -21359,7 +21406,7 @@ var Conversation = class _Conversation {
   persisted = false;
   /** It was saved, and its record is gone: another window deleted it (deleteConversation). Nothing writes it back. */
   get deleted() {
-    return this.persisted && !existsSync15(join18(this.dir, RECORD));
+    return this.persisted && !existsSync16(join18(this.dir, RECORD));
   }
   fileStamp() {
     try {
@@ -21830,7 +21877,7 @@ function parseVerdict(answer) {
 
 // packages/engine/src/config/models.ts
 import { createHash as createHash2 } from "crypto";
-import { existsSync as existsSync16, readFileSync as readFileSync13 } from "fs";
+import { existsSync as existsSync17, readFileSync as readFileSync14 } from "fs";
 import { homedir as homedir4 } from "os";
 import { dirname as dirname5, join as join19, resolve as resolve8 } from "path";
 var DISCOVERY_TIMEOUT_MS = 1e4;
@@ -21878,7 +21925,7 @@ function codexConfigFiles(workspace, env) {
 function codexLocalSignature(workspace, env) {
   const text3 = (path) => {
     try {
-      return existsSync16(path) ? readFileSync13(path, "utf8") : null;
+      return existsSync17(path) ? readFileSync14(path, "utf8") : null;
     } catch {
       return "unreadable";
     }
@@ -21941,9 +21988,9 @@ function managedSettingsPaths(platform = process.platform) {
   return ["/etc/claude-code/managed-settings.json"];
 }
 function readJsonFile(path) {
-  if (!existsSync16(path)) return { missing: true };
+  if (!existsSync17(path)) return { missing: true };
   try {
-    const json3 = JSON.parse(readFileSync13(path, "utf8"));
+    const json3 = JSON.parse(readFileSync14(path, "utf8"));
     return json3 && typeof json3 === "object" && !Array.isArray(json3) ? { json: json3 } : { error: "not a JSON object" };
   } catch (e) {
     return { error: e.message };
@@ -24648,7 +24695,7 @@ var Workflow = class {
 };
 
 // packages/engine/src/team/state.ts
-import { existsSync as existsSync17, mkdirSync as mkdirSync8, readdirSync as readdirSync6, readFileSync as readFileSync14 } from "fs";
+import { existsSync as existsSync18, mkdirSync as mkdirSync8, readdirSync as readdirSync6, readFileSync as readFileSync15 } from "fs";
 import { join as join20 } from "path";
 
 // packages/engine/src/team/rule-governance.ts
@@ -25147,7 +25194,7 @@ var TeamStore = class _TeamStore {
   static create(runsDir, request, now2 = /* @__PURE__ */ new Date()) {
     const base2 = `${stamp2(now2)}-${slug(request)}`;
     let id = base2;
-    for (let n = 2; existsSync17(join20(teamsDir(runsDir), id)); n++) id = `${base2}-${n}`;
+    for (let n = 2; existsSync18(join20(teamsDir(runsDir), id)); n++) id = `${base2}-${n}`;
     const store = new _TeamStore(runsDir, id);
     mkdirSync8(join20(store.dir, "logs"), { recursive: true });
     const state = newTeamState(id, request);
@@ -25162,13 +25209,13 @@ var TeamStore = class _TeamStore {
       name2 = all.at(-1).id;
     }
     const store = new _TeamStore(runsDir, name2);
-    if (!existsSync17(store.path("state.json"))) throw new Error(`team run '${name2}' not found in ${teamsDir(runsDir)}`);
+    if (!existsSync18(store.path("state.json"))) throw new Error(`team run '${name2}' not found in ${teamsDir(runsDir)}`);
     return store;
   }
   /** Every team run, oldest first. */
   static list(runsDir) {
     const dir = teamsDir(runsDir);
-    if (!existsSync17(dir)) return [];
+    if (!existsSync18(dir)) return [];
     return readdirSync6(dir, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name).sort().flatMap((name2) => {
       try {
         return [new _TeamStore(runsDir, name2).load()];
@@ -25181,7 +25228,7 @@ var TeamStore = class _TeamStore {
     return join20(this.dir, name2);
   }
   load() {
-    const state = JSON.parse(readFileSync14(this.path("state.json"), "utf8"));
+    const state = JSON.parse(readFileSync15(this.path("state.json"), "utf8"));
     if (state.kind !== "team" || state.version !== TEAM_STATE_VERSION) throw new Error(`unsupported team state in ${this.dir}`);
     state.governance = normalizeGovernance(state.governance);
     return state;
@@ -25196,7 +25243,7 @@ var TeamStore = class _TeamStore {
 `);
   }
   readJson(name2) {
-    return JSON.parse(readFileSync14(this.path(name2), "utf8"));
+    return JSON.parse(readFileSync15(this.path(name2), "utf8"));
   }
 };
 var teamsDir = (runsDir) => join20(runsDir, "teams");
@@ -25696,7 +25743,7 @@ function boardJobs(state, ctx) {
 
 // packages/engine/src/team/identity.ts
 var import_yaml4 = __toESM(require_dist(), 1);
-import { existsSync as existsSync18, mkdirSync as mkdirSync9, readFileSync as readFileSync15, rmSync as rmSync5, writeFileSync as writeFileSync6 } from "fs";
+import { existsSync as existsSync19, mkdirSync as mkdirSync9, readFileSync as readFileSync16, rmSync as rmSync5, writeFileSync as writeFileSync6 } from "fs";
 import { dirname as dirname6, join as join21 } from "path";
 
 // packages/engine/src/team/defaults.ts
@@ -25778,7 +25825,7 @@ var FOLDERS = { role: "roles", level: "levels", agent: "agents" };
 var FILES = { role: "IDENTITY.md", level: "IDENTITY.md", agent: "AGENT.md" };
 var identityPath = (dir, kind, name2) => join21(dir, FOLDERS[kind], name2, FILES[kind]);
 function parseFile(path, warnings) {
-  const raw = readFileSync15(path, "utf8").replace(/^\uFEFF/, "").replace(/\r\n/g, "\n").replace(/<!--[\s\S]*?-->/g, "").trimStart();
+  const raw = readFileSync16(path, "utf8").replace(/^\uFEFF/, "").replace(/\r\n/g, "\n").replace(/<!--[\s\S]*?-->/g, "").trimStart();
   const m = /^---\n([\s\S]*?)\n---\n?/.exec(raw);
   if (!m) return { text: raw.trim(), replace: false };
   let meta;
@@ -25795,11 +25842,11 @@ function layered(kind, name2, dirs, builtIn, warnings) {
   for (const dir of [dirs.project, dirs.global]) {
     if (!dir) continue;
     const path = identityPath(dir, kind, name2);
-    if (existsSync18(path)) return { text: parseFile(path, warnings).text, sources: [path] };
+    if (existsSync19(path)) return { text: parseFile(path, warnings).text, sources: [path] };
   }
   return builtIn !== null ? { text: builtIn, sources: ["default"] } : { text: "", sources: [] };
 }
-var hasFile = (kind, name2, dirs) => [dirs.global, dirs.project].some((dir) => !!dir && existsSync18(identityPath(dir, kind, name2)));
+var hasFile = (kind, name2, dirs) => [dirs.global, dirs.project].some((dir) => !!dir && existsSync19(identityPath(dir, kind, name2)));
 function teamIdentities(team, members, dirs) {
   const warnings = [];
   const roles = {};
@@ -25842,7 +25889,7 @@ ${own}`);
 
 // packages/engine/src/team/rules.ts
 import { createHash as createHash6 } from "crypto";
-import { existsSync as existsSync19, mkdirSync as mkdirSync10, readFileSync as readFileSync16, writeFileSync as writeFileSync7 } from "fs";
+import { existsSync as existsSync20, mkdirSync as mkdirSync10, readFileSync as readFileSync17, writeFileSync as writeFileSync7 } from "fs";
 import { basename as basename5, join as join22 } from "path";
 var RulesError = class extends Error {
   name = "RulesError";
@@ -25910,9 +25957,9 @@ var TeamRules = class {
   path;
   /** Creates RULES.md when the team has none; one that exists is left as it is. True when it created it. */
   init() {
-    if (existsSync19(this.path)) return false;
+    if (existsSync20(this.path)) return false;
     return locked(this.dir, this.o.lockWaitMs ?? LOCK_WAIT_MS, () => {
-      if (existsSync19(this.path)) return false;
+      if (existsSync20(this.path)) return false;
       writeFileSync7(this.path, RULES_HEADER, { flag: "wx" });
       return true;
     });
@@ -25920,7 +25967,7 @@ var TeamRules = class {
   /** The whole text of RULES.md, as stored (created first when the team has none). */
   read() {
     this.init();
-    return readFileSync16(this.path, "utf8");
+    return readFileSync17(this.path, "utf8");
   }
   /** The rules the file records, in order. Text the file holds outside a rule is not one. */
   rules() {
@@ -25937,7 +25984,7 @@ var TeamRules = class {
     const text3 = input.text.replace(/\r\n?/g, "\n").trim();
     const incident = oneLine(input.incident);
     return locked(this.dir, this.o.lockWaitMs ?? LOCK_WAIT_MS, () => {
-      const current = existsSync19(this.path) ? readFileSync16(this.path, "utf8") : RULES_HEADER;
+      const current = existsSync20(this.path) ? readFileSync17(this.path, "utf8") : RULES_HEADER;
       const known = parseRules(current);
       const same = known.find((r) => r.opId === input.opId);
       if (same) return { rule: same, added: false };
@@ -26515,7 +26562,7 @@ Allowed actions now: ${pmActions(p.state, p.occasion).join(", ")}. \`message\` i
 
 // packages/engine/src/team/worktrees.ts
 import { execFile as execFile3 } from "child_process";
-import { chmodSync, existsSync as existsSync20, lstatSync as lstatSync2, mkdirSync as mkdirSync11, readdirSync as readdirSync7, readFileSync as readFileSync17, rmSync as rmSync6, symlinkSync, unlinkSync as unlinkSync3, writeFileSync as writeFileSync8 } from "fs";
+import { chmodSync, existsSync as existsSync21, lstatSync as lstatSync2, mkdirSync as mkdirSync11, readdirSync as readdirSync7, readFileSync as readFileSync18, rmSync as rmSync6, symlinkSync, unlinkSync as unlinkSync3, writeFileSync as writeFileSync8 } from "fs";
 import { dirname as dirname7, join as join23, posix as posix5, resolve as resolve10 } from "path";
 function teamRefs(runId) {
   const root2 = `refs/agentduo/team/${runId}`;
@@ -26591,7 +26638,7 @@ var TeamGit = class {
    */
   async checkout(member, commit) {
     const wt = this.worktree(member);
-    if (!existsSync20(join23(wt, ".git"))) {
+    if (!existsSync21(join23(wt, ".git"))) {
       const add = this.adding.then(async () => {
         rmSync6(wt, { recursive: true, force: true });
         mkdirSync11(dirname7(wt), { recursive: true });
@@ -26624,7 +26671,7 @@ var TeamGit = class {
     for (const path of [...this.o.link, CLAUDE_LOCAL]) {
       const source = inside(this.o.workspace, path);
       const target = inside(cwd, path);
-      if (!source || !target || !existsSync20(source)) continue;
+      if (!source || !target || !existsSync21(source)) continue;
       let present2 = false;
       try {
         present2 = lstatSync2(target).isSymbolicLink();
@@ -26688,7 +26735,7 @@ var TeamGit = class {
     const unmerged = (await git.run(["diff", "--name-only", "--diff-filter=U", "-z"])).stdout.split("\0").filter(Boolean);
     const marked = unmerged.filter((f) => {
       const path = join23(this.worktree(member), ...f.split("/"));
-      return existsSync20(path) && /^(<{7}|>{7})( |$)/m.test(readFileSync17(path, "utf8"));
+      return existsSync21(path) && /^(<{7}|>{7})( |$)/m.test(readFileSync18(path, "utf8"));
     });
     if (marked.length) return { problem: `conflict markers are still in ${marked.join(", ")}` };
     const head = await this.integrationHead();
@@ -26722,7 +26769,7 @@ var TeamGit = class {
       const path = inside(this.o.workspace, change.path);
       if (!path) continue;
       const gone = change.dstMode === "000000";
-      if (gone || change.status === "T" || existsSync20(path)) {
+      if (gone || change.status === "T" || existsSync21(path)) {
         try {
           if (lstatSync2(path).isDirectory() && !lstatSync2(path).isSymbolicLink()) rmSync6(path, { recursive: true, force: true });
           else unlinkSync3(path);
@@ -26769,7 +26816,7 @@ var TeamGit = class {
   /** Every member's worktree removed (the refs stay). */
   async remove() {
     await this.adding;
-    if (existsSync20(this.o.root)) {
+    if (existsSync21(this.o.root)) {
       for (const wt of listDirs(this.o.root)) await this.o.git.run(["worktree", "remove", "--force", wt], { check: false });
     }
     rmSync6(this.o.root, { recursive: true, force: true });
@@ -29192,7 +29239,7 @@ async function undoTeam(o) {
 }
 
 // packages/engine/src/research/research.ts
-import { existsSync as existsSync28, mkdirSync as mkdirSync18, readdirSync as readdirSync12, readFileSync as readFileSync26, renameSync as renameSync7, rmdirSync, rmSync as rmSync12, writeFileSync as writeFileSync13 } from "fs";
+import { existsSync as existsSync29, mkdirSync as mkdirSync18, readdirSync as readdirSync12, readFileSync as readFileSync27, renameSync as renameSync7, rmdirSync, rmSync as rmSync12, writeFileSync as writeFileSync13 } from "fs";
 import { dirname as dirname10, join as join33 } from "path";
 
 // packages/engine/src/research/ranking.ts
@@ -30399,19 +30446,19 @@ function renderDossier(s, o = {}) {
 }
 
 // packages/engine/src/research/identity.ts
-import { existsSync as existsSync21, readFileSync as readFileSync18 } from "fs";
+import { existsSync as existsSync22, readFileSync as readFileSync19 } from "fs";
 import { dirname as dirname8, join as join25 } from "path";
 function researchIdentityDirs(workspace, env = process.env) {
   return [join25(workspace, ".agentduo", "research"), join25(dirname8(userConfigPath(env)), "research")];
 }
 function read(path) {
-  const raw = readFileSync18(path, "utf8").replace(/^﻿/, "").replace(/\r\n/g, "\n").replace(/<!--[\s\S]*?-->/g, "").trimStart();
+  const raw = readFileSync19(path, "utf8").replace(/^﻿/, "").replace(/\r\n/g, "\n").replace(/<!--[\s\S]*?-->/g, "").trimStart();
   return raw.replace(/^---\n[\s\S]*?\n---\n?/, "").trim();
 }
 function researchIdentities(dirs) {
   const roles = {};
   for (const role of Object.keys(ROLE_IDENTITIES2)) {
-    const path = dirs.map((d) => join25(d, "roles", role, "IDENTITY.md")).find((p) => existsSync21(p));
+    const path = dirs.map((d) => join25(d, "roles", role, "IDENTITY.md")).find((p) => existsSync22(p));
     roles[role] = path ? { text: read(path), source: path } : { text: ROLE_IDENTITIES2[role], source: "default" };
   }
   return { roles };
@@ -31704,7 +31751,7 @@ function paperComparisons(s, comparisons, ideas2) {
 }
 
 // packages/engine/src/research/state.ts
-import { existsSync as existsSync22, mkdirSync as mkdirSync12, readdirSync as readdirSync8, readFileSync as readFileSync19 } from "fs";
+import { existsSync as existsSync23, mkdirSync as mkdirSync12, readdirSync as readdirSync8, readFileSync as readFileSync20 } from "fs";
 import { join as join26 } from "path";
 var RESEARCH_STATE_VERSION = 1;
 var researchDir = (runsDir) => join26(runsDir, "research");
@@ -31791,7 +31838,7 @@ var ResearchStore = class _ResearchStore {
   static create(runsDir, request, now2 = /* @__PURE__ */ new Date()) {
     const base2 = `${stamp(now2)}-${slugify(request) || "research"}`;
     let id = base2;
-    for (let n = 2; existsSync22(join26(researchDir(runsDir), id)); n++) id = `${base2}-${n}`;
+    for (let n = 2; existsSync23(join26(researchDir(runsDir), id)); n++) id = `${base2}-${n}`;
     const store = new _ResearchStore(runsDir, id);
     mkdirSync12(join26(store.dir, "logs"), { recursive: true });
     const state = newResearchState(id, request);
@@ -31806,13 +31853,13 @@ var ResearchStore = class _ResearchStore {
       name2 = all.at(-1).id;
     }
     const store = new _ResearchStore(runsDir, name2);
-    if (!existsSync22(store.path("state.json"))) throw new Error(`research run '${name2}' not found in ${researchDir(runsDir)}`);
+    if (!existsSync23(store.path("state.json"))) throw new Error(`research run '${name2}' not found in ${researchDir(runsDir)}`);
     return store;
   }
   /** Every research run, oldest first. */
   static list(runsDir) {
     const dir = researchDir(runsDir);
-    if (!existsSync22(dir)) return [];
+    if (!existsSync23(dir)) return [];
     return readdirSync8(dir, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name).sort().flatMap((name2) => {
       try {
         return [new _ResearchStore(runsDir, name2).load()];
@@ -31825,7 +31872,7 @@ var ResearchStore = class _ResearchStore {
     return join26(this.dir, name2);
   }
   load() {
-    const state = JSON.parse(readFileSync19(this.path("state.json"), "utf8"));
+    const state = JSON.parse(readFileSync20(this.path("state.json"), "utf8"));
     if (state.kind !== "research" || state.version !== RESEARCH_STATE_VERSION) throw new Error(`unsupported research state in ${this.dir}`);
     state.jobs ??= [];
     state.phases ??= [];
@@ -31846,7 +31893,7 @@ var ResearchStore = class _ResearchStore {
 `);
   }
   readJson(name2) {
-    return JSON.parse(readFileSync19(this.path(name2), "utf8"));
+    return JSON.parse(readFileSync20(this.path(name2), "utf8"));
   }
   /** The dossier as it stands, in the run's folder (refreshed after every phase). */
   writeDossier(files) {
@@ -33677,7 +33724,7 @@ Outcome: ${s.outcome === "planned" ? "plans for the chosen ideas" : "no idea to 
 }
 
 // packages/engine/src/research/experiments/stage.ts
-import { existsSync as existsSync26, mkdirSync as mkdirSync15, readdirSync as readdirSync11, readFileSync as readFileSync23, rmSync as rmSync9, statSync as statSync8, writeFileSync as writeFileSync10 } from "fs";
+import { existsSync as existsSync27, mkdirSync as mkdirSync15, readdirSync as readdirSync11, readFileSync as readFileSync24, rmSync as rmSync9, statSync as statSync8, writeFileSync as writeFileSync10 } from "fs";
 import { arch, cpus, totalmem, type } from "os";
 import { isAbsolute as isAbsolute9, join as join30, relative as relative8 } from "path";
 
@@ -33694,7 +33741,7 @@ function versionOf(version, limit) {
 }
 
 // packages/engine/src/research/protocol.ts
-import { existsSync as existsSync23, readFileSync as readFileSync20 } from "fs";
+import { existsSync as existsSync24, readFileSync as readFileSync21 } from "fs";
 import { join as join27 } from "path";
 function protocolItems(text3) {
   const items = [];
@@ -33705,9 +33752,9 @@ function protocolItems(text3) {
   return items;
 }
 function readProtocol(dirs) {
-  const path = dirs.map((d) => join27(d, "PROTOCOL.md")).find((p) => existsSync23(p));
+  const path = dirs.map((d) => join27(d, "PROTOCOL.md")).find((p) => existsSync24(p));
   if (!path) return { text: PROTOCOL, source: "default", items: protocolItems(PROTOCOL) };
-  const text3 = readFileSync20(path, "utf8").replace(/^﻿/, "").replace(/\r\n/g, "\n").replace(/<!--[\s\S]*?-->/g, "").trim();
+  const text3 = readFileSync21(path, "utf8").replace(/^﻿/, "").replace(/\r\n/g, "\n").replace(/<!--[\s\S]*?-->/g, "").trim();
   return { text: text3, source: path, items: protocolItems(text3) };
 }
 function protocolPart(p) {
@@ -33726,7 +33773,7 @@ function protocolRefProblems(refs, what, items) {
 // packages/engine/src/research/experiments/procs.ts
 import { spawn as spawn2 } from "child_process";
 import { createHash as createHash8 } from "crypto";
-import { existsSync as existsSync24, mkdirSync as mkdirSync13, readdirSync as readdirSync9, readFileSync as readFileSync21, renameSync as renameSync5, rmSync as rmSync8, statSync as statSync7, writeFileSync as writeFileSync9 } from "fs";
+import { existsSync as existsSync25, mkdirSync as mkdirSync13, readdirSync as readdirSync9, readFileSync as readFileSync22, renameSync as renameSync5, rmSync as rmSync8, statSync as statSync7, writeFileSync as writeFileSync9 } from "fs";
 import { join as join28, relative as relative7 } from "path";
 var isWindows2 = process.platform === "win32";
 var WRAPPER = `import { spawn } from "node:child_process";
@@ -33772,7 +33819,7 @@ for (const sig of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(sig, () => { stopp
 `;
 function wrapperPath(dir) {
   const path = join28(dir, "run-wrapper.mjs");
-  if (!existsSync24(path) || readFileSync21(path, "utf8") !== WRAPPER) {
+  if (!existsSync25(path) || readFileSync22(path, "utf8") !== WRAPPER) {
     mkdirSync13(dir, { recursive: true });
     writeFileSync9(path, WRAPPER);
   }
@@ -33796,7 +33843,7 @@ function launchRun(toolsDir, spec, env = process.env) {
 }
 function readExit(dir) {
   try {
-    const rec = JSON.parse(readFileSync21(join28(dir, "exit.json"), "utf8"));
+    const rec = JSON.parse(readFileSync22(join28(dir, "exit.json"), "utf8"));
     return typeof rec === "object" && rec && typeof rec.endedAt === "string" ? rec : null;
   } catch {
     return null;
@@ -33830,7 +33877,7 @@ function evalCommand(command2, outputs, metrics, split = "dev") {
 }
 function readMetrics(path) {
   try {
-    const data = JSON.parse(readFileSync21(path, "utf8"));
+    const data = JSON.parse(readFileSync22(path, "utf8"));
     if (typeof data !== "object" || data === null || Array.isArray(data)) return null;
     const out = {};
     for (const [k, v] of Object.entries(data)) if (typeof v === "number" && Number.isFinite(v)) out[k] = v;
@@ -33876,14 +33923,14 @@ function filesUnder(dir, skip = () => false) {
 }
 function fileDigests(dir) {
   const out = {};
-  for (const rel of filesUnder(dir)) out[rel] = createHash8("sha256").update(readFileSync21(join28(dir, rel))).digest("hex").slice(0, 16);
+  for (const rel of filesUnder(dir)) out[rel] = createHash8("sha256").update(readFileSync22(join28(dir, rel))).digest("hex").slice(0, 16);
   return out;
 }
 function textFiles(dir, max = 2e5) {
   const out = {};
   for (const rel of filesUnder(dir)) {
     const path = join28(dir, rel);
-    const text3 = statSync7(path).size > max ? null : readFileSync21(path, "utf8");
+    const text3 = statSync7(path).size > max ? null : readFileSync22(path, "utf8");
     out[rel] = text3 === null || text3.includes("\0") ? null : text3;
   }
   return out;
@@ -33893,11 +33940,11 @@ function filesChanged(before, after) {
   return names.filter((f) => before[f] !== after[f]).map((f) => !(f in before) ? `${f} (new)` : !(f in after) ? `${f} (removed)` : f);
 }
 function treeDigest(dir, skip) {
-  if (!existsSync24(dir)) return null;
+  if (!existsSync25(dir)) return null;
   const h = createHash8("sha256");
   for (const rel of filesUnder(dir, skip)) {
     h.update(`${rel}\0`);
-    h.update(readFileSync21(join28(dir, rel)));
+    h.update(readFileSync22(join28(dir, rel)));
     h.update("\0");
   }
   return h.digest("hex").slice(0, 16);
@@ -33907,7 +33954,7 @@ function copyTree(from, to) {
   for (const rel of filesUnder(from)) {
     const dest = join28(to, ...rel.split("/"));
     mkdirSync13(join28(dest, ".."), { recursive: true });
-    writeFileSync9(dest, readFileSync21(join28(from, ...rel.split("/"))));
+    writeFileSync9(dest, readFileSync22(join28(from, ...rel.split("/"))));
   }
 }
 var NOT_CODE = /* @__PURE__ */ new Set([".venv", "venv", "node_modules", "__pycache__", ".git", ".mypy_cache", ".pytest_cache", ".ipynb_checkpoints", ".tox", ".ruff_cache"]);
@@ -33916,7 +33963,7 @@ function saveCode(from, to) {
   rmSync8(to, { recursive: true, force: true });
   mkdirSync13(to, { recursive: true });
   const files = filesUnder(from, notCode).map((rel) => {
-    const buf = readFileSync21(join28(from, ...rel.split("/")));
+    const buf = readFileSync22(join28(from, ...rel.split("/")));
     const dest = join28(to, ...rel.split("/"));
     mkdirSync13(join28(dest, ".."), { recursive: true });
     writeFileSync9(dest, buf);
@@ -33927,7 +33974,7 @@ function saveCode(from, to) {
 
 // packages/engine/src/research/experiments/assets.ts
 import { createHash as createHash9 } from "crypto";
-import { existsSync as existsSync25, readFileSync as readFileSync22 } from "fs";
+import { existsSync as existsSync26, readFileSync as readFileSync23 } from "fs";
 import { join as join29 } from "path";
 var inside3 = (p) => !!p && !p.startsWith("/") && !/^[A-Za-z]:/.test(p) && !p.split("/").includes("..");
 var norm2 = (p) => p.trim().replace(/\\/g, "/").replace(/^\.\//, "");
@@ -33972,10 +34019,10 @@ function assetsProblems(d, c, layer = "decision") {
   return problems;
 }
 function readAssetsFile(path) {
-  if (!existsSync25(path)) return { error: "it wrote no assets.json" };
+  if (!existsSync26(path)) return { error: "it wrote no assets.json" };
   let data;
   try {
-    data = JSON.parse(readFileSync22(path, "utf8"));
+    data = JSON.parse(readFileSync23(path, "utf8"));
   } catch (e) {
     return { error: `its assets.json is not JSON (${e.message})` };
   }
@@ -34065,11 +34112,11 @@ function checkSums(dir, sums) {
   const problems = [];
   for (const x of sums) {
     const path = join29(dir, ...x.path.split("/"));
-    if (!existsSync25(path)) {
+    if (!existsSync26(path)) {
       problems.push(`${x.path}: missing`);
       continue;
     }
-    const got = createHash9("sha256").update(readFileSync22(path)).digest("hex");
+    const got = createHash9("sha256").update(readFileSync23(path)).digest("hex");
     if (got !== x.sha256) problems.push(`${x.path}: changed (SHA-256 ${got}, frozen ${x.sha256})`);
   }
   return problems;
@@ -34735,21 +34782,28 @@ function runScript(spec) {
     `# agentduo's wrapper of ${spec.label}: cmd.sh under timeout (${limit ? `${limit} s` : "no limit"}), its output into stdout.log`,
     "# and stderr.log, and exit.json (as on agentduo's own machine) when it ends.",
     'cd "$(dirname "$0")" || exit 1',
+    // The stop's handler comes before anything says the run started, so a stop at any moment after is recorded.
+    "error=null",
+    "child=",
+    `trap 'error="\\"stopped\\""; [ -n "$child" ] && kill -TERM "$child" 2>/dev/null' TERM INT HUP`,
     "echo $$ > pid",
     "started=$(date -u +%Y-%m-%dT%H:%M:%SZ)",
     // When it started (agentduo's look reads it), and in seconds for the queue runner's count of the run's hours.
     'echo "$started" > started',
     "date +%s > start.epoch",
-    "error=null",
-    "child=",
-    `trap 'error="\\"stopped\\""; [ -n "$child" ] && kill -TERM "$child" 2>/dev/null' TERM INT HUP`,
-    `timeout -k 30 ${limit} bash cmd.sh >> stdout.log 2>> stderr.log &`,
-    "child=$!",
-    'wait "$child"',
-    "code=$?",
-    'if [ "$error" != null ]; then wait "$child"; code=$?; fi',
+    "code=null",
+    // Stopped before its command started: the command never runs.
+    'if [ "$error" = null ]; then',
+    `  timeout -k 30 ${limit} bash cmd.sh >> stdout.log 2>> stderr.log &`,
+    "  child=$!",
+    // A stop that came while it started, before $child was known, stops it now.
+    '  if [ "$error" != null ]; then kill -TERM "$child" 2>/dev/null; fi',
+    '  wait "$child"',
+    "  code=$?",
+    '  if [ "$error" != null ]; then wait "$child"; code=$?; fi',
+    "fi",
     "timed=false",
-    `if [ ${limit} -gt 0 ] && [ "$code" -eq 124 ]; then timed=true; fi`,
+    `if [ ${limit} -gt 0 ] && [ "$code" = 124 ]; then timed=true; fi`,
     "ended=$(date -u +%Y-%m-%dT%H:%M:%SZ)",
     "date +%s > end.epoch",
     `printf '{"code": %s, "signal": null, "timedOut": %s, "error": %s, "startedAt": "%s", "endedAt": "%s"}\\n' "$code" "$timed" "$error" "$started" "$ended" > exit.json.tmp && mv exit.json.tmp exit.json`,
@@ -35364,7 +35418,7 @@ var Experiments = class {
         rmSync9(join30(dir, "exit.json"), { force: true });
         if (r.kind === "env") mkdirSync15(dir, { recursive: true });
         else if (r.kind !== "eval") mkdirSync15(join30(dir, "outputs"), { recursive: true });
-        if (!existsSync26(this.abs(r.cwd))) throw new Error(`its folder ${posix8(r.cwd)} does not exist`);
+        if (!existsSync27(this.abs(r.cwd))) throw new Error(`its folder ${posix8(r.cwd)} does not exist`);
         r.pid = launchRun(join30(this.h.storeDir, "tools"), { command: r.command, cwd: this.abs(r.cwd), dir, timeoutMs: minutes2 ? minutes2 * 6e4 : null }, this.h.env);
         r.state = "running";
         r.startedAt = nowIso3();
@@ -35580,7 +35634,7 @@ var Experiments = class {
     const e = this.exp(b.idea);
     const r = this.addEnvRun(b, "files");
     const file = this.abs(b.sums);
-    const sums = existsSync26(file) ? parseSums(readFileSync23(file, "utf8")) : null;
+    const sums = existsSync27(file) ? parseSums(readFileSync24(file, "utf8")) : null;
     const problems = sums ? checkSums(this.abs(e.dir), sums) : [`${posix8(b.sums)}: the list of frozen files is missing`];
     const dir = this.abs(r.dir);
     mkdirSync15(dir, { recursive: true });
@@ -35981,7 +36035,7 @@ fi`)
   /** A run elsewhere whose outputs folder holds something. */
   broughtBack(r) {
     const out = this.abs(join30(r.dir, "outputs"));
-    return existsSync26(out) && readdirSync11(out).length > 0;
+    return existsSync27(out) && readdirSync11(out).length > 0;
   }
   skipRuns(runs) {
     this.cancelRemote(runs);
@@ -36057,7 +36111,7 @@ fi`)
   /** Contested contracts whose dossier is in your folder, before any gate let the run go on to the paper: /research continue revises them. */
   revisable() {
     const s = this.s;
-    return s.stage === 2 && s.experiments.some(contractContested) && !!s.written && existsSync26(this.abs(s.written.dir)) && !s.gates.some((g) => g.from === 2 && g.go);
+    return s.stage === 2 && s.experiments.some(contractContested) && !!s.written && existsSync27(this.abs(s.written.dir)) && !s.gates.some((g) => g.from === 2 && g.go);
   }
   /** /research continue: the contested contracts are asked about again, and the phase's end waits for them. */
   reopenContested() {
@@ -36166,7 +36220,7 @@ fi`)
   /** Experiments stopped at the fix limit, whose dossier is in your folder: /research continue asks again about them, also once the paper is written. */
   fixable() {
     const s = this.s;
-    return s.stage >= 2 && s.experiments.some((e) => stoppedAtFixes(e)) && !!s.written && existsSync26(this.abs(s.written.dir));
+    return s.stage >= 2 && s.experiments.some((e) => stoppedAtFixes(e)) && !!s.written && existsSync27(this.abs(s.written.dir));
   }
   /**
    * /research continue: phase 2 again, the experiments stopped at the fix limit asked about again; its end and the gate to
@@ -36641,7 +36695,7 @@ fi`)
   /** Why a saved copy cannot run (missing, or changed since it was saved), or null. */
   copyProblem(copy) {
     if (!copy) return "it has no saved copy";
-    if (!existsSync26(copy.path)) return `its saved copy ${copy.digest} is missing from the run's store (${posix8(copy.path)})`;
+    if (!existsSync27(copy.path)) return `its saved copy ${copy.digest} is missing from the run's store (${posix8(copy.path)})`;
     const now2 = treeDigest(copy.path);
     return now2 === copy.digest ? null : `its saved copy changed since it ran (${posix8(copy.path)}: digest ${now2}, recorded ${copy.digest})`;
   }
@@ -36892,7 +36946,7 @@ fi`)
   restoreCode(e, copy) {
     const code = this.abs(join30(e.dir, "code"));
     const keep = new Set(copy.files.map((f) => f.path));
-    if (existsSync26(code)) {
+    if (existsSync27(code)) {
       for (const rel of filesUnder(code, notCode)) if (!keep.has(rel)) rmSync9(join30(code, ...rel.split("/")), { force: true });
     }
     copyTree(copy.path, code);
@@ -37211,7 +37265,7 @@ Every round, what it changed and why: [DEVELOPMENT.md](${posix8(join30(e.dir, "D
   tail(r, lines = 5) {
     const read2 = (name3) => {
       try {
-        return readFileSync23(this.abs(join30(r.dir, name3)), "utf8").trim();
+        return readFileSync24(this.abs(join30(r.dir, name3)), "utf8").trim();
       } catch {
         return "";
       }
@@ -37777,7 +37831,7 @@ ${lines.join("\n")}` });
       return;
     }
     const ws = this.abs(join30(e.dir, "eval"));
-    if (!e.evalEdited && existsSync26(ws) && treeDigest(ws) !== e.frozen.evalDigest) {
+    if (!e.evalEdited && existsSync27(ws) && treeDigest(ws) !== e.frozen.evalDigest) {
       e.evalEdited = true;
       this.h.warn(`${posix8(e.dir)}/eval changed after the evaluator was frozen; agentduo scores every run with the frozen copy (digest ${e.frozen.evalDigest}).`);
     }
@@ -37875,7 +37929,7 @@ ${lines.join("\n")}` });
     ];
   }
   evalFolderProblems(dir, c) {
-    const isDir = (p) => existsSync26(p) && statSync8(p).isDirectory();
+    const isDir = (p) => existsSync27(p) && statSync8(p).isDirectory();
     if (!isDir(join30(dir, "eval"))) return ["write the evaluator into eval/ of your folder first: there is no eval/ folder"];
     return ["sample", "wrong"].filter((k) => c.eval[k].trim() && !isDir(join30(dir, "eval", c.eval[k]))).map((k) => `contract.eval.${k}: eval/${c.eval[k]} is not a folder; make it in eval/ with the ${k === "sample" ? "sample output of a run" : "wrong output"}`);
   }
@@ -37951,8 +38005,8 @@ ${e.fixNote}` : "") + faultPart(e);
       cwd: dir,
       title: `${kind === "pilot" ? "Write the code and the pilot batch" : "Propose the full batch"} of ${idea}`,
       check: (d) => [
-        ...existsSync26(join30(dir, "code")) ? [] : ["write the code into code/ of your folder first: there is no code/ folder"],
-        ...environmentProblems(d.environment, (p) => existsSync26(join30(dir, ...p.trim().split(/[\\/]/)))),
+        ...existsSync27(join30(dir, "code")) ? [] : ["write the code into code/ of your folder first: there is no code/ folder"],
+        ...environmentProblems(d.environment, (p) => existsSync27(join30(dir, ...p.trim().split(/[\\/]/)))),
         ...batchProblems(d.batch.runs, c, kind),
         ...answersProblems(d.answers, owed, "finding")
       ]
@@ -38023,7 +38077,7 @@ ${e.devNote}` : ""), {
       purpose: "dev",
       cwd: dir,
       title: `Propose ${idea}'s development round ${n + 1}`,
-      check: (d) => devProposalProblems(d, used, (p) => existsSync26(join30(dir, ...p.split("/"))), { contract: c, reading: !reading })
+      check: (d) => devProposalProblems(d, used, (p) => existsSync27(join30(dir, ...p.split("/"))), { contract: c, reading: !reading })
     });
     if (e.step !== "develop" || (e.rounds?.length ?? 0) !== n || this.currentRound(e) || e.devDue || e.readingAsked) return;
     if (out.code_reading !== null) {
@@ -38137,8 +38191,8 @@ ${deviation.words}` : "") + faultPart(e), {
       cwd: dir,
       title: extended ? `Build ${idea}'s extended runs` : f ? `Measure what ${idea}'s confirmation lacks (${f.id})` : rehearsal ? build.length ? `Build ${idea}'s ${build.join(", ")} before the confirmation` : `Fix ${idea}'s rehearsal before the confirmation` : confirm ? `Fix ${idea}'s confirmation` : `Build ${idea}'s ${r.version} (round ${r.n})`,
       check: (d) => [
-        ...existsSync26(join30(dir, "code")) ? [] : ["write the code into code/ of your folder first: there is no code/ folder"],
-        ...environmentProblems(d.environment, (p) => existsSync26(join30(dir, ...p.trim().split(/[\\/]/)))),
+        ...existsSync27(join30(dir, "code")) ? [] : ["write the code into code/ of your folder first: there is no code/ folder"],
+        ...environmentProblems(d.environment, (p) => existsSync27(join30(dir, ...p.trim().split(/[\\/]/)))),
         ...later ? laterBatchProblems(d.batch.runs, d.reuse, c, { tier: extended ? "extended" : "core", needed: later.runs, seeds: later.seeds.length }) : devBatchProblems(
           d.batch.runs,
           d.reuse,
@@ -38312,8 +38366,8 @@ ${e.fixNote}` : ""), {
       cwd: dir,
       title: e.layer === "evidence" ? `Fetch and check ${idea}'s evidence layer before its confirmation` : `Fetch and check ${idea}'s assets`,
       check: (d) => [
-        ...existsSync26(join30(dir, "code")) ? [] : ["write the scripts into code/ of your folder first: there is no code/ folder"],
-        ...environmentProblems(d.environment, (p) => existsSync26(join30(dir, ...p.trim().split(/[\\/]/)))),
+        ...existsSync27(join30(dir, "code")) ? [] : ["write the scripts into code/ of your folder first: there is no code/ folder"],
+        ...environmentProblems(d.environment, (p) => existsSync27(join30(dir, ...p.trim().split(/[\\/]/)))),
         ...assetsProblems(d, c, e.layer === "evidence" ? "evidence" : "decision"),
         ...this.keepProblems(e, d.keep ?? [], d.batch.runs, review),
         ...answersProblems(d.answers, owed, "finding")
@@ -38401,7 +38455,7 @@ ${e.fixNote}` : ""), {
       cwd: dir,
       title: kind === "dev" ? `Review ${idea}'s round ${round2.n} (${round2.version})` : b.followup ? `Audit the follow-up ${b.followup} (${b.id}) of ${idea}` : `${kind === "pilot" ? "Review the pilot" : kind === "assets" ? "Review the assets" : kind === "confirm" ? "Audit the confirmation" : kind === "extended" ? "Review the extended runs" : "Audit the full batch"} ${b.id} of ${idea}`,
       check: (d) => [
-        ...runReviewProblems(d, blocking, (p) => existsSync26(join30(dir, p))),
+        ...runReviewProblems(d, blocking, (p) => existsSync27(join30(dir, p))),
         ...protocolRefProblems(d.findings, "findings", protocol.items),
         ...d.verdict === "good" && found.length ? [`verdict good, but agentduo found what the freeze needs and the batch did not give (shown under "agentduo's findings"): fix, or bad when the protocol cannot be met`] : []
       ]
@@ -38533,7 +38587,7 @@ ${blockingFindings.map((f) => `- ${f.key} [${f.severity}] ${f.issue.trim()} (evi
     const now2 = b?.code;
     const last = [...e.reviews].reverse().find((x) => x.kind === "dev");
     const before = last ? this.s.batches.find((x) => x.id === last.batch)?.code : void 0;
-    if (!b || !now2 || !before || !existsSync26(now2.path) || !existsSync26(before.path)) return null;
+    if (!b || !now2 || !before || !existsSync27(now2.path) || !existsSync27(before.path)) return null;
     return { from: last.batch, to: b.id, diff: before.digest === now2.digest ? "" : filesDiff(textFiles(before.path), textFiles(now2.path), "code/") };
   }
   /** A critic reads the code the PI asked about after a poor round the plan did not explain: its reading goes to the PI's next proposal. */
@@ -38566,7 +38620,7 @@ ${blockingFindings.map((f) => `- ${f.key} [${f.severity}] ${f.issue.trim()} (evi
       purpose: "review",
       cwd: dir,
       title: `Read ${idea}'s code for round ${round2.n} (${round2.version}), as the PI asked`,
-      check: (d) => [...runReviewProblems(d, blocking, (p) => existsSync26(join30(dir, p))), ...protocolRefProblems(d.findings, "findings", protocol.items)]
+      check: (d) => [...runReviewProblems(d, blocking, (p) => existsSync27(join30(dir, p))), ...protocolRefProblems(d.findings, "findings", protocol.items)]
     });
     if (e.readingAsked !== ask) return;
     const engineer = this.member(e.engineer);
@@ -38619,7 +38673,7 @@ function killRuns(s, workspace) {
 
 // packages/engine/src/research/paper/stage.ts
 import { spawnSync as spawnSync2 } from "child_process";
-import { copyFileSync as copyFileSync3, existsSync as existsSync27, mkdirSync as mkdirSync17, readFileSync as readFileSync25, renameSync as renameSync6, rmSync as rmSync11, statSync as statSync9, writeFileSync as writeFileSync12 } from "fs";
+import { copyFileSync as copyFileSync3, existsSync as existsSync28, mkdirSync as mkdirSync17, readFileSync as readFileSync26, renameSync as renameSync6, rmSync as rmSync11, statSync as statSync9, writeFileSync as writeFileSync12 } from "fs";
 import { basename as basename7, isAbsolute as isAbsolute10, join as join32 } from "path";
 
 // packages/engine/src/research/paper/latex.ts
@@ -38960,7 +39014,7 @@ ${bodyText(p.body)}`,
 
 // packages/engine/src/research/paper/packet.ts
 import { createHash as createHash10 } from "crypto";
-import { copyFileSync as copyFileSync2, mkdirSync as mkdirSync16, readFileSync as readFileSync24, rmSync as rmSync10, writeFileSync as writeFileSync11 } from "fs";
+import { copyFileSync as copyFileSync2, mkdirSync as mkdirSync16, readFileSync as readFileSync25, rmSync as rmSync10, writeFileSync as writeFileSync11 } from "fs";
 import { basename as basename6, dirname as dirname9, join as join31 } from "path";
 var sha256 = (b) => createHash10("sha256").update(b).digest("hex");
 function reference(s) {
@@ -39085,7 +39139,7 @@ function buildPacket(o) {
   let unrendered = [];
   if (o.pdf) {
     copyFileSync2(o.pdf, join31(o.out, "paper.pdf"));
-    files.push({ path: "paper.pdf", sha256: sha256(readFileSync24(o.pdf)), kind: "paper", from: null });
+    files.push({ path: "paper.pdf", sha256: sha256(readFileSync25(o.pdf)), kind: "paper", from: null });
   } else {
     const copy = readerCopy(o.body, o.values, o.sources);
     unrendered = copy.unrendered;
@@ -39098,7 +39152,7 @@ function buildPacket(o) {
     const name2 = `supplementary/${i + 1}-${basename6(rel)}`;
     mkdirSync16(dirname9(join31(o.out, name2)), { recursive: true });
     copyFileSync2(from, join31(o.out, ...name2.split("/")));
-    files.push({ path: name2, sha256: sha256(readFileSync24(from)), kind: "supplement", from: rel });
+    files.push({ path: name2, sha256: sha256(readFileSync25(from)), kind: "supplement", from: rel });
   });
   const digest4 = sha256(files.map((f) => `${f.sha256}  ${f.path}`).join("\n"));
   return { version: o.version, form: o.pdf ? "pdf" : "text", files, digest: digest4, unrendered };
@@ -39322,7 +39376,7 @@ function reviewSetupProblems(u, dossier) {
   for (const [i, f] of (u.supplements ?? []).entries()) {
     const rel = f.trim().replace(/\\/g, "/");
     if (!rel || isAbsolute10(rel) || /^[A-Za-z]:/.test(rel) || rel.split("/").includes("..")) problems.push(`action.paper_setup.supplements[${i}] must be a path in the dossier's folder (experiments/I1/DEVELOPMENT.md)`);
-    else if (dossier && !(existsSync27(join32(dossier, ...rel.split("/"))) && statSync9(join32(dossier, ...rel.split("/"))).isFile())) {
+    else if (dossier && !(existsSync28(join32(dossier, ...rel.split("/"))) && statSync9(join32(dossier, ...rel.split("/"))).isFile())) {
       problems.push(`action.paper_setup.supplements[${i}]: ${rel} is not a file of the dossier`);
     }
   }
@@ -39378,12 +39432,12 @@ var PaperStage = class {
     const s = this.s;
     const p = s.paper;
     const dossier = s.written ? join32(this.h.workspace, s.written.dir) : null;
-    const taken = (name2) => existsSync27(join32(this.h.storeDir, name2)) || existsSync27(join32(this.h.storeDir, "dossier", name2)) || !!dossier && existsSync27(join32(dossier, name2));
+    const taken = (name2) => existsSync28(join32(this.h.storeDir, name2)) || existsSync28(join32(this.h.storeDir, "dossier", name2)) || !!dossier && existsSync28(join32(dossier, name2));
     let n = (s.earlierPapers?.length ?? 0) + 1;
     while (taken(`paper-${n}`)) n++;
     const folder = `paper-${n}`;
     this.h.moveDossierFolder("paper", folder);
-    if (existsSync27(join32(this.h.storeDir, "paper"))) renameSync6(join32(this.h.storeDir, "paper"), join32(this.h.storeDir, folder));
+    if (existsSync28(join32(this.h.storeDir, "paper"))) renameSync6(join32(this.h.storeDir, "paper"), join32(this.h.storeDir, folder));
     s.earlierPapers = [...s.earlierPapers ?? [], { folder, at: nowIso3(), ideas: [...p.ideas], best: p.best }];
     s.paper = null;
     s.approvedPaperSetup = null;
@@ -39419,7 +39473,7 @@ var PaperStage = class {
   setupProblems(u) {
     const problems = [];
     const t = this.templatePath(u);
-    if (t && !existsSync27(t)) problems.push(`action.paper_setup.template: ${u.template} does not exist (a folder or a .cls file in the user's workspace, or an absolute path)`);
+    if (t && !existsSync28(t)) problems.push(`action.paper_setup.template: ${u.template} does not exist (a folder or a .cls file in the user's workspace, or an absolute path)`);
     if (u.documentclass !== null && !/^[A-Za-z][A-Za-z0-9-]*$/.test(u.documentclass)) problems.push("action.paper_setup.documentclass must be a class name (letters, digits, '-'), or null");
     if (u.pages !== null && !(Number.isInteger(u.pages) && u.pages >= 1)) problems.push("action.paper_setup.pages must be a whole number of pages, or null");
     if (!u.language.trim()) problems.push("action.paper_setup.language is empty");
@@ -39551,9 +39605,9 @@ ${revisionDoc(p)}` : ""}`;
     if (p.best) {
       const draft = this.draftDir(p.best);
       for (const rel of filesUnder(draft, (r) => /^(main\.(aux|log|fls|fdb_latexmk|out|bbl|blg|toc|synctex\.gz|pdf))$/.test(r))) {
-        this.h.writeDossierFile(`paper/${rel}`, readFileSync25(join32(draft, ...rel.split("/"))));
+        this.h.writeDossierFile(`paper/${rel}`, readFileSync26(join32(draft, ...rel.split("/"))));
       }
-      if (p.compiled && existsSync27(join32(draft, "main.pdf"))) this.h.writeDossierFile("paper/main.pdf", readFileSync25(join32(draft, "main.pdf")));
+      if (p.compiled && existsSync28(join32(draft, "main.pdf"))) this.h.writeDossierFile("paper/main.pdf", readFileSync26(join32(draft, "main.pdf")));
     }
     const review = reviewDoc(p);
     this.h.writeDossierFile("paper/REVIEW.md", review);
@@ -39593,7 +39647,7 @@ ${revisionDoc(p)}` : ""}`;
     if (u.documentclass) return u.documentclass;
     const t = this.templatePath(u);
     if (t && t.endsWith(".cls")) return basename7(t, ".cls");
-    if (t && existsSync27(t) && statSync9(t).isDirectory()) {
+    if (t && existsSync28(t) && statSync9(t).isDirectory()) {
       const cls = filesUnder(t).find((f) => f.endsWith(".cls") && !f.includes("/"));
       if (cls) return basename7(cls, ".cls");
     }
@@ -39617,7 +39671,7 @@ ${revisionDoc(p)}` : ""}`;
     rmSync11(dir, { recursive: true, force: true });
     mkdirSync17(dir, { recursive: true });
     const t = this.templatePath(u);
-    if (t && existsSync27(t)) {
+    if (t && existsSync28(t)) {
       if (statSync9(t).isDirectory()) copyTree(t, dir);
       else copyFileSync3(t, join32(dir, basename7(t)));
     }
@@ -39646,7 +39700,7 @@ ${revisionDoc(p)}` : ""}`;
     });
     const log = (() => {
       try {
-        return readFileSync25(join32(dir, "main.log"), "latin1");
+        return readFileSync26(join32(dir, "main.log"), "latin1");
       } catch {
         return `${res.stdout}
 ${res.stderr}`;
@@ -39654,7 +39708,7 @@ ${res.stderr}`;
     })();
     const pages2 = Number(/Output written on main\.pdf \((\d+) pages?/.exec(log)?.[1] ?? "") || null;
     if (res.timedOut) return { errors: `latexmk took longer than ${COMPILE_MS / 6e4} min`, pages: pages2 };
-    if (res.code !== 0 || !existsSync27(join32(dir, "main.pdf"))) {
+    if (res.code !== 0 || !existsSync28(join32(dir, "main.pdf"))) {
       const lines = log.split("\n");
       const errs = lines.flatMap((l, i) => /^(!|.*:\d+: )/.test(l) ? [lines.slice(i, i + 3).join("\n")] : []).slice(0, 8);
       return { errors: errs.length ? errs.join("\n") : `latexmk exited with ${res.code}: ${(res.stderr || res.stdout).trim().split("\n").slice(-5).join("\n")}`, pages: pages2 };
@@ -39705,7 +39759,7 @@ ${res.stderr}`;
         state: s,
         values: values2,
         owed,
-        exists: (path) => !path.includes("..") && existsSync27(join32(experiments, ...path.split("/"))),
+        exists: (path) => !path.includes("..") && existsSync28(join32(experiments, ...path.split("/"))),
         origins,
         comparisons,
         ideas: p.ideas
@@ -39761,7 +39815,7 @@ ${res.stderr}`;
       version,
       dossier,
       draft,
-      pdf: existsSync27(join32(draft, "main.pdf")) ? join32(draft, "main.pdf") : null,
+      pdf: existsSync28(join32(draft, "main.pdf")) ? join32(draft, "main.pdf") : null,
       blocking,
       origins: this.origins(),
       comparisons: this.comparisons(),
@@ -39795,7 +39849,7 @@ ${res.stderr}`;
     const limit = this.h.cfg.research.limits.max_paper_rounds;
     if (keepRevision(best, review)) {
       p.best = version;
-      p.compiled = existsSync27(join32(draft, "main.pdf"));
+      p.compiled = existsSync28(join32(draft, "main.pdf"));
       if (!review.issues.some((x) => blocking.includes(x.severity))) this.stop("no issue of a blocking severity is left");
       else if (outOfRounds(limit, version, p.reviews.map((r) => r.issues.filter((x) => blocking.includes(x.severity)).length))) {
         this.stop(limit === UNTIL_AGREED ? `two reviews in a row, up to version ${version}, found no fewer blocking issues` : `it reached ${version} version(s), the most research.limits.max_paper_rounds allows`);
@@ -39829,7 +39883,7 @@ ${res.stderr}`;
     const packet = buildPacket({
       out: join32(this.reviewDir({ paper }), "packet"),
       version,
-      pdf: p.compiled && existsSync27(join32(draft, "main.pdf")) ? join32(draft, "main.pdf") : null,
+      pdf: p.compiled && existsSync28(join32(draft, "main.pdf")) ? join32(draft, "main.pdf") : null,
       body,
       values: this.values(),
       sources: s.sources,
@@ -39859,7 +39913,7 @@ ${res.stderr}`;
   }
   /** The submission's text a prompt shows (the reader copy; null for a PDF, which the reviewer opens itself). */
   packetText(r) {
-    return r.packet.form === "text" ? readFileSync25(join32(this.reviewDir(r), "packet", "paper.md"), "utf8") : null;
+    return r.packet.form === "text" ? readFileSync26(join32(this.reviewDir(r), "packet", "paper.md"), "utf8") : null;
   }
   /** A folder of its own for one reader (or the chair, or the PI), with its own copy of the packet. */
   folderFor(r, who) {
@@ -40055,7 +40109,7 @@ ${res.stderr}`;
     const t = rev.triage;
     rev.ended = why;
     p.best = rev.exported ?? rev.readVersion;
-    p.compiled = existsSync27(join32(this.draftDir(p.best), "main.pdf"));
+    p.compiled = existsSync28(join32(this.draftDir(p.best), "main.pdf"));
     rev.unresolved = openErrors(t, p.best).map((e) => e.id);
     rev.step = "done";
   }
@@ -40088,7 +40142,7 @@ ${res.stderr}`;
     const rounds = limit === UNTIL_AGREED ? `two reviews of the revision in a row, up to version ${version}, found no fewer blocking issues and open errors` : `the revision reached ${count2} version(s), the most research.limits.max_paper_rounds allows`;
     if (eligible && keepRevision(kept, review)) {
       rev.exported = version;
-      p.compiled = existsSync27(join32(draft, "main.pdf"));
+      p.compiled = existsSync28(join32(draft, "main.pdf"));
       if (!review.issues.some((x) => blocking.includes(x.severity))) this.stop(`version ${version} has no issue of a blocking severity${t.errors.length ? " and resolves every verified error" : ""}`);
       else if (out_()) this.stop(rounds);
       else p.status = "writing";
@@ -40909,7 +40963,7 @@ var ResearchRun = class _ResearchRun {
   /** What may go on after phase `from`: the frozen plans (1), the experiments with a verdict (2); empty when the dossier is gone. */
   gateChoices(from) {
     const s = this.state;
-    if (!s.written || !existsSync28(join33(this.o.workspace, s.written.dir))) return [];
+    if (!s.written || !existsSync29(join33(this.o.workspace, s.written.dir))) return [];
     const title = (id) => s.ideas.find((i) => i.id === id)?.title ?? "";
     if (from === 1) {
       return s.plans.filter((p) => p.status === "frozen").map((p) => ({
@@ -40983,7 +41037,7 @@ var ResearchRun = class _ResearchRun {
   /** Contested plans of a signed run whose dossier is still in your folder, before any gate let it go on: /research continue revises them. */
   revisable() {
     const s = this.state;
-    return s.stage === 1 && s.plans.some((p) => p.status === "contested") && !!s.written && existsSync28(join33(this.o.workspace, s.written.dir)) && !s.gates.some((g) => g.from === 1 && g.go);
+    return s.stage === 1 && s.plans.some((p) => p.status === "contested") && !!s.written && existsSync29(join33(this.o.workspace, s.written.dir)) && !s.gates.some((g) => g.from === 1 && g.go);
   }
   /** The contested plans you were not asked about at their latest version. */
   contestedToAsk() {
@@ -41114,7 +41168,7 @@ var ResearchRun = class _ResearchRun {
       if (was?.digest === digest3(text3)) continue;
       changed = true;
       const abs = join33(this.o.workspace, w.dir, ...path.split("/"));
-      if (was && existsSync28(abs) && digest3(readFileSync26(abs, "utf8")) !== was.digest) {
+      if (was && existsSync29(abs) && digest3(readFileSync27(abs, "utf8")) !== was.digest) {
         yours.push(path);
         this.o.store.writeDossier({ [path]: text3 });
       } else this.writeDossierFile(path, text3);
@@ -42451,7 +42505,7 @@ ${asked.join("\n")}` : "";
     const s = this.state;
     const base2 = slugify(approvedBrief2(s)?.title ?? s.request);
     let rel = join33("research", base2);
-    for (let n = 2; existsSync28(join33(this.o.workspace, rel)); n++) rel = join33("research", `${base2}-${n}`);
+    for (let n = 2; existsSync29(join33(this.o.workspace, rel)); n++) rel = join33("research", `${base2}-${n}`);
     const files = renderDossier(s, { shortlist: this.o.cfg.research.limits.shortlist });
     const written = [];
     for (const [path, text3] of Object.entries(files)) {
@@ -42483,7 +42537,7 @@ ${asked.join("\n")}` : "";
   moveDossierFolder(from, to) {
     const s = this.state;
     const roots = [join33(this.o.store.dir, "dossier"), ...s.written ? [join33(this.o.workspace, s.written.dir)] : []];
-    for (const root2 of roots) if (existsSync28(join33(root2, from))) renameSync7(join33(root2, from), join33(root2, to));
+    for (const root2 of roots) if (existsSync29(join33(root2, from))) renameSync7(join33(root2, from), join33(root2, to));
     if (s.written) s.written.files = s.written.files.map((f) => f.path.startsWith(`${from}/`) ? { ...f, path: `${to}${f.path.slice(from.length)}` } : f);
   }
   /**
@@ -42493,7 +42547,7 @@ ${asked.join("\n")}` : "";
   writeDossierFile(path, content) {
     const s = this.state;
     this.o.store.writeDossier({ [path]: content });
-    if (!s.written || !existsSync28(join33(this.o.workspace, s.written.dir))) return;
+    if (!s.written || !existsSync29(join33(this.o.workspace, s.written.dir))) return;
     const abs = join33(this.o.workspace, s.written.dir, ...path.split("/"));
     mkdirSync18(dirname10(abs), { recursive: true });
     writeFileSync13(abs, content);
@@ -42507,16 +42561,16 @@ function undoResearch(runsDir, id, workspace) {
   const w = state.written;
   if (!w) throw new Error(`research run ${state.id} wrote nothing into the workspace`);
   const at = (path) => join33(workspace, w.dir, ...path.split("/"));
-  const changed = w.files.filter((f) => existsSync28(at(f.path)) && digest3(readFileSync26(at(f.path), "utf8")) !== f.digest).map((f) => f.path);
+  const changed = w.files.filter((f) => existsSync29(at(f.path)) && digest3(readFileSync27(at(f.path), "utf8")) !== f.digest).map((f) => f.path);
   if (changed.length) throw new Error(`not undone: ${changed.join(", ")} changed since the run wrote ${changed.length === 1 ? "it" : "them"}`);
   for (const f of w.files) rmSync12(at(f.path), { force: true });
   const dirs = [...new Set(w.files.map((f) => dirname10(at(f.path))))].sort((a, b) => b.length - a.length);
   for (const dir of [...dirs, join33(workspace, w.dir)]) {
-    if (existsSync28(dir) && !readdirSync12(dir).length) rmdirSync(dir);
+    if (existsSync29(dir) && !readdirSync12(dir).length) rmdirSync(dir);
   }
   state.written = null;
   store.save(state);
-  const kept = existsSync28(join33(workspace, w.dir, "experiments")) ? `; ${join33(w.dir, "experiments")} stays (the experiments' code and runs)` : "";
+  const kept = existsSync29(join33(workspace, w.dir, "experiments")) ? `; ${join33(w.dir, "experiments")} stays (the experiments' code and runs)` : "";
   return `removed ${w.dir} (${w.files.length} files)${kept}`;
 }
 function abortResearch(runsDir, id, workspace) {
