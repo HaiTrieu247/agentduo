@@ -96,6 +96,7 @@
                 "steps",
                 "acceptance_criteria",
                 "risks",
+                "risk_areas",
                 "test_strategy",
                 "open_questions",
                 "feedback_resolution",
@@ -192,6 +193,23 @@
                         "type": "string"
                       }
                     }
+                  }
+                },
+                "risk_areas": {
+                  "description": "What the plan touches that calls for care: architecture (a design decision hard to change later), cross_module (several modules that depend on each other), security, data (stored data or its integrity), migration, public_api (an interface others use), concurrency, irreversible (an effect that cannot be undone). Empty when none.",
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "enum": [
+                      "architecture",
+                      "cross_module",
+                      "security",
+                      "data",
+                      "migration",
+                      "public_api",
+                      "concurrency",
+                      "irreversible"
+                    ]
                   }
                 },
                 "test_strategy": {
