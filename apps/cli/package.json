@@ -1,6 +1,6 @@
 {
   "name": "agentduo",
-  "version": "0.20.0",
+  "version": "0.21.0",
   "description": "Two-agent development loop: Claude Code plans and implements, Codex checks the plan and reviews the code, with a live terminal UI.",
   "license": "MIT",
   "author": "Thinh Hai Trieu",

@@ -1,7 +1,7 @@
 {
   "name": "agentduo-desktop",
   "productName": "AgentDuo",
-  "version": "0.20.0",
+  "version": "0.21.0",
   "private": true,
   "description": "agentduo as a desktop app: Claude Code plans and implements, Codex checks the plan and reviews the code, in one window.",
   "license": "MIT",
